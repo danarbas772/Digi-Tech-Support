@@ -12,6 +12,9 @@ class CutiRuleService
 {
     public const DEFAULT_ANNUAL_QUOTA = 12;
     public const DEFAULT_MIN_TENURE_MONTHS = 12;
+    public const DEFAULT_SUBMISSION_START_DAY = 5;
+    public const DEFAULT_SUBMISSION_END_DAY = 10;
+    public const SUBMISSION_MODES = ['SCHEDULED', 'OPEN', 'CLOSED'];
 
     private const SETTING_KEYS = [
         'cuti_annual_quota',
@@ -19,6 +22,9 @@ class CutiRuleService
         'cuti_min_tenure_months',
         'cuti_null_join_date_eligible',
         'cuti_allow_req_off_below_tenure',
+        'cuti_submission_window_start_day',
+        'cuti_submission_window_end_day',
+        'cuti_submission_window_mode',
     ];
 
     /**
@@ -36,12 +42,78 @@ class CutiRuleService
             ? max(0, min(120, (int)$rows['cuti_min_tenure_months']))
             : self::DEFAULT_MIN_TENURE_MONTHS;
 
+        $windowStartDay = isset($rows['cuti_submission_window_start_day']) && is_numeric($rows['cuti_submission_window_start_day'])
+            ? max(1, min(31, (int)$rows['cuti_submission_window_start_day']))
+            : self::DEFAULT_SUBMISSION_START_DAY;
+
+        $windowEndDay = isset($rows['cuti_submission_window_end_day']) && is_numeric($rows['cuti_submission_window_end_day'])
+            ? max(1, min(31, (int)$rows['cuti_submission_window_end_day']))
+            : self::DEFAULT_SUBMISSION_END_DAY;
+
+        $rawMode = strtoupper(trim((string)($rows['cuti_submission_window_mode'] ?? 'SCHEDULED')));
+        $windowMode = in_array($rawMode, self::SUBMISSION_MODES, true) ? $rawMode : 'SCHEDULED';
+
         return [
-            'annual_quota'               => $annualQuota,
-            'min_tenure_enabled'         => $this->toBool($rows['cuti_min_tenure_enabled'] ?? 'true'),
-            'min_tenure_months'          => $minTenureMonths,
-            'null_join_date_eligible'    => $this->toBool($rows['cuti_null_join_date_eligible'] ?? 'true'),
-            'allow_req_off_below_tenure' => $this->toBool($rows['cuti_allow_req_off_below_tenure'] ?? 'true'),
+            'annual_quota'                => $annualQuota,
+            'min_tenure_enabled'          => $this->toBool($rows['cuti_min_tenure_enabled'] ?? 'true'),
+            'min_tenure_months'           => $minTenureMonths,
+            'null_join_date_eligible'     => $this->toBool($rows['cuti_null_join_date_eligible'] ?? 'true'),
+            'allow_req_off_below_tenure'  => $this->toBool($rows['cuti_allow_req_off_below_tenure'] ?? 'true'),
+            'submission_window_start_day' => $windowStartDay,
+            'submission_window_end_day'   => $windowEndDay,
+            'submission_window_mode'      => $windowMode,
+        ];
+    }
+
+    /**
+     * Evaluasi apakah formulir pengajuan Cuti / Request OFF / CTSK sedang dibuka berdasarkan tanggal WIB dan mode kontrol DC.
+     *
+     * @return array{is_open: bool, mode: string, start_day: int, end_day: int, today_day: int, in_scheduled_day: bool, date_range_label: string, status_text: string}
+     */
+    public function evaluateSubmissionWindow(?array $rules = null, ?Carbon $nowWib = null): array
+    {
+        $rules = $rules ?? $this->getRules();
+        $now = ($nowWib ?? Carbon::now('Asia/Jakarta'))->copy()->timezone('Asia/Jakarta');
+        $todayDay = (int)$now->day;
+
+        $startDay = max(1, min(31, (int)($rules['submission_window_start_day'] ?? self::DEFAULT_SUBMISSION_START_DAY)));
+        $endDay = max(1, min(31, (int)($rules['submission_window_end_day'] ?? self::DEFAULT_SUBMISSION_END_DAY)));
+        $rawMode = strtoupper(trim((string)($rules['cuti_submission_window_mode'] ?? ($rules['submission_window_mode'] ?? 'SCHEDULED'))));
+        $mode = in_array($rawMode, self::SUBMISSION_MODES, true) ? $rawMode : 'SCHEDULED';
+
+        if ($startDay <= $endDay) {
+            $inScheduledRange = ($todayDay >= $startDay && $todayDay <= $endDay);
+        } else {
+            // Mendukung rentang lintas akhir bulan, misal tgl 25 s/d tgl 5
+            $inScheduledRange = ($todayDay >= $startDay || $todayDay <= $endDay);
+        }
+
+        $dateRangeLabel = ($startDay === $endDay)
+            ? "tanggal {$startDay}"
+            : "tanggal {$startDay} s/d {$endDay}";
+
+        if ($mode === 'OPEN') {
+            $isOpen = true;
+            $statusText = "Pengajuan sedang dibuka secara manual oleh Desk Control (jadwal standar: {$dateRangeLabel} WIB).";
+        } elseif ($mode === 'CLOSED') {
+            $isOpen = false;
+            $statusText = "Pengajuan sedang ditutup oleh Desk Control (jadwal standar: {$dateRangeLabel} WIB).";
+        } else {
+            $isOpen = $inScheduledRange;
+            $statusText = $inScheduledRange
+                ? "Pengajuan sedang dibuka sesuai jadwal ({$dateRangeLabel} WIB)."
+                : "Pengajuan ditutup. Formulir Req OFF / Cuti / CTSK hanya dapat diisi pada {$dateRangeLabel} setiap bulan (hari ini tgl {$todayDay} WIB).";
+        }
+
+        return [
+            'is_open'          => $isOpen,
+            'mode'             => $mode,
+            'start_day'        => $startDay,
+            'end_day'          => $endDay,
+            'today_day'        => $todayDay,
+            'in_scheduled_day' => $inScheduledRange,
+            'date_range_label' => $dateRangeLabel,
+            'status_text'      => $statusText,
         ];
     }
 
@@ -51,19 +123,31 @@ class CutiRuleService
     public function updateRules(array $input, ?int $tahun = null): array
     {
         $map = [
-            'annual_quota'               => ['key' => 'cuti_annual_quota', 'type' => 'int', 'min' => 0, 'max' => 60],
-            'min_tenure_enabled'         => ['key' => 'cuti_min_tenure_enabled', 'type' => 'bool'],
-            'min_tenure_months'          => ['key' => 'cuti_min_tenure_months', 'type' => 'int', 'min' => 0, 'max' => 120],
-            'null_join_date_eligible'    => ['key' => 'cuti_null_join_date_eligible', 'type' => 'bool'],
-            'allow_req_off_below_tenure' => ['key' => 'cuti_allow_req_off_below_tenure', 'type' => 'bool'],
+            'annual_quota'                => ['key' => 'cuti_annual_quota', 'type' => 'int', 'min' => 0, 'max' => 60],
+            'min_tenure_enabled'          => ['key' => 'cuti_min_tenure_enabled', 'type' => 'bool'],
+            'min_tenure_months'           => ['key' => 'cuti_min_tenure_months', 'type' => 'int', 'min' => 0, 'max' => 120],
+            'null_join_date_eligible'     => ['key' => 'cuti_null_join_date_eligible', 'type' => 'bool'],
+            'allow_req_off_below_tenure'  => ['key' => 'cuti_allow_req_off_below_tenure', 'type' => 'bool'],
+            'submission_window_start_day' => ['key' => 'cuti_submission_window_start_day', 'type' => 'int', 'min' => 1, 'max' => 31],
+            'submission_window_end_day'   => ['key' => 'cuti_submission_window_end_day', 'type' => 'int', 'min' => 1, 'max' => 31],
+            'submission_window_mode'      => ['key' => 'cuti_submission_window_mode', 'type' => 'enum', 'allowed' => self::SUBMISSION_MODES],
         ];
+
+        $needsQuotaSync = false;
+        $quotaAffectingFields = ['annual_quota', 'min_tenure_enabled', 'min_tenure_months', 'null_join_date_eligible'];
 
         foreach ($map as $field => $cfg) {
             if (!array_key_exists($field, $input)) {
                 continue;
             }
+            if (in_array($field, $quotaAffectingFields, true)) {
+                $needsQuotaSync = true;
+            }
             if ($cfg['type'] === 'bool') {
                 $val = $this->toBool($input[$field]) ? 'true' : 'false';
+            } elseif ($cfg['type'] === 'enum') {
+                $cand = strtoupper(trim((string)$input[$field]));
+                $val = in_array($cand, $cfg['allowed'], true) ? $cand : $cfg['allowed'][0];
             } else {
                 $val = (string)max($cfg['min'], min($cfg['max'], (int)$input[$field]));
             }
@@ -71,14 +155,16 @@ class CutiRuleService
         }
 
         $rules = $this->getRules();
-        $years = $tahun !== null
-            ? [$tahun]
-            : CutiKuota::distinct()->pluck('tahun')->map(fn($y) => (int)$y)->all();
-        if (empty($years)) {
-            $years = [(int)Carbon::now('Asia/Jakarta')->year];
-        }
-        foreach (array_unique($years) as $yr) {
-            $this->syncAllKuotas($yr, $rules);
+        if ($needsQuotaSync) {
+            $years = $tahun !== null
+                ? [$tahun]
+                : CutiKuota::distinct()->pluck('tahun')->map(fn($y) => (int)$y)->all();
+            if (empty($years)) {
+                $years = [(int)Carbon::now('Asia/Jakarta')->year];
+            }
+            foreach (array_unique($years) as $yr) {
+                $this->syncAllKuotas($yr, $rules);
+            }
         }
 
         return $rules;

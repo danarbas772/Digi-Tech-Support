@@ -32,6 +32,60 @@ function readUser() {
   try { return JSON.parse(raw); } catch { return null; }
 }
 
+function toFriendlyTitleCase(text) {
+  const UPPER_KEEP = new Set(['CSO', 'DC', 'TS', 'QA', 'SPV', 'HR', 'IT', 'IS', 'ICON+']);
+  const LOWER_KEEP = new Set(['OF', 'DAN']);
+  return String(text || '')
+    .trim()
+    .split(/\s+/)
+    .map((word, idx) => {
+      if (!word) return '';
+      const up = word.toUpperCase();
+      if (UPPER_KEEP.has(up)) return up;
+      if (idx > 0 && LOWER_KEEP.has(up)) return word.toLowerCase();
+      if (word === '-' || word === '/') return word;
+      return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+    })
+    .filter(Boolean)
+    .join(' ');
+}
+
+export function formatUserRoleLabel(user, primaryRole = '') {
+  const rawJab = String(user?.layanan || user?.jabatan || '').trim();
+  const upper = rawJab.toUpperCase();
+  const role = String(primaryRole || '').trim();
+
+  if (upper) {
+    if (upper.includes('DESK CONTROL')) return 'Desk Control (DC)';
+    if (upper.includes('TECHNICAL SUPPORT')) return 'Technical Support';
+    if (upper === 'NON CSO - MIDDLE MANAGEMENT QUALITY ASSURANCE') return 'Quality Assurance (QA)';
+    if (upper === 'NON CSO - MIDDLE MANAGEMENT TEAM LEADER') return 'Team Leader';
+    if (upper === 'NON CSO - MIDDLE MANAGEMENT TRAINER') return 'Trainer';
+    if (upper === 'NON CSO - HEAD OF SITE') return 'Head of Site';
+    if (upper === 'NON CSO - ADMIN SITE') return 'Admin Site';
+    if (upper.startsWith('NON CSO -')) {
+      const cleaned = rawJab
+        .replace(/^NON\s+CSO\s*-\s*/i, '')
+        .replace(/^MIDDLE\s+MANAGEMENT\s+/i, '');
+      return toFriendlyTitleCase(cleaned);
+    }
+    if (upper.startsWith('CSO')) {
+      const formatted = toFriendlyTitleCase(rawJab).replace(/\bBack\s+Office\b/i, 'Backoffice');
+      return /^agent\b/i.test(formatted) ? formatted : `Agent ${formatted}`;
+    }
+    return toFriendlyTitleCase(rawJab);
+  }
+
+  switch (role) {
+    case 'DC': return 'Desk Control (DC)';
+    case 'TS': return 'Technical Support';
+    case 'SPV': return 'Supervisor';
+    case 'Admin': return 'Administrator';
+    case 'Agent': return 'Agent';
+    default: return role || 'User';
+  }
+}
+
 // ─── Store ────────────────────────────────────────────────────────────────────
 export const useAuthStore = defineStore('auth', {
   state: () => ({
@@ -52,6 +106,11 @@ export const useAuthStore = defineStore('auth', {
       return typeof first === 'object' ? first.name : first;
     },
     userLayanan: (state) => state.user?.layanan || state.user?.jabatan || '',
+    displayRoleLabel: (state) => {
+      const roles = state.user?.roles || [];
+      const first = roles.length ? (typeof roles[0] === 'object' ? roles[0].name : roles[0]) : '';
+      return formatUserRoleLabel(state.user, first);
+    },
     accountName: (state) => state.user?.email ? state.user.email.replace('@ts.internal', '') : '',
   },
   actions: {

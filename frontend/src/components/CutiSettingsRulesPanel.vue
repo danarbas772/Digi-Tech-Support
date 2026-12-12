@@ -16,7 +16,12 @@ const rulesForm = ref({
   annual_quota: 12,
   min_tenure_enabled: true,
   min_tenure_months: 12,
+  submission_window_start_day: 5,
+  submission_window_end_day: 10,
+  submission_window_mode: 'SCHEDULED',
 });
+const submissionPeriodInfo = ref(null);
+const savingWindow = ref(false);
 
 const settingsSummary = ref({
   total_naker: 0,
@@ -86,6 +91,12 @@ async function fetchData() {
       rulesForm.value.annual_quota = settingsRes.data.rules.annual_quota ?? 12;
       rulesForm.value.min_tenure_months = settingsRes.data.rules.min_tenure_months ?? 12;
       rulesForm.value.min_tenure_enabled = Boolean(settingsRes.data.rules.min_tenure_enabled ?? true);
+      rulesForm.value.submission_window_start_day = settingsRes.data.rules.submission_window_start_day ?? 5;
+      rulesForm.value.submission_window_end_day = settingsRes.data.rules.submission_window_end_day ?? 10;
+      rulesForm.value.submission_window_mode = settingsRes.data.rules.submission_window_mode || 'SCHEDULED';
+    }
+    if (settingsRes.data?.submission_period) {
+      submissionPeriodInfo.value = settingsRes.data.submission_period;
     }
     if (settingsRes.data?.summary) {
       settingsSummary.value = settingsRes.data.summary;
@@ -115,12 +126,20 @@ async function saveRules() {
   errorMsg.value = '';
   successMsg.value = '';
   const minMonths = Math.max(0, Math.min(120, Number(rulesForm.value.min_tenure_months || 0)));
+  const winStart = Math.max(1, Math.min(31, Number(rulesForm.value.submission_window_start_day || 5)));
+  const winEnd = Math.max(1, Math.min(31, Number(rulesForm.value.submission_window_end_day || 10)));
   try {
     const { data } = await api.post('/cuti/settings', {
       annual_quota: Number(rulesForm.value.annual_quota),
       min_tenure_enabled: minMonths > 0,
       min_tenure_months: minMonths,
+      submission_window_start_day: winStart,
+      submission_window_end_day: winEnd,
+      submission_window_mode: rulesForm.value.submission_window_mode || 'SCHEDULED',
     });
+    if (data?.submission_period) {
+      submissionPeriodInfo.value = data.submission_period;
+    }
     successMsg.value = data.message || 'Standar jatah kuota berhasil disimpan.';
     await fetchData();
     emit('updated');
@@ -128,6 +147,37 @@ async function saveRules() {
     errorMsg.value = err.response?.data?.message || 'Gagal menyimpan standar kuota.';
   } finally {
     savingRules.value = false;
+  }
+}
+
+async function saveSubmissionWindow(overrideMode = null) {
+  savingWindow.value = true;
+  errorMsg.value = '';
+  successMsg.value = '';
+  const winStart = Math.max(1, Math.min(31, Number(rulesForm.value.submission_window_start_day || 5)));
+  const winEnd = Math.max(1, Math.min(31, Number(rulesForm.value.submission_window_end_day || 10)));
+  const mode = overrideMode || rulesForm.value.submission_window_mode || 'SCHEDULED';
+  try {
+    const { data } = await api.post('/cuti/settings', {
+      submission_window_start_day: winStart,
+      submission_window_end_day: winEnd,
+      submission_window_mode: mode,
+    });
+    rulesForm.value.submission_window_mode = mode;
+    if (data?.rules) {
+      rulesForm.value.submission_window_start_day = data.rules.submission_window_start_day ?? winStart;
+      rulesForm.value.submission_window_end_day = data.rules.submission_window_end_day ?? winEnd;
+      rulesForm.value.submission_window_mode = data.rules.submission_window_mode || mode;
+    }
+    if (data?.submission_period) {
+      submissionPeriodInfo.value = data.submission_period;
+    }
+    successMsg.value = data?.submission_period?.status_text || 'Jadwal buka-tutup pengajuan berhasil diperbarui.';
+    emit('updated');
+  } catch (err) {
+    errorMsg.value = err.response?.data?.message || 'Gagal menyimpan jadwal buka-tutup pengajuan.';
+  } finally {
+    savingWindow.value = false;
   }
 }
 
@@ -331,6 +381,91 @@ defineExpose({ fetchData });
         <span class="sq-pill pill-red">Belum 1 Thn: <strong>{{ settingsSummary.ineligible_count }}</strong></span>
         <span v-if="settingsSummary.custom_count > 0" class="sq-pill pill-purple">Khusus: <strong>{{ settingsSummary.custom_count }}</strong></span>
       </div>
+    </section>
+
+    <!-- 1B. Pengaturan Jadwal Buka-Tutup Pengajuan (Req OFF / Cuti / CTSK) -->
+    <section class="sq-window-card">
+      <div class="sq-window-head">
+        <div>
+          <h3 class="sq-window-title">
+            🗓️ Jadwal Buka–Tutup Pengajuan (Req OFF, Cuti, CTSK, dll)
+          </h3>
+          <p class="sq-window-sub">
+            {{ submissionPeriodInfo?.status_text || `Standar pengajuan dibuka setiap bulan pada tanggal ${rulesForm.submission_window_start_day} s/d ${rulesForm.submission_window_end_day} WIB.` }}
+          </p>
+        </div>
+        <span
+          class="sq-win-status-pill"
+          :class="submissionPeriodInfo?.window_is_open ? 'is-open' : 'is-closed'"
+        >
+          {{ submissionPeriodInfo?.window_is_open ? '🟢 FORM TERBUKA' : '🔒 FORM DITUTUP' }}
+        </span>
+      </div>
+
+      <form @submit.prevent="saveSubmissionWindow()" class="sq-window-controls">
+        <div class="sq-rule-item">
+          <label class="sq-inline-label">Tgl Mulai Buka:</label>
+          <div class="sq-inline-input-group">
+            <input v-model.number="rulesForm.submission_window_start_day" type="number" min="1" max="31" class="sq-num-input" required />
+            <span class="sq-unit">/ bln</span>
+          </div>
+        </div>
+
+        <div class="sq-rule-item">
+          <label class="sq-inline-label">Tgl Tutup:</label>
+          <div class="sq-inline-input-group">
+            <input v-model.number="rulesForm.submission_window_end_day" type="number" min="1" max="31" class="sq-num-input" required />
+            <span class="sq-unit">/ bln</span>
+          </div>
+        </div>
+
+        <div class="sq-rule-item">
+          <label class="sq-inline-label">Mode Akses:</label>
+          <select v-model="rulesForm.submission_window_mode" class="sq-mode-select">
+            <option value="SCHEDULED">
+              Ikut Jadwal Tanggal (Tgl {{ rulesForm.submission_window_start_day }} s/d {{ rulesForm.submission_window_end_day }})
+            </option>
+            <option value="OPEN">Buka Manual Sekarang (DC Override)</option>
+            <option value="CLOSED">Tutup Manual Sekarang (DC Override)</option>
+          </select>
+        </div>
+
+        <button type="submit" class="sq-btn-primary" :disabled="savingWindow">
+          {{ savingWindow ? 'Menyimpan...' : 'Simpan Jadwal' }}
+        </button>
+
+        <div class="sq-win-quick-actions">
+          <button
+            v-if="submissionPeriodInfo?.window_mode !== 'OPEN'"
+            type="button"
+            class="sq-quick-open-btn"
+            :disabled="savingWindow"
+            @click="saveSubmissionWindow('OPEN')"
+            title="Buka form pengajuan sekarang secara manual"
+          >
+            🟢 Buka Sekarang
+          </button>
+          <button
+            v-if="submissionPeriodInfo?.window_mode !== 'CLOSED'"
+            type="button"
+            class="sq-quick-close-btn"
+            :disabled="savingWindow"
+            @click="saveSubmissionWindow('CLOSED')"
+            title="Tutup form pengajuan sekarang secara manual"
+          >
+            🔒 Tutup Sekarang
+          </button>
+          <button
+            v-if="submissionPeriodInfo?.window_mode && submissionPeriodInfo.window_mode !== 'SCHEDULED'"
+            type="button"
+            class="sq-quick-sched-btn"
+            :disabled="savingWindow"
+            @click="saveSubmissionWindow('SCHEDULED')"
+          >
+            🗓️ Kembali ke Tgl {{ rulesForm.submission_window_start_day }}–{{ rulesForm.submission_window_end_day }}
+          </button>
+        </div>
+      </form>
     </section>
 
     <!-- 2. Sorotan Utama: Naker Belum 1 Tahun / Belum Dapat Cuti -->
@@ -789,6 +924,110 @@ defineExpose({ fetchData });
 .pill-green { background: #ecfdf5; color: #047857; }
 .pill-red { background: #fef2f2; color: #b91c1c; }
 .pill-purple { background: #f5f3ff; color: #6d28d9; }
+
+/* 1B. Submission Window Control Card */
+.sq-window-card {
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 16px;
+  padding: 16px 20px;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.sq-window-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+.sq-window-title {
+  margin: 0 0 2px;
+  font-size: 0.98rem;
+  font-weight: 800;
+  color: #0f172a;
+}
+.sq-window-sub {
+  margin: 0;
+  font-size: 0.82rem;
+  color: #475569;
+}
+.sq-win-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.sq-win-status-pill.is-open {
+  background: #dcfce7;
+  color: #166534;
+  border: 1px solid #86efac;
+}
+.sq-win-status-pill.is-closed {
+  background: #fee2e2;
+  color: #991b1b;
+  border: 1px solid #fca5a5;
+}
+.sq-window-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+}
+.sq-mode-select {
+  width: auto;
+  height: 38px;
+  margin: 0;
+  padding: 0 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  background: #f8fafc;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: #0f172a;
+}
+.sq-win-quick-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
+}
+.sq-quick-open-btn,
+.sq-quick-close-btn,
+.sq-quick-sched-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 9px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.sq-quick-open-btn {
+  background: #ecfdf5;
+  border: 1px solid #6ee7b7;
+  color: #047857;
+}
+.sq-quick-open-btn:hover:not(:disabled) { background: #d1fae5; }
+.sq-quick-close-btn {
+  background: #fef2f2;
+  border: 1px solid #fca5a5;
+  color: #b91c1c;
+}
+.sq-quick-close-btn:hover:not(:disabled) { background: #fee2e2; }
+.sq-quick-sched-btn {
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1d4ed8;
+}
+.sq-quick-sched-btn:hover:not(:disabled) { background: #dbeafe; }
 
 /* 2. Spotlight Card */
 .sq-spotlight-card {

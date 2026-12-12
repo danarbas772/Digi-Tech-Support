@@ -23,6 +23,10 @@ function getLocalNextMonth() {
     year: start.getFullYear(),
     month: start.getMonth() + 1,
     label: `${monthNamesFullId[start.getMonth()]} ${start.getFullYear()}`,
+    window_is_open: true,
+    window_start_day: 5,
+    window_end_day: 10,
+    window_mode: 'SCHEDULED',
   };
 }
 
@@ -335,6 +339,17 @@ onMounted(() => {
           <span class="ncd-badge">🏖️ CUTI &amp; JADWAL NAKER</span>
           <span class="ncd-period-chip">
             Periode Pengajuan: <strong>{{ submissionPeriod.label }}</strong>
+          </span>
+          <span
+            class="ncd-elig-chip"
+            :class="submissionPeriod.window_is_open === false ? 'is-blocked' : 'is-ok'"
+            :title="submissionPeriod.window_status_text || ''"
+          >
+            {{
+              submissionPeriod.window_is_open === false
+                ? `🔒 Tutup (Buka Tgl ${submissionPeriod.window_start_day || 5}–${submissionPeriod.window_end_day || 10})`
+                : `🟢 Buka Tgl ${submissionPeriod.window_start_day || 5}–${submissionPeriod.window_end_day || 10}`
+            }}
           </span>
           <span v-if="myKuota?.eligible_cuti === false" class="ncd-elig-chip is-blocked">
             ✕ Belum {{ cutiRules.min_tenure_months }} Bln

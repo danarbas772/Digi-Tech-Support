@@ -69,6 +69,8 @@ class CutiController extends Controller
         $nowWib = Carbon::now('Asia/Jakarta');
         $nextMonthStart = $nowWib->copy()->startOfMonth()->addMonth();
         $nextMonthEnd = $nextMonthStart->copy()->endOfMonth();
+        $rules = $this->ruleService->getRules();
+        $window = $this->ruleService->evaluateSubmissionWindow($rules, $nowWib);
 
         $monthNamesId = [
             1 => 'Januari', 2 => 'Februari', 3 => 'Maret', 4 => 'April',
@@ -83,6 +85,14 @@ class CutiController extends Controller
             'end_date'            => $nextMonthEnd->format('Y-m-d'),
             'label'               => ($monthNamesId[(int)$nextMonthStart->month] ?? '') . ' ' . $nextMonthStart->year,
             'current_month_label' => ($monthNamesId[(int)$nowWib->month] ?? '') . ' ' . $nowWib->year,
+            'current_day_wib'     => $window['today_day'],
+            'window_start_day'    => $window['start_day'],
+            'window_end_day'      => $window['end_day'],
+            'window_mode'         => $window['mode'],
+            'window_is_open'      => $window['is_open'],
+            'window_in_schedule'  => $window['in_scheduled_day'],
+            'window_date_range'   => $window['date_range_label'],
+            'window_status_text'  => $window['status_text'],
         ];
     }
 
@@ -546,6 +556,13 @@ class CutiController extends Controller
         }
 
         $period = $this->getSubmissionPeriodWib();
+        if (empty($period['window_is_open'])) {
+            return response()->json([
+                'message'           => $period['window_status_text'],
+                'submission_period' => $period,
+            ], 422);
+        }
+
         $rules = $this->ruleService->getRules();
         $targetUser = $isManager ? $this->ruleService->resolveMatchedUser($namaInput) : $currentUser;
         $layananInput = trim((string)$request->input('layanan'));
@@ -1886,22 +1903,33 @@ class CutiController extends Controller
         }
 
         $validated = $request->validate([
-            'annual_quota'               => ['required', 'integer', 'min:0', 'max:60'],
-            'min_tenure_enabled'         => ['nullable', 'boolean'],
-            'min_tenure_months'          => ['required', 'integer', 'min:0', 'max:120'],
-            'null_join_date_eligible'    => ['nullable', 'boolean'],
-            'allow_req_off_below_tenure' => ['nullable', 'boolean'],
+            'annual_quota'                => ['sometimes', 'integer', 'min:0', 'max:60'],
+            'min_tenure_enabled'          => ['nullable', 'boolean'],
+            'min_tenure_months'           => ['sometimes', 'integer', 'min:0', 'max:120'],
+            'null_join_date_eligible'     => ['nullable', 'boolean'],
+            'allow_req_off_below_tenure'  => ['nullable', 'boolean'],
+            'submission_window_start_day' => ['sometimes', 'integer', 'min:1', 'max:31'],
+            'submission_window_end_day'   => ['sometimes', 'integer', 'min:1', 'max:31'],
+            'submission_window_mode'      => ['sometimes', 'string', 'in:SCHEDULED,OPEN,CLOSED'],
         ]);
 
-        if (!array_key_exists('min_tenure_enabled', $validated)) {
+        if (empty($validated)) {
+            $request->validate([
+                'annual_quota'      => ['required', 'integer', 'min:0', 'max:60'],
+                'min_tenure_months' => ['required', 'integer', 'min:0', 'max:120'],
+            ]);
+        }
+
+        if (array_key_exists('min_tenure_months', $validated) && !array_key_exists('min_tenure_enabled', $validated)) {
             $validated['min_tenure_enabled'] = (int)$validated['min_tenure_months'] > 0;
         }
 
         $rules = $this->ruleService->updateRules($validated);
 
         return response()->json([
-            'message' => 'Setting jatah kuota cuti & syarat masa kerja berhasil disimpan.',
-            'rules'   => $rules,
+            'message'           => 'Setting jatah kuota cuti & jadwal buka-tutup pengajuan berhasil disimpan.',
+            'rules'             => $rules,
+            'submission_period' => $this->getSubmissionPeriodWib(),
         ]);
     }
 

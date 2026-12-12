@@ -65,6 +65,9 @@ const cutiRules = ref({
   min_tenure_months: 12,
   null_join_date_eligible: true,
   allow_req_off_below_tenure: true,
+  submission_window_start_day: 5,
+  submission_window_end_day: 10,
+  submission_window_mode: 'SCHEDULED',
 });
 
 const monthNamesFullId = [
@@ -95,6 +98,12 @@ function getLocalNextMonthPeriod() {
     end_date: formatYmdLocal(end),
     label: `${monthNamesFullId[start.getMonth()]} ${start.getFullYear()}`,
     current_month_label: `${monthNamesFullId[now.getMonth()]} ${now.getFullYear()}`,
+    current_day_wib: now.getDate(),
+    window_start_day: 5,
+    window_end_day: 10,
+    window_mode: 'SCHEDULED',
+    window_is_open: true,
+    window_status_text: '',
   };
 }
 
@@ -191,11 +200,11 @@ function isQuotaCutiType(type) {
 
 function getRequestTypeLabel(type, short = false) {
   switch (type) {
-    case 'REQ_OFF': return short ? '🏖️ Request OFF' : '🏖️ Request OFF (L)';
-    case 'CUTI_TAHUNAN': return '🌴 Cuti Tahunan';
-    case 'CTD': return short ? '🚨 CTD' : '🚨 CTD (Cuti Mendadak)';
-    case 'CTSK_MELAHIRKAN': return '🤱 CTSK Melahirkan';
-    case 'CTSK_MENIKAH': return '💍 CTSK Menikah';
+    case 'REQ_OFF': return short ? 'Request OFF' : 'Request OFF (L)';
+    case 'CUTI_TAHUNAN': return 'Cuti Tahunan';
+    case 'CTD': return short ? 'CTD' : 'CTD (Cuti Mendadak)';
+    case 'CTSK_MELAHIRKAN': return 'CTSK Melahirkan';
+    case 'CTSK_MENIKAH': return 'CTSK Menikah';
     default: return type || '-';
   }
 }
@@ -203,12 +212,12 @@ function getRequestTypeLabel(type, short = false) {
 function getRequestTypeTip(type) {
   switch (type) {
     case 'REQ_OFF':
-      return "Simbol 'L' • tidak memotong kuota.";
+      return "Simbol 'L' • Tidak memotong kuota.";
     case 'CTSK_MELAHIRKAN':
     case 'CTSK_MENIKAH':
-      return "Simbol 'CTSK' • fleksibel lintas bulan, memotong kuota.";
+      return "Simbol 'CTSK' • Lintas bulan, memotong kuota.";
     default:
-      return "Simbol 'CUTI' • memotong kuota cuti tahunan.";
+      return "Simbol 'CUTI' • Memotong kuota tahunan.";
   }
 }
 
@@ -807,7 +816,35 @@ function onNakerSelectForCtd() {
   ctdForm.value.layanan = selected ? (selected.layanan || '') : '';
 }
 
+const togglingSubmissionWindow = ref(false);
+
+async function quickSetWindowMode(mode) {
+  if (!isDcOrAdmin.value || togglingSubmissionWindow.value) return;
+  togglingSubmissionWindow.value = true;
+  errorMsg.value = '';
+  successMsg.value = '';
+  try {
+    const { data } = await api.post('/cuti/settings', { submission_window_mode: mode });
+    if (data?.submission_period) {
+      submissionPeriod.value = data.submission_period;
+    }
+    if (data?.rules) {
+      cutiRules.value = { ...cutiRules.value, ...data.rules };
+    }
+    successMsg.value = data?.submission_period?.status_text || 'Status buka-tutup pengajuan berhasil diperbarui.';
+  } catch (err) {
+    errorMsg.value = err.response?.data?.message || 'Gagal mengubah status buka-tutup pengajuan.';
+  } finally {
+    togglingSubmissionWindow.value = false;
+  }
+}
+
 async function submitCutiRequest() {
+  if (submissionPeriod.value?.window_is_open === false) {
+    errorMsg.value = submissionPeriod.value.window_status_text ||
+      `Pengajuan sedang ditutup. Hanya dapat diisi tanggal ${submissionPeriod.value.window_start_day || 5} s/d ${submissionPeriod.value.window_end_day || 10} WIB.`;
+    return;
+  }
   if (!isDcOrAdmin.value && !reqForm.value.nama) {
     reqForm.value.nama = auth.user?.name || '';
     reqForm.value.layanan = myKuota.value?.layanan || reqForm.value.layanan || '';
@@ -2787,33 +2824,88 @@ onUnmounted(() => {
     ════════════════════════════════════════════════════ -->
     <section v-if="!isDcOrAdmin || activeTab === 'input_request'" class="dc-tab-body">
       <div class="section-card card form-card-wrap">
-        <div class="form-header-box">
-          <span class="form-icon-circle">📝</span>
-          <div>
-            <h3 class="section-heading">Form Permohonan Cuti &amp; Request OFF</h3>
-            <p class="section-subheading">
-              Naker mengajukan permohonan tanggal cuti tahunan (memotong kuota) atau request hari libur (OFF) untuk diolah dan divalidasi oleh Desk Control.
-            </p>
+        <div class="form-header-box compact">
+          <div class="form-icon-circle clean-svg-badge">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
+              <line x1="16" y1="2" x2="16" y2="6"></line>
+              <line x1="8" y1="2" x2="8" y2="6"></line>
+              <line x1="3" y1="10" x2="21" y2="10"></line>
+            </svg>
+          </div>
+          <div class="form-head-meta">
+            <h3 class="section-heading">Pengajuan Cuti &amp; Request OFF</h3>
+            <p class="section-subheading">Periode target <strong>{{ submissionPeriod.label }}</strong> ({{ submissionPeriod.start_date }} s/d {{ submissionPeriod.end_date }})</p>
           </div>
         </div>
 
         <form @submit.prevent="submitCutiRequest" class="dc-form-grid">
-          <!-- Banner Jadwal Pengajuan Aktif (Bulan Depan WIB) -->
-          <div class="req-period-banner span-2">
-            <div class="req-period-badge">📅 PERIODE PENGAJUAN AKTIF</div>
+          <!-- Status Buka-Tutup Pengajuan (Ringkas) -->
+          <div
+            class="req-period-banner span-2"
+            :class="submissionPeriod.window_is_open === false ? 'is-closed' : 'is-open'"
+          >
+            <div class="req-period-badge" :class="submissionPeriod.window_is_open === false ? 'is-closed' : 'is-open'">
+              <span class="status-dot"></span>
+              {{ submissionPeriod.window_is_open === false ? 'Ditutup' : 'Dibuka' }}
+            </div>
             <div class="req-period-text">
-              Saat ini (<strong>{{ submissionPeriod.current_month_label }}</strong>), pengajuan Cuti / Request OFF dibuka untuk periode bulan depan:
-              <strong>{{ submissionPeriod.label }}</strong> ({{ submissionPeriod.start_date }} s/d {{ submissionPeriod.end_date }}).
-              <template v-if="hasAnyCtskSelected">
-                <br />
-                <strong class="text-green">Mode CTSK aktif:</strong> tanggal CTSK fleksibel lintas bulan.
+              <template v-if="submissionPeriod.window_is_open === false">
+                <strong>{{ submissionPeriod.window_mode === 'CLOSED' ? 'Ditutup sementara oleh Desk Control.' : `Dibuka setiap tanggal ${submissionPeriod.window_start_day || 5} s/d ${submissionPeriod.window_end_day || 10} WIB.` }}</strong>
+                <span class="req-period-note"> Hari ini tanggal {{ submissionPeriod.current_day_wib }} WIB.</span>
               </template>
+              <template v-else>
+                <span>
+                  {{ submissionPeriod.window_mode === 'OPEN'
+                    ? `Dibuka manual oleh DC (standar Tgl ${submissionPeriod.window_start_day || 5}–${submissionPeriod.window_end_day || 10})`
+                    : `Jadwal Tgl ${submissionPeriod.window_start_day || 5}–${submissionPeriod.window_end_day || 10} WIB` }}
+                </span>
+                <span v-if="hasAnyCtskSelected" class="ctsk-inline-tag">&bull; CTSK fleksibel lintas bulan</span>
+              </template>
+            </div>
+            <div v-if="isDcOrAdmin" class="req-period-dc-actions">
+              <button
+                v-if="submissionPeriod.window_is_open === false"
+                type="button"
+                class="req-dc-win-btn btn-open-now"
+                :disabled="togglingSubmissionWindow"
+                @click="quickSetWindowMode('OPEN')"
+              >
+                {{ togglingSubmissionWindow ? '...' : 'Buka Pengajuan' }}
+              </button>
+              <button
+                v-else-if="submissionPeriod.window_mode !== 'SCHEDULED'"
+                type="button"
+                class="req-dc-win-btn btn-sched-now"
+                :disabled="togglingSubmissionWindow"
+                @click="quickSetWindowMode('SCHEDULED')"
+              >
+                Ikut Tgl {{ submissionPeriod.window_start_day }}–{{ submissionPeriod.window_end_day }}
+              </button>
+              <button
+                v-else
+                type="button"
+                class="req-dc-win-btn btn-close-now"
+                :disabled="togglingSubmissionWindow"
+                @click="quickSetWindowMode('CLOSED')"
+              >
+                Tutup
+              </button>
+              <button
+                type="button"
+                class="req-dc-win-btn btn-goto-setting"
+                @click="handleTabChange('cuti_settings')"
+              >
+                Atur Jadwal
+              </button>
             </div>
           </div>
 
+          <fieldset :disabled="submissionPeriod.window_is_open === false" class="req-fieldset-contents">
+
           <!-- Pilih Naker -->
           <div class="form-group span-2">
-            <label class="theme-form-label">NAMA TENAGA KERJA (NAKER) <span class="text-red">*</span></label>
+            <label class="theme-form-label">Nama Naker <span class="text-red">*</span></label>
             <template v-if="isDcOrAdmin">
               <select
                 v-model="reqForm.nama"
@@ -2821,65 +2913,50 @@ onUnmounted(() => {
                 class="theme-form-input"
                 required
               >
-                <option value="">-- Pilih Nama Tenaga Kerja --</option>
+                <option value="">-- Pilih Nama Naker --</option>
                 <option v-for="u in submissionNakerOptions" :key="u.nama" :value="u.nama">
-                  {{ u.nama }} ({{ u.layanan || 'CSO' }} &bull; Sisa Cuti {{ submissionPeriod.year }}: {{ u.sisa_cuti }} hari)
+                  {{ u.nama }} ({{ u.layanan || 'CSO' }} &bull; Sisa: {{ u.sisa_cuti }} hr)
                 </option>
               </select>
-              <span class="form-tip-text">Sebagai pengelola (DC/SPV/Admin), Anda dapat memilih akun Anda sendiri (DC juga Naker) atau mengajukan untuk naker lain.</span>
             </template>
             <template v-else>
               <div class="locked-naker-box">
                 <strong>{{ reqForm.nama || auth.user?.name }}</strong>
-                <span class="locked-naker-badge">Akun Sendiri</span>
+                <span class="locked-naker-badge">{{ reqForm.layanan || activeReqNakerStats?.layanan || 'Akun Anda' }}</span>
               </div>
-              <span class="form-tip-text">Pengajuan otomatis atas nama akun Anda. Desk Control yang akan memvalidasi pengajuan Anda.</span>
             </template>
           </div>
 
-          <!-- Live Box Stats Naker -->
+          <!-- Ringkasan Naker (Satu Sumber Tanpa Duplikasi) -->
           <div v-if="activeReqNakerStats" class="naker-stats-banner span-2">
             <div class="ns-col">
-              <span class="ns-lbl">LAYANAN:</span>
-              <span class="ns-val">{{ activeReqNakerStats.layanan || '-' }}</span>
+              <span class="ns-lbl">Layanan</span>
+              <span class="ns-val">{{ activeReqNakerStats.layanan || reqForm.layanan || '-' }}</span>
             </div>
             <div class="ns-col">
-              <span class="ns-lbl">SISA CUTI {{ submissionPeriod.year }}:</span>
+              <span class="ns-lbl">Sisa Cuti {{ submissionPeriod.year }}</span>
               <span class="ns-val" :class="activeReqNakerStats.sisa_cuti <= 2 ? 'text-red' : 'text-green'">
                 {{ activeReqNakerStats.sisa_cuti }} / {{ activeReqNakerStats.hak_cuti ?? 12 }} Hari
               </span>
             </div>
             <div class="ns-col">
-              <span class="ns-lbl">KEHADIRAN:</span>
+              <span class="ns-lbl">Kehadiran</span>
               <span class="ns-val text-green">{{ activeReqNakerStats.kehadiran_pct ?? 100 }}%</span>
             </div>
             <div class="ns-col">
-              <span class="ns-lbl">KETEPATAN:</span>
+              <span class="ns-lbl">Ketepatan</span>
               <span class="ns-val text-green">{{ activeReqNakerStats.ketepatan_hadir_pct ?? 100 }}%</span>
             </div>
           </div>
 
-          <!-- Layanan / Posisi -->
-          <div class="form-group span-2">
-            <label class="theme-form-label">LAYANAN / POSISI</label>
-            <input
-              v-model="reqForm.layanan"
-              type="text"
-              class="theme-form-input"
-              :readonly="!isDcOrAdmin"
-              placeholder="Contoh: CSO INBOUND"
-            />
-          </div>
-
           <div v-if="!isReqNakerEligibleForCuti" class="rule-ineligible-alert span-2">
-            <strong>⚠️ Belum Memenuhi Rules Masa Kerja Minimal ({{ cutiRules.min_tenure_months }} Bulan):</strong>
+            <strong>Belum memenuhi masa kerja {{ cutiRules.min_tenure_months }} bulan</strong> —
             <span>
-              {{ activeReqNakerStats?.eligibility_reason || 'Masa kerja naker kurang dari 1 tahun sehingga belum memperoleh jatah kuota cuti tahunan (Hak: 0 hari).' }}
-              {{ cutiRules.allow_req_off_below_tenure ? 'Anda tetap dapat mengajukan Request OFF (L).' : 'Pengajuan Request OFF juga sedang dikunci.' }}
+              {{ cutiRules.allow_req_off_below_tenure ? 'hanya dapat mengajukan Request OFF.' : 'pengajuan dikunci oleh Desk Control.' }}
             </span>
           </div>
 
-          <!-- Daftar Permohonan Multi-Tipe (Bisa 1 atau beberapa jenis permohonan dalam 1 kali kirim) -->
+          <!-- Daftar Permohonan Multi-Tipe -->
           <div class="form-group span-2">
             <div class="req-items-stack">
               <div
@@ -2889,7 +2966,7 @@ onUnmounted(() => {
               >
                 <div class="gform-req-item-head">
                   <div class="gform-req-item-title">
-                    <span class="gform-req-num">PERMOHONAN #{{ itemIdx + 1 }}</span>
+                    <span class="gform-req-num">Permohonan #{{ itemIdx + 1 }}</span>
                     <span class="gform-req-days-pill">{{ item.total_days || 0 }} Hari</span>
                   </div>
                   <button
@@ -2898,13 +2975,13 @@ onUnmounted(() => {
                     class="gform-item-delete-btn"
                     @click="removeRequestTypeItem(itemIdx)"
                   >
-                    &times; Hapus
+                    Hapus
                   </button>
                 </div>
 
                 <div class="gform-req-item-controls">
                   <div class="form-group">
-                    <label class="theme-form-label">TIPE PERMOHONAN <span class="text-red">*</span></label>
+                    <label class="theme-form-label">Jenis Permohonan <span class="text-red">*</span></label>
                     <select
                       v-model="item.request_type"
                       @change="onItemTypeChange(item)"
@@ -2915,23 +2992,23 @@ onUnmounted(() => {
                         value="REQ_OFF"
                         :disabled="!isReqNakerEligibleForCuti && !cutiRules.allow_req_off_below_tenure"
                       >
-                        🏖️ REQUEST OFF
+                        Request OFF (Libur)
                       </option>
                       <option value="CUTI_TAHUNAN" :disabled="!isReqNakerEligibleForCuti">
-                        🌴 CUTI TAHUNAN{{ !isReqNakerEligibleForCuti ? ' (Terkunci: Min. 1 Thn)' : '' }}
+                        Cuti Tahunan{{ !isReqNakerEligibleForCuti ? ' (Min. 1 Thn)' : '' }}
                       </option>
                       <option value="CTSK_MELAHIRKAN" :disabled="!isReqNakerEligibleForCuti">
-                        🤱 CTSK MELAHIRKAN{{ !isReqNakerEligibleForCuti ? ' (Terkunci: Min. 1 Thn)' : '' }}
+                        CTSK Melahirkan{{ !isReqNakerEligibleForCuti ? ' (Min. 1 Thn)' : '' }}
                       </option>
                       <option value="CTSK_MENIKAH" :disabled="!isReqNakerEligibleForCuti">
-                        💍 CTSK MENIKAH{{ !isReqNakerEligibleForCuti ? ' (Terkunci: Min. 1 Thn)' : '' }}
+                        CTSK Menikah{{ !isReqNakerEligibleForCuti ? ' (Min. 1 Thn)' : '' }}
                       </option>
                     </select>
                     <span class="form-tip-text">{{ getRequestTypeTip(item.request_type) }}</span>
                   </div>
 
                   <div class="form-group">
-                    <label class="theme-form-label">MODE TANGGAL <span class="text-red">*</span></label>
+                    <label class="theme-form-label">Mode Pilih Tanggal <span class="text-red">*</span></label>
                     <div class="date-mode-tabs item-mode-tabs">
                       <button
                         type="button"
@@ -2939,7 +3016,7 @@ onUnmounted(() => {
                         :class="{ active: item.date_mode === 'specific' }"
                         @click="setItemDateMode(item, 'specific')"
                       >
-                        📅 Pilih Tanggal Bebas
+                        Tanggal Bebas
                       </button>
                       <button
                         type="button"
@@ -2947,7 +3024,7 @@ onUnmounted(() => {
                         :class="{ active: item.date_mode === 'range' }"
                         @click="setItemDateMode(item, 'range')"
                       >
-                        📆 Rentang Berurutan (s/d)
+                        Rentang Tanggal
                       </button>
                     </div>
                   </div>
@@ -2963,16 +3040,15 @@ onUnmounted(() => {
                     >
                       <div class="gform-slot-head">
                         <label class="gform-slot-label">
-                          TANGGAL {{ sIdx + 1 }}
+                          Tanggal {{ sIdx + 1 }}
                           <span v-if="sIdx === 0" class="text-red">*</span>
-                          <span v-else class="gform-opt-badge">(Opsional)</span>
                         </label>
                         <button
                           v-if="item.date_slots.length > 2 || slotVal"
                           type="button"
                           class="gform-slot-remove"
                           @click="clearOrRemoveDateSlot(item, sIdx)"
-                          :title="item.date_slots.length > 2 ? 'Hapus baris tanggal' : 'Kosongkan tanggal'"
+                          :title="item.date_slots.length > 2 ? 'Hapus tanggal' : 'Kosongkan'"
                         >
                           &times;
                         </button>
@@ -3005,7 +3081,7 @@ onUnmounted(() => {
                       Reset
                     </button>
                     <span v-if="hasDuplicateSlots(item)" class="gform-dup-warn">
-                      ⚠️ Tanggal sama otomatis dihitung 1 hari.
+                      Tanggal ganda dihitung 1 hari.
                     </span>
                   </div>
                 </div>
@@ -3013,7 +3089,7 @@ onUnmounted(() => {
                 <!-- Mode 2: Rentang Tanggal Berurutan -->
                 <div v-else class="gform-range-grid">
                   <div class="form-group">
-                    <label class="theme-form-label">TANGGAL MULAI <span class="text-red">*</span></label>
+                    <label class="theme-form-label">Tanggal Mulai <span class="text-red">*</span></label>
                     <input
                       v-model="item.start_date"
                       @change="recomputeItemDays(item)"
@@ -3025,7 +3101,7 @@ onUnmounted(() => {
                     />
                   </div>
                   <div class="form-group">
-                    <label class="theme-form-label">TANGGAL SELESAI <span class="text-red">*</span></label>
+                    <label class="theme-form-label">Tanggal Selesai <span class="text-red">*</span></label>
                     <input
                       v-model="item.end_date"
                       @change="recomputeItemDays(item)"
@@ -3046,43 +3122,33 @@ onUnmounted(() => {
                 class="btn-add-req-type"
                 @click="addRequestTypeItem"
               >
-                + Tambah Jenis Permohonan Lain
+                + Tambah Jenis Lain
               </button>
-              <span class="add-req-type-hint">
-                Bisa mengajukan lebih dari satu jenis (misal Request OFF + Cuti Tahunan) sekaligus dalam 1 formulir.
-              </span>
-            </div>
-          </div>
 
-          <div class="form-group span-2">
-            <label class="theme-form-label">TOTAL DURASI KESELURUHAN (HARI) <span class="text-red">*</span></label>
-            <div class="total-duration-summary-row">
-              <input
-                :value="reqTotalDurationDays"
-                type="number"
-                class="theme-form-input total-dur-input"
-                readonly
-                title="Total keseluruhan hari dari seluruh jenis permohonan"
-              />
-              <div v-if="reqForm.items.length > 1" class="total-dur-breakdown">
-                <span
-                  v-for="(it, bIdx) in reqForm.items"
-                  :key="'brk-' + it.id"
-                  class="dur-brk-chip"
-                >
-                  #{{ bIdx + 1 }} {{ getRequestTypeLabel(it.request_type, true) }}: <strong>{{ it.total_days || 0 }} hr</strong>
-                </span>
+              <div class="req-total-summary-chip">
+                <span class="tot-lbl">Total:</span>
+                <strong>{{ reqTotalDurationDays }} Hari</strong>
+                <template v-if="reqForm.items.length > 1">
+                  <span class="tot-sep">&bull;</span>
+                  <span
+                    v-for="(it, bIdx) in reqForm.items"
+                    :key="'brk-' + it.id"
+                    class="dur-brk-chip"
+                  >
+                    {{ getRequestTypeLabel(it.request_type, true) }}: {{ it.total_days || 0 }} hr
+                  </span>
+                </template>
               </div>
             </div>
           </div>
 
           <div class="form-group span-2">
-            <label class="theme-form-label">ALASAN / KEPERLUAN PERMOHONAN <span class="text-red">*</span></label>
+            <label class="theme-form-label">Alasan <span class="text-red">*</span></label>
             <textarea
               v-model="reqForm.alasan"
-              rows="3"
+              rows="2"
               class="theme-form-input textarea-input"
-              placeholder="Jelaskan alasan atau keperluan permohonan secara ringkas..."
+              placeholder="Tulis alasan singkat pengajuan..."
               required
             ></textarea>
           </div>
@@ -3091,14 +3157,22 @@ onUnmounted(() => {
             <button
               type="submit"
               class="btn-primary-theme btn-submit-req"
-              :disabled="submittingReq || hasBlockedTypeInForm"
+              :disabled="submittingReq || hasBlockedTypeInForm || submissionPeriod.window_is_open === false"
             >
-              <span v-if="submittingReq">Mengirim Pengajuan...</span>
-              <span v-else>
-                Kirim {{ reqForm.items.length > 1 ? `${reqForm.items.length} Jenis Permohonan (${reqTotalDurationDays} Hari)` : 'Permohonan' }} &rarr;
+              <span v-if="submissionPeriod.window_is_open === false">
+                Pengajuan Ditutup (Tgl {{ submissionPeriod.window_start_day || 5 }}–{{ submissionPeriod.window_end_day || 10 }})
+              </span>
+              <span v-else-if="submittingReq">Mengirim...</span>
+              <span v-else class="btn-submit-inner">
+                Kirim Pengajuan<template v-if="reqTotalDurationDays > 0"> ({{ reqTotalDurationDays }} Hari)</template>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="5" y1="12" x2="19" y2="12"></line>
+                  <polyline points="12 5 19 12 12 19"></polyline>
+                </svg>
               </span>
             </button>
           </div>
+          </fieldset>
         </form>
       </div>
 
@@ -5914,36 +5988,45 @@ onUnmounted(() => {
 .form-header-box {
   display: flex;
   align-items: center;
-  gap: 14px;
-  margin-bottom: 22px;
-  padding-bottom: 16px;
+  gap: 12px;
+  margin-bottom: 16px;
+  padding-bottom: 14px;
   border-bottom: 1px solid #f1f5f9;
 }
+.form-header-box.compact .section-heading {
+  font-size: 1.05rem;
+}
 .form-icon-circle {
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
   background: #eff6ff;
+  color: #1d4ed8;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 1.4rem;
+  font-size: 1.3rem;
+  flex-shrink: 0;
 }
-.ctd-icon { background: #fef2f2; }
+.form-head-meta {
+  min-width: 0;
+}
+.ctd-icon { background: #fef2f2; color: #dc2626; }
 
 .dc-form-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 16px;
+  gap: 14px;
 }
 .span-2 { grid-column: span 2; }
 
 .theme-form-label {
   display: block;
-  font-size: 0.75rem;
-  font-weight: 800;
-  color: #475569;
-  letter-spacing: 0.03em;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #334155;
+  text-transform: none;
+  letter-spacing: normal;
   margin-bottom: 6px;
 }
 .theme-form-input {
@@ -5981,27 +6064,32 @@ select.theme-form-input {
 }
 
 .naker-stats-banner {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
   background: #f8fafc;
   border: 1px solid #e2e8f0;
-  border-radius: 8px;
-  padding: 10px 16px;
-  gap: 20px;
-  flex-wrap: wrap;
+  border-radius: 10px;
+  padding: 9px 14px;
+  gap: 12px;
 }
 .ns-col {
   display: flex;
   flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 .ns-lbl {
   font-size: 0.68rem;
-  font-weight: 800;
-  color: #94a3b8;
+  font-weight: 700;
+  color: #64748b;
 }
 .ns-val {
-  font-size: 0.95rem;
+  font-size: 0.86rem;
   font-weight: 800;
   color: #0f172a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .btn-primary-theme {
@@ -7093,7 +7181,7 @@ select.theme-form-input {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 10px 14px;
   padding: 12px 14px;
   border-radius: 10px;
   background: #eff6ff;
@@ -7101,19 +7189,100 @@ select.theme-form-input {
   color: #1e3a8a;
   font-size: 13px;
 }
+.req-period-banner.is-open {
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+  color: #14532d;
+}
+.req-period-banner.is-closed {
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: #991b1b;
+}
 .req-period-badge {
   display: inline-flex;
   align-items: center;
+  gap: 6px;
   padding: 4px 10px;
   border-radius: 999px;
   background: #1d4ed8;
   color: #ffffff;
   font-size: 11px;
   font-weight: 800;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+.req-period-badge .status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.92;
+}
+.req-period-note {
+  color: inherit;
+  opacity: 0.86;
+}
+.ctsk-inline-tag {
+  color: #047857;
+  font-weight: 700;
+  margin-left: 6px;
+}
+.req-period-badge.is-open {
+  background: #059669;
+}
+.req-period-badge.is-closed {
+  background: #dc2626;
 }
 .req-period-text {
+  flex: 1;
+  min-width: 240px;
   line-height: 1.45;
+}
+.req-period-dc-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
+}
+.req-dc-win-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 8px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.req-dc-win-btn.btn-open-now {
+  background: #059669;
+  border: 1px solid #059669;
+  color: #ffffff;
+}
+.req-dc-win-btn.btn-close-now {
+  background: #ffffff;
+  border: 1px solid #fca5a5;
+  color: #b91c1c;
+}
+.req-dc-win-btn.btn-sched-now,
+.req-dc-win-btn.btn-goto-setting {
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  color: #334155;
+}
+.req-dc-win-btn:hover:not(:disabled) {
+  filter: brightness(0.96);
+}
+.req-fieldset-contents {
+  display: contents;
+  border: none;
+  padding: 0;
+  margin: 0;
+}
+.req-fieldset-contents:disabled {
+  opacity: 0.58;
 }
 .date-mode-header {
   display: flex;
@@ -7147,17 +7316,17 @@ select.theme-form-input {
 }
 .gform-slots-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+  gap: 10px;
 }
 .gform-slot-card {
-  border: 1.5px solid #cbd5e1;
-  border-radius: 12px;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
   background: #ffffff;
-  padding: 12px 14px;
+  padding: 9px 11px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 .gform-slot-head {
   display: flex;
@@ -7166,10 +7335,11 @@ select.theme-form-input {
   gap: 8px;
 }
 .gform-slot-label {
-  font-size: 0.76rem;
-  font-weight: 800;
+  font-size: 0.74rem;
+  font-weight: 700;
   color: #334155;
-  letter-spacing: 0.02em;
+  text-transform: none;
+  letter-spacing: normal;
   margin-bottom: 0;
 }
 .gform-opt-badge {
@@ -7179,13 +7349,14 @@ select.theme-form-input {
   margin-left: 4px;
 }
 .gform-slot-remove {
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
   border: none;
   border-radius: 6px;
   background: #f1f5f9;
   color: #64748b;
-  font-size: 1rem;
+  font-size: 0.95rem;
   font-weight: 800;
   line-height: 1;
   cursor: pointer;
@@ -7312,50 +7483,55 @@ select.theme-form-input {
 .add-req-type-row {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px;
-  margin-top: 12px;
+  margin-top: 10px;
 }
 .btn-add-req-type {
   border: 1.5px dashed #16a34a;
   background: #f0fdf4;
   color: #15803d;
-  border-radius: 10px;
-  padding: 8px 14px;
-  font-size: 0.82rem;
-  font-weight: 800;
+  border-radius: 9px;
+  padding: 7px 13px;
+  font-size: 0.8rem;
+  font-weight: 700;
   cursor: pointer;
   transition: background 0.12s;
 }
 .btn-add-req-type:hover {
   background: #dcfce7;
 }
-.add-req-type-hint {
-  font-size: 0.75rem;
-  color: #64748b;
-}
-.total-duration-summary-row {
-  display: flex;
+.req-total-summary-chip {
+  display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 9px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  font-size: 0.8rem;
+  color: #334155;
 }
-.total-dur-input {
-  width: 110px;
-  max-width: 140px;
-  font-weight: 800;
+.tot-lbl {
+  color: #64748b;
+  font-weight: 600;
 }
-.total-dur-breakdown {
-  display: flex;
-  flex-wrap: wrap;
+.tot-sep {
+  color: #cbd5e1;
+}
+.btn-submit-inner {
+  display: inline-flex;
+  align-items: center;
   gap: 6px;
 }
 .dur-brk-chip {
-  font-size: 0.76rem;
-  color: #334155;
-  background: #f1f5f9;
+  font-size: 0.74rem;
+  color: #475569;
+  background: #ffffff;
   border: 1px solid #e2e8f0;
-  padding: 4px 10px;
+  padding: 2px 8px;
   border-radius: 999px;
 }
 .alert-dash-link {

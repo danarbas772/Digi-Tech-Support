@@ -72,6 +72,8 @@ class CutiMonitoringTest extends TestCase
 
     public function test_agent_can_submit_request_and_dc_can_approve_switch(): void
     {
+        Carbon::setTestNow(Carbon::create(2026, 12, 8, 10, 0, 0, 'Asia/Jakarta'));
+
         $agent = User::factory()->create(['name' => 'Budi Santoso']);
         $agent->assignRole('Agent');
 
@@ -451,6 +453,8 @@ class CutiMonitoringTest extends TestCase
 
     public function test_dc_is_both_naker_and_manager_with_no_double_deduction_and_reject_refund(): void
     {
+        Carbon::setTestNow(Carbon::create(2026, 12, 8, 10, 0, 0, 'Asia/Jakarta'));
+
         $dcManager = User::factory()->create([
             'name'    => 'DC Validator',
             'jabatan' => 'NON CSO - DESK CONTROL',
@@ -523,6 +527,8 @@ class CutiMonitoringTest extends TestCase
 
     public function test_non_dc_roles_cannot_manage_cuti_or_submit_for_others_or_exceed_12_days(): void
     {
+        Carbon::setTestNow(Carbon::create(2026, 12, 8, 10, 0, 0, 'Asia/Jakarta'));
+
         $ts = User::factory()->create([
             'name'    => 'TS Member',
             'jabatan' => 'NON CSO - TECHNICAL SUPPORT',
@@ -614,6 +620,8 @@ class CutiMonitoringTest extends TestCase
 
     public function test_minimal_1_year_tenure_rule_blocks_cuti_below_1_year_and_grants_quota_at_1_year(): void
     {
+        Carbon::setTestNow(Carbon::create(2026, 12, 8, 10, 0, 0, 'Asia/Jakarta'));
+
         $dc = User::factory()->create([
             'name'      => 'DC Koordinator',
             'jabatan'   => 'NON CSO - DESK CONTROL',
@@ -703,6 +711,8 @@ class CutiMonitoringTest extends TestCase
 
     public function test_dc_can_update_kuota_settings_and_naker_tmt_while_non_dc_is_forbidden(): void
     {
+        Carbon::setTestNow(Carbon::create(2026, 12, 8, 10, 0, 0, 'Asia/Jakarta'));
+
         $dc = User::factory()->create([
             'name'    => 'DC Admin Rule',
             'jabatan' => 'NON CSO - DESK CONTROL',
@@ -784,6 +794,8 @@ class CutiMonitoringTest extends TestCase
 
     public function test_dc_can_mark_below_1_year_directly_and_customize_other_naker_quotas(): void
     {
+        Carbon::setTestNow(Carbon::create(2026, 12, 8, 10, 0, 0, 'Asia/Jakarta'));
+
         $dc = User::factory()->create([
             'name'    => 'DC Control',
             'jabatan' => 'NON CSO - DESK CONTROL',
@@ -865,6 +877,8 @@ class CutiMonitoringTest extends TestCase
 
     public function test_date_clash_duplicate_ctd_and_settings_privacy_are_enforced(): void
     {
+        Carbon::setTestNow(Carbon::create(2026, 12, 8, 10, 0, 0, 'Asia/Jakarta'));
+
         $dc = User::factory()->create([
             'name'    => 'DC Verifier',
             'jabatan' => 'NON CSO - DESK CONTROL',
@@ -1167,7 +1181,7 @@ class CutiMonitoringTest extends TestCase
 
     public function test_agent_can_submit_ctsk_menikah_and_ctsk_melahirkan_flexible_cross_month_and_deducts_quota(): void
     {
-        Carbon::setTestNow(Carbon::create(2026, 12, 12, 10, 0, 0, 'Asia/Jakarta'));
+        Carbon::setTestNow(Carbon::create(2026, 12, 8, 10, 0, 0, 'Asia/Jakarta'));
 
         $dc = User::factory()->create(['name' => 'DC Pengelola CTSK', 'jabatan' => 'DESK CONTROL']);
         $dc->assignRole('DC');
@@ -1261,7 +1275,7 @@ class CutiMonitoringTest extends TestCase
 
     public function test_ctsk_respects_min_tenure_rule_and_pending_quota_blocking_for_regular_cuti(): void
     {
-        Carbon::setTestNow(Carbon::create(2026, 12, 12, 10, 0, 0, 'Asia/Jakarta'));
+        Carbon::setTestNow(Carbon::create(2026, 12, 8, 10, 0, 0, 'Asia/Jakarta'));
 
         $dc = User::factory()->create(['name' => 'DC Peninjau CTSK', 'jabatan' => 'DESK CONTROL']);
         $dc->assignRole('DC');
@@ -1350,7 +1364,7 @@ class CutiMonitoringTest extends TestCase
 
     public function test_non_consecutive_dates_requested_counts_exact_selected_days_and_allows_dates_in_between(): void
     {
-        Carbon::setTestNow(Carbon::create(2026, 12, 12, 10, 0, 0, 'Asia/Jakarta'));
+        Carbon::setTestNow(Carbon::create(2026, 12, 8, 10, 0, 0, 'Asia/Jakarta'));
 
         $dc = User::factory()->create(['name' => 'DC Checker Acak', 'jabatan' => 'DESK CONTROL']);
         $dc->assignRole('DC');
@@ -1399,7 +1413,7 @@ class CutiMonitoringTest extends TestCase
 
     public function test_multi_type_batch_request_creates_atomically_and_rejects_cross_item_clashes_or_over_quota(): void
     {
-        Carbon::setTestNow(Carbon::create(2026, 12, 12, 10, 0, 0, 'Asia/Jakarta'));
+        Carbon::setTestNow(Carbon::create(2026, 12, 8, 10, 0, 0, 'Asia/Jakarta'));
 
         $agent = User::factory()->create([
             'name'      => 'Agent Multi Tipe',
@@ -1486,7 +1500,7 @@ class CutiMonitoringTest extends TestCase
 
     public function test_dc_dashboard_analytics_endpoints_for_dc_and_role_protection(): void
     {
-        Carbon::setTestNow(Carbon::create(2026, 12, 12, 10, 0, 0, 'Asia/Jakarta'));
+        Carbon::setTestNow(Carbon::create(2026, 12, 8, 10, 0, 0, 'Asia/Jakarta'));
 
         $dc = User::factory()->create(['name' => 'DC Analitik', 'jabatan' => 'NON CSO - MIDDLE MANAGEMENT DESK CONTROL']);
         $dc->assignRole('DC');
@@ -1615,7 +1629,7 @@ class CutiMonitoringTest extends TestCase
     public function test_dc_can_upload_download_and_delete_final_schedules_with_role_protection(): void
     {
         Storage::fake('public');
-        Carbon::setTestNow(Carbon::create(2026, 12, 12, 10, 0, 0, 'Asia/Jakarta'));
+        Carbon::setTestNow(Carbon::create(2026, 12, 8, 10, 0, 0, 'Asia/Jakarta'));
 
         $dc = User::factory()->create(['name' => 'DC Uploader', 'jabatan' => 'DESK CONTROL']);
         $dc->assignRole('DC');
@@ -1692,5 +1706,187 @@ class CutiMonitoringTest extends TestCase
 
         $this->assertEquals(0, CutiFinalSchedule::count());
         Storage::disk('public')->assertMissing($storedPath);
+    }
+
+    public function test_submission_window_defaults_to_day_5_through_10_and_blocks_outside_dates(): void
+    {
+        $dc = User::factory()->create(['name' => 'DC Window Check', 'jabatan' => 'NON CSO - DESK CONTROL']);
+        $dc->assignRole('DC');
+
+        $agent = User::factory()->create([
+            'name'      => 'Agent Window Check',
+            'jabatan'   => 'CSO INBOUND',
+            'join_date' => '2024-01-01',
+        ]);
+        $agent->assignRole('Agent');
+
+        // 1. Tanggal 4 Desember 2026 WIB -> ditutup (422 untuk REQ_OFF, CUTI_TAHUNAN, CTSK)
+        Carbon::setTestNow(Carbon::create(2026, 12, 4, 23, 59, 0, 'Asia/Jakarta'));
+        $rekapClosed = $this->actingAs($agent, 'sanctum')->getJson('/api/cuti/rekap')->assertStatus(200);
+        $rekapClosed->assertJsonPath('submission_period.window_is_open', false)
+            ->assertJsonPath('submission_period.window_start_day', 5)
+            ->assertJsonPath('submission_period.window_end_day', 10)
+            ->assertJsonPath('submission_period.window_mode', 'SCHEDULED');
+
+        foreach ([
+            ['REQ_OFF', '2027-01-15', '2027-01-15'],
+            ['CUTI_TAHUNAN', '2027-01-16', '2027-01-16'],
+            ['CTSK_MENIKAH', '2027-02-10', '2027-02-10'],
+        ] as [$type, $start, $end]) {
+            $this->actingAs($agent, 'sanctum')->postJson('/api/cuti/requests', [
+                'nama'         => 'Agent Window Check',
+                'request_type' => $type,
+                'start_date'   => $start,
+                'end_date'     => $end,
+                'total_days'   => 1,
+                'alasan'       => 'Coba ajukan sebelum tgl 5',
+            ])->assertStatus(422)
+                ->assertJsonPath('submission_period.window_is_open', false);
+        }
+
+        // 2. Tanggal 5 Desember 2026 00:01 WIB -> dibuka (REQ_OFF & CTSK berhasil)
+        Carbon::setTestNow(Carbon::create(2026, 12, 5, 0, 1, 0, 'Asia/Jakarta'));
+        $this->actingAs($agent, 'sanctum')->getJson('/api/cuti/rekap')
+            ->assertStatus(200)
+            ->assertJsonPath('submission_period.window_is_open', true);
+
+        $this->actingAs($agent, 'sanctum')->postJson('/api/cuti/requests', [
+            'nama'         => 'Agent Window Check',
+            'request_type' => 'REQ_OFF',
+            'start_date'   => '2027-01-15',
+            'end_date'     => '2027-01-15',
+            'total_days'   => 1,
+            'alasan'       => 'Ajukan pas tgl 5',
+        ])->assertStatus(201);
+
+        // 3. Tanggal 10 Desember 2026 23:55 WIB -> masih dibuka
+        Carbon::setTestNow(Carbon::create(2026, 12, 10, 23, 55, 0, 'Asia/Jakarta'));
+        $this->actingAs($agent, 'sanctum')->postJson('/api/cuti/requests', [
+            'nama'         => 'Agent Window Check',
+            'request_type' => 'CUTI_TAHUNAN',
+            'start_date'   => '2027-01-18',
+            'end_date'     => '2027-01-18',
+            'total_days'   => 1,
+            'alasan'       => 'Ajukan pas tgl 10',
+        ])->assertStatus(201);
+
+        // 4. Tanggal 11 Desember 2026 00:01 WIB -> otomatis ditutup lagi, namun CTD oleh DC tetap bisa
+        Carbon::setTestNow(Carbon::create(2026, 12, 11, 0, 1, 0, 'Asia/Jakarta'));
+        $this->actingAs($agent, 'sanctum')->postJson('/api/cuti/requests', [
+            'nama'         => 'Agent Window Check',
+            'request_type' => 'REQ_OFF',
+            'start_date'   => '2027-01-20',
+            'end_date'     => '2027-01-20',
+            'total_days'   => 1,
+            'alasan'       => 'Coba ajukan tgl 11',
+        ])->assertStatus(422)
+            ->assertJsonPath('submission_period.window_is_open', false);
+
+        $this->actingAs($dc, 'sanctum')->postJson('/api/cuti/ctd', [
+            'nama'    => 'Agent Window Check',
+            'tanggal' => '2026-12-11',
+            'alasan'  => 'CTD darurat tetap bisa dicatat DC kapan saja',
+        ])->assertStatus(201);
+    }
+
+    public function test_dc_can_open_close_and_configure_submission_window_dates_in_settings(): void
+    {
+        Carbon::setTestNow(Carbon::create(2026, 12, 13, 10, 0, 0, 'Asia/Jakarta'));
+
+        $dc = User::factory()->create(['name' => 'DC Window Admin', 'jabatan' => 'NON CSO - DESK CONTROL']);
+        $dc->assignRole('DC');
+
+        $agent = User::factory()->create([
+            'name'      => 'Agent Config Test',
+            'jabatan'   => 'CSO INBOUND',
+            'join_date' => '2024-01-01',
+        ]);
+        $agent->assignRole('Agent');
+
+        // 1. Agent ditolak (403) jika mencoba mengubah tanggal buka-tutup pengajuan
+        $this->actingAs($agent, 'sanctum')->postJson('/api/cuti/settings', [
+            'submission_window_start_day' => 1,
+            'submission_window_end_day'   => 25,
+            'submission_window_mode'      => 'SCHEDULED',
+        ])->assertStatus(403);
+
+        // Awal tgl 13 Des -> gagal (422) karena default 5-10
+        $this->actingAs($agent, 'sanctum')->postJson('/api/cuti/requests', [
+            'nama'         => 'Agent Config Test',
+            'request_type' => 'REQ_OFF',
+            'start_date'   => '2027-01-12',
+            'end_date'     => '2027-01-12',
+            'total_days'   => 1,
+            'alasan'       => 'Sebelum DC ubah jadwal',
+        ])->assertStatus(422);
+
+        // 2. DC mengubah rentang tanggal buka menjadi tgl 10 s/d 15 -> hari ini (tgl 13) otomatis DIBUKA!
+        $this->actingAs($dc, 'sanctum')->postJson('/api/cuti/settings', [
+            'submission_window_start_day' => 10,
+            'submission_window_end_day'   => 15,
+            'submission_window_mode'      => 'SCHEDULED',
+        ])->assertStatus(200)
+            ->assertJsonPath('rules.submission_window_start_day', 10)
+            ->assertJsonPath('rules.submission_window_end_day', 15)
+            ->assertJsonPath('submission_period.window_is_open', true);
+
+        $this->actingAs($agent, 'sanctum')->postJson('/api/cuti/requests', [
+            'nama'         => 'Agent Config Test',
+            'request_type' => 'REQ_OFF',
+            'start_date'   => '2027-01-12',
+            'end_date'     => '2027-01-12',
+            'total_days'   => 1,
+            'alasan'       => 'Setelah DC ubah rentang jadi 10-15',
+        ])->assertStatus(201);
+
+        // 3. DC menutup paksa secara manual meski sedang di rentang 10-15 -> DITUTUP (422)
+        $this->actingAs($dc, 'sanctum')->postJson('/api/cuti/settings', [
+            'submission_window_mode' => 'CLOSED',
+        ])->assertStatus(200)
+            ->assertJsonPath('submission_period.window_is_open', false);
+
+        $this->actingAs($agent, 'sanctum')->postJson('/api/cuti/requests', [
+            'nama'         => 'Agent Config Test',
+            'request_type' => 'REQ_OFF',
+            'start_date'   => '2027-01-13',
+            'end_date'     => '2027-01-13',
+            'total_days'   => 1,
+            'alasan'       => 'Saat ditutup manual DC',
+        ])->assertStatus(422);
+
+        // 4. DC kembalikan rentang ke tgl 5-10 & uji pembukaan manual di tgl 20 lalu lintas-bulan tgl 25 s/d 5
+        Carbon::setTestNow(Carbon::create(2026, 12, 20, 10, 0, 0, 'Asia/Jakarta'));
+        $this->actingAs($dc, 'sanctum')->postJson('/api/cuti/settings', [
+            'submission_window_start_day' => 5,
+            'submission_window_end_day'   => 10,
+            'submission_window_mode'      => 'OPEN',
+        ])->assertStatus(200)
+            ->assertJsonPath('submission_period.window_is_open', true);
+
+        $this->actingAs($agent, 'sanctum')->postJson('/api/cuti/requests', [
+            'nama'         => 'Agent Config Test',
+            'request_type' => 'CUTI_TAHUNAN',
+            'start_date'   => '2027-01-22',
+            'end_date'     => '2027-01-22',
+            'total_days'   => 1,
+            'alasan'       => 'Dibuka manual DC tgl 20',
+        ])->assertStatus(201);
+
+        // Uji jadwal lintas akhir bulan (tgl 25 s/d tgl 5) -> tgl 28 Des aktif, tgl 12 Des tutup
+        $this->actingAs($dc, 'sanctum')->postJson('/api/cuti/settings', [
+            'submission_window_start_day' => 25,
+            'submission_window_end_day'   => 5,
+            'submission_window_mode'      => 'SCHEDULED',
+        ])->assertStatus(200);
+
+        Carbon::setTestNow(Carbon::create(2026, 12, 28, 10, 0, 0, 'Asia/Jakarta'));
+        $this->actingAs($agent, 'sanctum')->getJson('/api/cuti/rekap')
+            ->assertStatus(200)
+            ->assertJsonPath('submission_period.window_is_open', true);
+
+        Carbon::setTestNow(Carbon::create(2026, 12, 12, 10, 0, 0, 'Asia/Jakarta'));
+        $this->actingAs($agent, 'sanctum')->getJson('/api/cuti/rekap')
+            ->assertStatus(200)
+            ->assertJsonPath('submission_period.window_is_open', false);
     }
 }

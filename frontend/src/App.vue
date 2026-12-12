@@ -139,6 +139,7 @@ const navItems = computed(() => {
 });
 
 const roleLabel = computed(() => auth.primaryRole);
+const displayRoleLabel = computed(() => auth.displayRoleLabel);
 
 const pageBreadcrumb = computed(() => {
   if (route.path === '/digi-dc') {
@@ -239,11 +240,8 @@ function handleDigiDcParentClick() {
           </div>
           <div class="sb-user-info">
             <div class="sb-user-name" :title="auth.user?.name">{{ auth.user?.name }}</div>
-            <div class="sb-user-role">
-              <span>{{ roleLabel }}</span>
-              <span v-if="auth.userLayanan" class="sb-user-lay" :title="auth.userLayanan">
-                &bull; {{ auth.userLayanan }}
-              </span>
+            <div class="sb-user-role" :title="displayRoleLabel">
+              {{ displayRoleLabel }}
             </div>
           </div>
         </div>
@@ -685,11 +683,10 @@ function handleDigiDcParentClick() {
 }
 
 .sb-user-role {
-  font-size: 0.7rem;
+  font-size: 0.71rem;
   color: #94a3b8;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: 1.3;
+  word-break: break-word;
 }
 
 .sb-nav {
