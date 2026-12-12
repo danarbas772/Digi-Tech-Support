@@ -5,6 +5,7 @@ import api from '../services/api';
 import { useAuthStore } from '../stores/auth';
 import { useBmkgTime } from '../composables/useBmkgTime';
 import { useAgentBreakTimer } from '../composables/useAgentBreakTimer';
+import NakerCutiDashboardSection from '../components/NakerCutiDashboardSection.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -91,25 +92,21 @@ onMounted(async () => {
 
 <template>
   <section class="grid agent-dashboard-container">
-    <!-- Header Title & Agent Greeting -->
+    <!-- Header Title & Agent Greeting (Ringkas tanpa duplikasi Layanan Sidebar) -->
     <div class="agent-header-row" style="grid-column: 1 / -1;">
       <div class="agent-greeting-wrap">
-        <div class="agent-badge-pill" :class="{ 'pill-on-break': breakTimer.isRunning.value }">
-          <span class="pulse-indicator" :class="{ 'pulse-amber': breakTimer.isRunning.value }"></span>
-          <span>{{ breakTimer.isRunning.value ? `Sedang Break (${breakTimer.formattedRemaining.value})` : 'Agent On Duty' }}</span>
-        </div>
         <div class="agent-meta-badges">
-          <span v-if="auth.userLayanan" class="agent-layanan-badge">
-            <span class="layanan-pulse-dot"></span>
-            Layanan: <strong>{{ auth.userLayanan }}</strong>
-          </span>
+          <div class="agent-badge-pill" :class="{ 'pill-on-break': breakTimer.isRunning.value }">
+            <span class="pulse-indicator" :class="{ 'pulse-amber': breakTimer.isRunning.value }"></span>
+            <span>{{ breakTimer.isRunning.value ? `Sedang Break (${breakTimer.formattedRemaining.value})` : 'Agent On Duty' }}</span>
+          </div>
           <span v-if="auth.accountName" class="agent-account-badge">
             SIP: <code>{{ auth.accountName }}</code>
           </span>
         </div>
-        <h2 class="agent-title">Halo, {{ auth.user?.name || 'Agent' }} 👋</h2>
+        <h2 class="agent-title">Halo, {{ auth.user?.name || 'Agent' }}</h2>
         <p class="agent-subtitle">
-          Layanan: <strong style="color: #2563eb;">{{ auth.userLayanan || 'CSO' }}</strong> &bull; Pantau status terkini dan riwayat pelaporan gangguan pelanggan.
+          Pantau waktu operasional, status break, saldo cuti, dan riwayat laporan gangguan Anda.
         </p>
       </div>
 
@@ -135,199 +132,111 @@ onMounted(async () => {
       <button type="button" class="btn-dismiss-notice" @click="dismissNotice">Tutup</button>
     </div>
 
-    <!-- ── Kartu Jam Realtime BMKG & Kontrol Tampilan (Exclude / Jam Saja / Lengkap) ── -->
-    <div class="agent-bmkg-card" style="grid-column: 1 / -1;">
-      <!-- Header Baris Atas: Opsi Tampilan Jam Saja / Lengkap / Exclude -->
-      <div class="bmkg-card-top-bar">
-        <div class="top-bar-left">
-          <span class="top-bar-title-tag">
+    <!-- ── Panel Jam Operasional & Stopwatch Break (2 Kartu Berdampingan & Ringkas) ── -->
+    <div class="agent-ops-grid" style="grid-column: 1 / -1;">
+      <!-- KARTU KIRI: JAM OPERASIONAL WIB -->
+      <section class="agent-clock-card">
+        <div class="ops-card-head">
+          <div class="ops-head-title">
             <span class="bmkg-pulse-dot"></span>
-            STANDAR WAKTU OPERASIONAL
-          </span>
-          <span v-if="clockViewMode === 'clock_only'" class="top-bar-mode-badge">
-            Mode Jam Saja (Telemetri Lain Diexclude)
-          </span>
-        </div>
-
-        <!-- Mode Switcher Toolbar -->
-        <div class="clock-mode-toolbar">
-          <button
-            type="button"
-            class="btn-clock-mode"
-            :class="{ active: clockViewMode === 'clock_only' }"
-            @click="setClockViewMode('clock_only')"
-            title="Tampilkan Jam Saja (Exclude status selisih waktu dan telemetri drift)"
-          >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="10"></circle>
-              <polyline points="12 6 12 12 16 14"></polyline>
-            </svg>
-            <span>⏱️ Jam Saja</span>
-          </button>
-          
-          <button
-            type="button"
-            class="btn-clock-mode"
-            :class="{ active: clockViewMode === 'full' }"
-            @click="setClockViewMode('full')"
-            title="Tampilkan Jam Lengkap beserta status selisih jam PC dan diagnosis"
-          >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <line x1="18" y1="20" x2="18" y2="10"></line>
-              <line x1="12" y1="20" x2="12" y2="4"></line>
-              <line x1="6" y1="20" x2="6" y2="14"></line>
-            </svg>
-            <span>📊 Lengkap</span>
-          </button>
-
-          <button
-            type="button"
-            class="btn-clock-mode btn-mode-exclude"
-            @click="handleExcludeClock"
-            title="Ambil jam ini dan buka di tab baru (hanya menampilkan cuman jam nya saja)"
-          >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
-              <polyline points="15 3 21 3 21 9"></polyline>
-              <line x1="10" y1="14" x2="21" y2="3"></line>
-            </svg>
-            <span>↗ Exclude<span class="hide-on-mobile"> ke Tab Baru</span></span>
-          </button>
-        </div>
-      </div>
-
-      <!-- Jika Widget Jam Diexclude / Disembunyikan -->
-      <div v-if="clockViewMode === 'hidden'" class="bmkg-hidden-strip">
-        <div class="hidden-strip-info">
-          <span class="strip-pulse-dot"></span>
-          <span class="strip-text">
-            Jam operasional telah <strong>diexclude ke tab baru</strong> &bull; Waktu aktif realtime pada Tab Browser (<strong>{{ bmkgTime.timeString.value }} WIB</strong>)
-          </span>
-        </div>
-        <div class="hidden-strip-actions">
-          <button type="button" class="btn-restore-pill btn-popout-again" @click="handleExcludeClock" title="Buka kembali tab baru jam">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
-              <polyline points="15 3 21 3 21 9"></polyline>
-              <line x1="10" y1="14" x2="21" y2="3"></line>
-            </svg>
-            <span>Buka Tab Jam Baru</span>
-          </button>
-          <button type="button" class="btn-restore-pill" @click="setClockViewMode('clock_only')" title="Kembalikan tampilan jam ke dashboard">
-            ⏱️ Tampilkan Kembali di Dashboard
-          </button>
-        </div>
-      </div>
-
-      <!-- Konten Jam (Jam Saja atau Lengkap) -->
-      <div v-else class="bmkg-card-inner" :class="{ 'is-clock-only': clockViewMode === 'clock_only' }">
-        <!-- Kolom Kiri: Realtime Digital Clock & Tanggal (BAGIAN PERSIS YANG DITANDAI OLEH USER) -->
-        <div class="bmkg-clock-left">
-          <div class="bmkg-badge-row">
-            <span class="bmkg-tag">
-              <span class="bmkg-pulse-dot"></span>
-              STANDAR WAKTU OPERASIONAL
-            </span>
-            <span class="bmkg-source-tag">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="12" cy="12" r="10"></circle>
-                <line x1="2" y1="12" x2="22" y2="12"></line>
-                <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
-              </svg>
-              <span>{{ bmkgTime.sourceName.value }}</span>
-            </span>
+            <h3 class="ops-title-text">Jam Operasional WIB</h3>
           </div>
 
-          <!-- Digital Clock Display (Ticking Realtime) -->
-          <div class="bmkg-time-display">
-            <span class="bmkg-digits">{{ bmkgTime.timeString.value }}</span>
-            <span class="bmkg-tz-badge">{{ bmkgTime.timezone.value }}</span>
+          <div class="clock-mode-toolbar">
+            <button
+              type="button"
+              class="btn-clock-mode"
+              :class="{ active: clockViewMode === 'clock_only' }"
+              @click="setClockViewMode('clock_only')"
+              title="Mode Ringkas"
+            >
+              <span>Ringkas</span>
+            </button>
+            <button
+              type="button"
+              class="btn-clock-mode"
+              :class="{ active: clockViewMode === 'full' }"
+              @click="setClockViewMode('full')"
+              title="Tampilkan info selisih jam & latency"
+            >
+              <span>Detail</span>
+            </button>
+            <button
+              type="button"
+              class="btn-clock-mode btn-mode-exclude"
+              @click="handleExcludeClock"
+              title="Buka jam di tab baru"
+            >
+              <span>↗ Tab Baru</span>
+            </button>
           </div>
+        </div>
 
-          <!-- Hari, Tanggal Lengkap & Link Sumber BMKG -->
-          <div class="bmkg-date-meta">
-            <div class="bmkg-date-item">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
-                <line x1="16" y1="2" x2="16" y2="6"></line>
-                <line x1="8" y1="2" x2="8" y2="6"></line>
-                <line x1="3" y1="10" x2="21" y2="10"></line>
-              </svg>
-              <span class="bmkg-date-text">{{ bmkgTime.dateString.value }}</span>
+        <div v-if="clockViewMode === 'hidden'" class="ops-hidden-body">
+          <p class="ops-hidden-msg">
+            Jam telah dipindahkan ke tab baru (<strong>{{ bmkgTime.timeString.value }} WIB</strong>).
+          </p>
+          <div class="hidden-strip-actions">
+            <button type="button" class="btn-restore-pill" @click="handleExcludeClock">↗ Buka Tab Jam</button>
+            <button type="button" class="btn-restore-pill" @click="setClockViewMode('clock_only')">Tampilkan Kembali</button>
+          </div>
+        </div>
+
+        <div v-else class="ops-clock-body">
+          <div class="ops-clock-main">
+            <div class="bmkg-time-display">
+              <span class="bmkg-digits">{{ bmkgTime.timeString.value }}</span>
+              <span class="bmkg-tz-badge">{{ bmkgTime.timezone.value }}</span>
             </div>
 
-            <span class="meta-separator">&bull;</span>
-
-            <a
-              :href="bmkgTime.bmkgUrl.value"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="bmkg-web-link"
-              title="Buka Referensi Tanda Waktu Indonesia BMKG (JamServerFD.html)"
-            >
-              <span>jam.bmkg.go.id</span>
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
-                <polyline points="15 3 21 3 21 9"></polyline>
-                <line x1="10" y1="14" x2="21" y2="3"></line>
-              </svg>
-            </a>
-          </div>
-        </div>
-
-        <!-- Kolom Kanan: Pengecekan Ketidaksesuaian Jam PC / Device (Hanya tampil saat mode 'full') -->
-        <div v-if="clockViewMode === 'full'" class="bmkg-drift-right">
-          <div
-            class="drift-status-box"
-            :class="'drift-box-' + bmkgTime.driftDiagnosis.value.type"
-          >
-            <div class="drift-box-header">
-              <div class="drift-header-title">
-                <!-- Icon Hijau Jika Sinkron -->
-                <svg v-if="bmkgTime.driftStatus.value === 'synchronized'" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#059669" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path>
-                  <polyline points="22 4 12 14.01 9 11.01"></polyline>
-                </svg>
-                <!-- Icon Kuning Jika Ada Selisih/Ketidaksesuaian -->
-                <svg v-else width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#d97706" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
-                  <line x1="12" y1="9" x2="12" y2="13"></line>
-                  <line x1="12" y1="17" x2="12.01" y2="17"></line>
-                </svg>
-                <h4 class="drift-title">{{ bmkgTime.driftDiagnosis.value.title }}</h4>
+            <div class="bmkg-date-meta">
+              <div class="bmkg-date-line">
+                <span class="bmkg-date-item">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
+                    <line x1="16" y1="2" x2="16" y2="6"></line>
+                    <line x1="8" y1="2" x2="8" y2="6"></line>
+                    <line x1="3" y1="10" x2="21" y2="10"></line>
+                  </svg>
+                  <span>{{ bmkgTime.dateString.value }}</span>
+                </span>
               </div>
+              <div class="bmkg-source-line">
+                <span class="bmkg-source-tag">{{ bmkgTime.sourceName.value }}</span>
+                <span class="meta-separator">&bull;</span>
+                <a :href="bmkgTime.bmkgUrl.value" target="_blank" rel="noopener noreferrer" class="bmkg-web-link">
+                  jam.bmkg.go.id ↗
+                </a>
+              </div>
+            </div>
+          </div>
 
+          <div v-if="clockViewMode === 'full'" class="drift-status-box" :class="'drift-box-' + bmkgTime.driftDiagnosis.value.type">
+            <div class="drift-box-header">
+              <h4 class="drift-title">{{ bmkgTime.driftDiagnosis.value.title }}</h4>
               <span class="drift-status-pill" :class="bmkgTime.driftDiagnosis.value.badgeClass">
                 {{ bmkgTime.driftDiagnosis.value.badge }}
               </span>
             </div>
-
-            <p class="drift-desc">
-              {{ bmkgTime.driftDiagnosis.value.desc }}
-            </p>
-
+            <p class="drift-desc">{{ bmkgTime.driftDiagnosis.value.desc }}</p>
             <div class="drift-meta-row">
-              <span class="drift-meta-item">
-                <strong>Selisih PC vs BMKG:</strong>
-                <span class="drift-diff-number" :class="{ 'drift-diff-warn': Math.abs(bmkgTime.driftSeconds.value) > 2 }">
-                  {{ bmkgTime.driftSeconds.value > 0 ? ('+' + bmkgTime.driftSeconds.value + ' dtk (PC lebih lambat)') : (bmkgTime.driftSeconds.value < 0 ? (bmkgTime.driftSeconds.value + ' dtk (PC lebih cepat)') : '0 dtk (Pas)') }}
-                </span>
+              <span>
+                Selisih:
+                <strong class="drift-diff-number" :class="{ 'drift-diff-warn': Math.abs(bmkgTime.driftSeconds.value) > 2 }">
+                  {{ bmkgTime.driftSeconds.value > 0 ? ('+' + bmkgTime.driftSeconds.value + ' dtk') : (bmkgTime.driftSeconds.value < 0 ? (bmkgTime.driftSeconds.value + ' dtk') : '0 dtk') }}
+                </strong>
               </span>
-              <span class="meta-separator">&bull;</span>
-              <span class="drift-meta-item">
-                Latency: {{ bmkgTime.latencyMs.value }} ms
-              </span>
+              <span>&bull;</span>
+              <span>Latency: {{ bmkgTime.latencyMs.value }} ms</span>
             </div>
           </div>
 
-          <!-- Bottom Control Bar (Sinkronkan Ulang, Title Mode, & Toggle Detik) -->
-          <div class="bmkg-controls-bar">
+          <div class="ops-clock-footer">
             <button
               type="button"
-              class="btn-sync-bmkg"
+              class="btn-sync-bmkg-compact"
               @click="bmkgTime.syncWithBmkg()"
               :disabled="bmkgTime.isSyncing.value"
-              title="Sinkronkan ulang waktu dengan Server BMKG"
             >
               <svg
                 width="14"
@@ -344,36 +253,10 @@ onMounted(async () => {
                 <polyline points="1 20 1 14 7 14"></polyline>
                 <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
               </svg>
-              <span>{{ bmkgTime.isSyncing.value ? 'Sinkronisasi...' : 'Sinkronkan Ulang' }}</span>
+              <span>{{ bmkgTime.isSyncing.value ? 'Sinkronisasi...' : 'Sinkronkan Jam' }}</span>
             </button>
 
-            <!-- Mode Format Judul Tab: Waktu Saja vs + Nama App -->
-            <div class="bmkg-title-mode-group">
-              <span class="mode-group-label">Judul Tab:</span>
-              <div class="mode-segmented-pill">
-                <button
-                  type="button"
-                  class="btn-mode-segment"
-                  :class="{ active: bmkgTime.titleMode.value === 'time_only' }"
-                  @click="bmkgTime.setTitleMode('time_only')"
-                  title="Menampilkan waktu saja (contoh: 20:33:46) agar tab browser bersih dan terlihat jelas"
-                >
-                  Waktu Saja
-                </button>
-                <button
-                  type="button"
-                  class="btn-mode-segment"
-                  :class="{ active: bmkgTime.titleMode.value === 'time_with_app' }"
-                  @click="bmkgTime.setTitleMode('time_with_app')"
-                  title="Menampilkan waktu beserta nama aplikasi (contoh: 20:33:46 - TS Monitoring)"
-                >
-                  + Nama App
-                </button>
-              </div>
-            </div>
-
-            <!-- Toggle Detik pada Tab Title Browser -->
-            <label class="bmkg-tab-toggle" title="Pilih apakah detik ditampilkan pada judul tab browser (Time.is)">
+            <label class="bmkg-tab-toggle">
               <input
                 type="checkbox"
                 :checked="bmkgTime.showSecondsInTitle.value"
@@ -383,103 +266,36 @@ onMounted(async () => {
             </label>
           </div>
         </div>
+      </section>
 
-        <!-- Kolom Kanan saat Mode Jam Saja: Aksi Ringkas (Sinkronisasi & Detik di Tab) -->
-        <div v-else class="bmkg-clock-only-actions">
+      <!-- KARTU KANAN: STOPWATCH & TIMER BREAK AGENT -->
+      <section class="agent-break-card">
+        <div class="ops-card-head">
+          <div class="ops-head-title">
+            <h3 class="ops-title-text">⏱️ Stopwatch &amp; Break</h3>
+            <span class="break-status-badge" :class="'badge-status-' + breakTimer.urgencyStatus.value">
+              <span v-if="breakTimer.isRunning.value" class="pulse-dot-inner"></span>
+              {{ breakTimer.isRunning.value ? (breakTimer.isPaused.value ? 'Dijeda' : (breakTimer.mode.value === 'stopwatch' ? 'Stopwatch' : 'Sedang Break')) : 'On Duty' }}
+            </span>
+          </div>
+
           <button
             type="button"
-            class="btn-sync-bmkg-compact"
-            @click="bmkgTime.syncWithBmkg()"
-            :disabled="bmkgTime.isSyncing.value"
-            title="Sinkronkan ulang waktu dengan Server BMKG"
+            class="btn-break-sound-toggle"
+            :class="{ 'sound-active': breakTimer.soundEnabled.value }"
+            @click="breakTimer.toggleSound()"
+            :title="breakTimer.soundEnabled.value ? 'Alarm aktif' : 'Alarm dimatikan'"
           >
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2.2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              :class="{ 'animate-spin': bmkgTime.isSyncing.value }"
-            >
-              <polyline points="23 4 23 10 17 10"></polyline>
-              <polyline points="1 20 1 14 7 14"></polyline>
-              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
-            </svg>
-            <span>{{ bmkgTime.isSyncing.value ? 'Sinkronisasi...' : 'Sinkronkan Jam' }}</span>
+            <span>{{ breakTimer.soundEnabled.value ? '🔔 Alarm' : '🔕 Hening' }}</span>
           </button>
-
-          <label class="bmkg-tab-toggle" title="Pilih apakah detik ditampilkan pada judul tab browser">
-            <input
-              type="checkbox"
-              :checked="bmkgTime.showSecondsInTitle.value"
-              @change="bmkgTime.toggleShowSecondsInTitle()"
-            />
-            <span class="toggle-label-text">Detik di tab browser</span>
-          </label>
-        </div>
-      </div>
-
-      <!-- ── Section Stopwatch & Timer Break Agent (Terintegrasi) ── -->
-      <div class="agent-break-section">
-        <div class="break-section-header">
-          <div class="break-header-left">
-            <div class="break-icon-bubble" :class="{ 'pulse-active': breakTimer.isRunning.value }">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="12" cy="12" r="10"></circle>
-                <polyline points="12 6 12 12 16 14"></polyline>
-              </svg>
-            </div>
-            <div>
-              <div class="break-title-row">
-                <h4 class="break-section-title">Stopwatch & Timer Break Agent</h4>
-                <span
-                  class="break-status-badge"
-                  :class="'badge-status-' + breakTimer.urgencyStatus.value"
-                >
-                  <span v-if="breakTimer.isRunning.value" class="pulse-dot-inner"></span>
-                  {{ breakTimer.isRunning.value ? (breakTimer.isPaused.value ? 'Dijeda' : (breakTimer.mode.value === 'stopwatch' ? 'Stopwatch Aktif' : 'Sedang Break')) : 'Siap / On Duty' }}
-                </span>
-              </div>
-              <p class="break-section-desc">
-                Atur durasi istirahat agent. Waktu sisa otomatis tampil realtime pada tab browser.
-              </p>
-            </div>
-          </div>
-
-          <div class="break-header-right">
-            <!-- Toggle Suara Alarm -->
-            <button
-              type="button"
-              class="btn-break-sound-toggle"
-              :class="{ 'sound-active': breakTimer.soundEnabled.value }"
-              @click="breakTimer.toggleSound()"
-              :title="breakTimer.soundEnabled.value ? 'Suara alarm aktif saat waktu break habis' : 'Suara alarm dimatikan'"
-            >
-              <svg v-if="breakTimer.soundEnabled.value" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
-                <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
-              </svg>
-              <svg v-else width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
-                <path d="M18.63 13A17.89 17.89 0 0 1 18 8"></path>
-                <path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"></path>
-                <path d="M18 8a6 6 0 0 0-9.33-5"></path>
-                <line x1="1" y1="1" x2="23" y2="23"></line>
-              </svg>
-              <span>{{ breakTimer.soundEnabled.value ? 'Alarm Aktif' : 'Alarm Hening' }}</span>
-            </button>
-          </div>
         </div>
 
-        <!-- JIKA SEDANG AKTIF BREAK -->
-        <div v-if="breakTimer.isRunning.value" class="break-active-panel" :class="'panel-urgency-' + breakTimer.urgencyStatus.value">
+        <div v-if="breakTimer.isRunning.value" class="ops-break-body">
+          <div class="break-active-panel" :class="'panel-urgency-' + breakTimer.urgencyStatus.value">
           <div class="active-break-row">
             <div class="active-break-time-block">
               <span class="active-break-label">
-                {{ breakTimer.mode.value === 'stopwatch' ? 'DURASI STOPWATCH BERJALAN' : (breakTimer.isOvertime.value ? '⚠️ WAKTU ISTIRAHAT HABIS (OVERTIME)' : 'SISA WAKTU ISTIRAHAT') }}
+                {{ breakTimer.mode.value === 'stopwatch' ? 'DURASI STOPWATCH' : (breakTimer.isOvertime.value ? '⚠️ OVERTIME' : 'SISA WAKTU BREAK') }}
               </span>
               <div class="active-break-digits-wrap">
                 <span class="active-break-digits" :class="{ 'digits-overtime': breakTimer.isOvertime.value }">
@@ -489,58 +305,40 @@ onMounted(async () => {
               </div>
             </div>
 
-            <!-- Tombol Kontrol Saat Aktif -->
             <div class="active-break-actions">
               <button
                 v-if="!breakTimer.isPaused.value"
                 type="button"
                 class="btn-break-ctrl btn-break-pause"
                 @click="breakTimer.pauseBreak()"
-                title="Jeda timer break sementara"
               >
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
-                  <rect x="6" y="4" width="4" height="16"></rect>
-                  <rect x="14" y="4" width="4" height="16"></rect>
-                </svg>
-                <span>Jeda</span>
+                ⏸ Jeda
               </button>
               <button
                 v-else
                 type="button"
                 class="btn-break-ctrl btn-break-resume"
                 @click="breakTimer.resumeBreak()"
-                title="Lanjutkan timer break"
               >
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
-                  <polygon points="5 3 19 12 5 21 5 3"></polygon>
-                </svg>
-                <span>Lanjutkan</span>
+                ▶ Lanjut
               </button>
-
               <button
                 type="button"
                 class="btn-break-ctrl btn-break-finish"
                 @click="breakTimer.finishBreak()"
-                title="Selesaikan break dan kembali On Duty"
               >
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
-                  <polyline points="20 6 9 17 4 12"></polyline>
-                </svg>
-                <span>Selesai Break (On Duty)</span>
+                ✓ Selesai
               </button>
-
               <button
                 type="button"
                 class="btn-break-ctrl btn-break-cancel"
                 @click="breakTimer.cancelBreak()"
-                title="Batalkan sesi break ini"
               >
-                &times; Batal
+                &times;
               </button>
             </div>
           </div>
 
-          <!-- Progress Bar (Countdown Mode) -->
           <div v-if="breakTimer.mode.value === 'countdown'" class="break-progress-wrap">
             <div class="break-progress-bar">
               <div
@@ -550,129 +348,96 @@ onMounted(async () => {
               ></div>
             </div>
             <div class="break-progress-legend">
-              <span>Waktu Berjalan: {{ breakTimer.formattedElapsed.value }}</span>
+              <span>Berjalan: {{ breakTimer.formattedElapsed.value }}</span>
               <span class="legend-percent">{{ breakTimer.progressPercent.value }}%</span>
-              <span>Target: {{ breakTimer.targetMinutes.value }} menit</span>
+              <span>Target: {{ breakTimer.targetMinutes.value }}m</span>
             </div>
           </div>
-
-          <!-- Tab Title Helper Note -->
-          <div class="break-tab-hint">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="10"></circle>
-              <line x1="12" y1="16" x2="12" y2="12"></line>
-              <line x1="12" y1="8" x2="12.01" y2="8"></line>
-            </svg>
-            <span>Sisa break tampil otomatis di judul tab browser (<strong>{{ breakTimer.titleSnippet.value }}</strong>). Anda dapat memantau waktu istirahat sambil membuka tab lain (Facebook, YouTube, dll).</span>
           </div>
         </div>
 
-        <!-- JIKA IDLE (TAMPILKAN PILIHAN PRESET & STOPWATCH) -->
-        <div v-else class="break-presets-panel">
-          <div class="break-presets-row">
-            <span class="preset-group-label">Pilih Durasi:</span>
-
+        <div v-else class="ops-break-body">
+          <div class="break-presets-grid">
             <button
               type="button"
-              class="btn-preset-pill"
+              class="ops-preset-btn"
               @click="breakTimer.startBreak(15, 'Coffee / Toilet Break (15m)', '15m')"
             >
-              <span class="preset-pill-icon">☕</span>
-              <span class="preset-pill-title">15 Menit</span>
-              <span class="preset-pill-sub">Short Break</span>
+              <strong>15 Menit</strong>
+              <small>Short Break</small>
             </button>
 
             <button
               type="button"
-              class="btn-preset-pill btn-preset-highlight"
+              class="ops-preset-btn is-highlight"
               @click="breakTimer.startBreak(30, 'Istirahat Makan / Ishoma (30m)', '30m')"
             >
-              <span class="preset-pill-icon">🍱</span>
-              <span class="preset-pill-title">30 Menit</span>
-              <span class="preset-pill-sub">Ishoma / Makan</span>
+              <strong>30 Menit</strong>
+              <small>Ishoma</small>
             </button>
 
             <button
               type="button"
-              class="btn-preset-pill"
+              class="ops-preset-btn"
               @click="breakTimer.startBreak(45, 'Istirahat Panjang (45m)', '45m')"
             >
-              <span class="preset-pill-icon">🍽️</span>
-              <span class="preset-pill-title">45 Menit</span>
-              <span class="preset-pill-sub">Salat & Makan</span>
+              <strong>45 Menit</strong>
+              <small>Salat &amp; Makan</small>
             </button>
 
             <button
               type="button"
-              class="btn-preset-pill"
+              class="ops-preset-btn"
               @click="breakTimer.startBreak(60, 'Full Break 1 Jam (60m)', '60m')"
             >
-              <span class="preset-pill-icon">⏳</span>
-              <span class="preset-pill-title">60 Menit</span>
-              <span class="preset-pill-sub">Full Break</span>
+              <strong>60 Menit</strong>
+              <small>Full Break</small>
             </button>
 
             <button
               type="button"
-              class="btn-preset-pill btn-preset-stopwatch"
+              class="ops-preset-btn is-stopwatch"
               @click="breakTimer.startStopwatch('Stopwatch Break Bebas')"
-              title="Hitung maju dari 00:00 tanpa batas waktu"
             >
-              <span class="preset-pill-icon">⏱️</span>
-              <span class="preset-pill-title">Stopwatch</span>
-              <span class="preset-pill-sub">Hitung Maju</span>
+              <strong>⏱️ Stopwatch</strong>
+              <small>Hitung Maju</small>
             </button>
 
             <button
               type="button"
-              class="btn-preset-pill btn-preset-custom-toggle"
+              class="ops-preset-btn is-custom"
               :class="{ active: showCustomInput }"
               @click="showCustomInput = !showCustomInput"
             >
-              <span class="preset-pill-icon">⚙️</span>
-              <span class="preset-pill-title">Kustom</span>
-              <span class="preset-pill-sub">Ketik Menit</span>
+              <strong>⚙️ Kustom</strong>
+              <small>Atur Menit</small>
             </button>
           </div>
 
-          <!-- Form Input Kustom Menit jika dibuka -->
           <div v-if="showCustomInput" class="custom-break-row">
-            <label class="custom-break-label">Tentukan Menit Istirahat:</label>
             <input
               type="number"
               v-model.number="customMinutesInput"
               min="1"
               max="240"
               class="custom-minutes-input"
-              placeholder="1-240"
+              placeholder="Menit"
             />
-            <span class="custom-input-unit">Menit</span>
-            <button
-              type="button"
-              class="btn-start-custom"
-              @click="handleStartCustomBreak"
-            >
-              Mulai Break {{ customMinutesInput }} Menit
+            <button type="button" class="btn-start-custom" @click="handleStartCustomBreak">
+              Mulai {{ customMinutesInput }}m
             </button>
-            <button
-              type="button"
-              class="btn-cancel-custom"
-              @click="showCustomInput = false"
-            >
+            <button type="button" class="btn-cancel-custom" @click="showCustomInput = false">
               Batal
             </button>
           </div>
 
-          <!-- Catatan Riwayat Break Terakhir (Jika ada) -->
           <div v-if="breakTimer.lastBreakRecord.value" class="last-break-history-row">
-            <span class="last-break-icon">📋</span>
             <span class="last-break-text">
-              Break Terakhir: <strong>{{ breakTimer.lastBreakRecord.value.label }}</strong> &bull; Pukul {{ breakTimer.lastBreakRecord.value.startTime }} - {{ breakTimer.lastBreakRecord.value.endTime }} (Durasi: {{ breakTimer.lastBreakRecord.value.actualDurationFormatted }})
-              <span v-if="breakTimer.lastBreakRecord.value.wasOvertime" class="tag-overtime-record">Overtime</span>
+              Break Terakhir: <strong>{{ breakTimer.lastBreakRecord.value.label }}</strong> ({{ breakTimer.lastBreakRecord.value.actualDurationFormatted }})
             </span>
           </div>
         </div>
-      </div>
+      </section>
     </div>
 
     <!-- Stat Widgets (Native Card Style) -->
@@ -721,6 +486,9 @@ onMounted(async () => {
       </article>
     </div>
 
+
+    <!-- Saldo Cuti, Rekap Bulanan & Jadwal Saya -->
+    <NakerCutiDashboardSection style="grid-column: 1 / -1;" />
 
     <!-- Riwayat Laporan Terakhir -->
     <article class="card history-section-card" style="grid-column: 1 / -1;">
@@ -1687,16 +1455,176 @@ onMounted(async () => {
 .bmkg-tab-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 0.75rem;
-  color: #64748b;
+  gap: 7px;
+  font-size: 0.78rem;
+  color: #475569;
   cursor: pointer;
   user-select: none;
+  text-transform: none;
+  letter-spacing: normal;
+  margin: 0;
+  white-space: nowrap;
 }
 
 .bmkg-tab-toggle input[type="checkbox"] {
+  width: auto !important;
+  margin: 0 !important;
+  flex-shrink: 0;
   cursor: pointer;
   accent-color: #2563eb;
+}
+
+.agent-ops-grid {
+  display: grid;
+  grid-template-columns: 1.08fr 1fr;
+  gap: 16px;
+  align-items: stretch;
+}
+
+.agent-clock-card,
+.agent-break-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 16px;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.ops-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-height: 54px;
+  padding: 11px 18px;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.bmkg-date-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.bmkg-source-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ops-head-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ops-title-text {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.ops-clock-body,
+.ops-break-body,
+.ops-hidden-body {
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+  flex: 1;
+}
+
+.ops-hidden-msg {
+  font-size: 0.86rem;
+  color: #475569;
+}
+
+.ops-clock-main .bmkg-digits {
+  font-size: clamp(2.5rem, 4vw, 3.35rem);
+}
+
+.ops-clock-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px dashed #e2e8f0;
+}
+
+.break-presets-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ops-preset-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #0f172a;
+  text-align: left;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.ops-preset-btn strong {
+  font-size: 0.85rem;
+  font-weight: 800;
+}
+
+.ops-preset-btn small {
+  font-size: 0.7rem;
+  color: #64748b;
+  font-weight: 600;
+}
+
+.ops-preset-btn:hover {
+  border-color: #93c5fd;
+  background: #eff6ff;
+}
+
+.ops-preset-btn.is-highlight {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  color: #1e40af;
+}
+
+.ops-preset-btn.is-stopwatch {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+  color: #065f46;
+}
+
+.ops-preset-btn.is-custom.active {
+  border-color: #2563eb;
+  background: #eff6ff;
+}
+
+@media (max-width: 1100px) {
+  .agent-ops-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .break-presets-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .toggle-label-text {

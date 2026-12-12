@@ -454,6 +454,7 @@ function buildMatrixWorksheet(workbook, sheetName, bannerTitle, matrixData, nake
     let rowL = 0;
     let rowCuti = 0;
     let rowCtd = 0;
+    let rowCtsk = 0;
 
     for (let d = 1; d <= 31; d++) {
       const c = DATE_START_COL + d - 1;
@@ -467,7 +468,8 @@ function buildMatrixWorksheet(workbook, sheetName, bannerTitle, matrixData, nake
       const dayData = nk.days?.[d] || null;
       if (dayData) {
         const isCtd = dayData.request_type === 'CTD' || dayData.type === 'CTD';
-        const symbol = isCtd ? 'CTD' : (dayData.type === 'L' ? 'L' : 'CUTI');
+        const isCtsk = dayData.type === 'CTSK' || dayData.request_type === 'CTSK_MELAHIRKAN' || dayData.request_type === 'CTSK_MENIKAH';
+        const symbol = isCtd ? 'CTD' : (isCtsk ? 'CTSK' : (dayData.type === 'L' ? 'L' : 'CUTI'));
         cell.value = symbol;
 
         if (symbol === 'L') {
@@ -476,6 +478,9 @@ function buildMatrixWorksheet(workbook, sheetName, bannerTitle, matrixData, nake
         } else if (symbol === 'CUTI') {
           rowCuti++;
           styleCell(cell, { bg: '7030A0', fg: 'FFFFFF', bold: true, size: 10, align: 'center' });
+        } else if (symbol === 'CTSK') {
+          rowCtsk++;
+          styleCell(cell, { bg: '92D050', fg: '000000', bold: true, size: 10, align: 'center' });
         } else {
           rowCtd++;
           styleCell(cell, { bg: 'E11D48', fg: 'FFFFFF', bold: true, size: 10, align: 'center' });
@@ -485,6 +490,8 @@ function buildMatrixWorksheet(workbook, sheetName, bannerTitle, matrixData, nake
           ? 'Actual (ACC Perusahaan)'
           : (dayData.status === 'PENDING' ? 'Pengajuan Naker (Pending)' : (dayData.is_switched ? 'Forecast DC (Switch)' : 'Forecast DC (ACC DC)'));
         const noteLines = [`Status: ${statusNote}`];
+        if (dayData.request_type === 'CTSK_MELAHIRKAN') noteLines.push('Jenis: CTSK Melahirkan');
+        else if (dayData.request_type === 'CTSK_MENIKAH') noteLines.push('Jenis: CTSK Menikah');
         if (dayData.alasan) noteLines.push(`Alasan: ${dayData.alasan}`);
         if (dayData.switch_notes) noteLines.push(`Catatan DC: ${dayData.switch_notes}`);
         if (dayData.company_notes) noteLines.push(`ACC Perusahaan: ${dayData.company_notes}`);
@@ -503,6 +510,7 @@ function buildMatrixWorksheet(workbook, sheetName, bannerTitle, matrixData, nake
       if (s.code === 'L') res = rowL;
       else if (s.code === 'CUTI') res = rowCuti;
       else if (s.code === 'CTD') res = rowCtd;
+      else if (s.code === 'CTSK') res = rowCtsk;
 
       cell.value = {
         formula: `COUNTIF($I${r}:$AM${r},${cl}$7)`,
@@ -519,7 +527,7 @@ function buildMatrixWorksheet(workbook, sheetName, bannerTitle, matrixData, nake
     });
 
     // BF: TOTAL HARI KERJA
-    const totalKerjaVal = rowCuti + rowCtd;
+    const totalKerjaVal = rowCuti + rowCtd + rowCtsk;
     row.getCell(COL_HARI_KERJA).value = {
       formula: `SUM(${SHIFT_WORK_START_LETTER}${r}:${SHIFT_END_LETTER}${r})`,
       result: totalKerjaVal,
@@ -527,7 +535,7 @@ function buildMatrixWorksheet(workbook, sheetName, bannerTitle, matrixData, nake
     styleCell(row.getCell(COL_HARI_KERJA), { bold: true, size: 11, align: 'center' });
 
     // BG: TOTAL HARI
-    const totalAllVal = rowL + rowCuti + rowCtd;
+    const totalAllVal = rowL + rowCuti + rowCtd + rowCtsk;
     row.getCell(COL_TOTAL_HARI).value = {
       formula: `SUM(${SHIFT_START_LETTER}${r}:${SHIFT_END_LETTER}${r})`,
       result: totalAllVal,
@@ -620,18 +628,21 @@ function buildMatrixWorksheet(workbook, sheetName, bannerTitle, matrixData, nake
   const dailyL = {};
   const dailyCuti = {};
   const dailyCtd = {};
+  const dailyCtsk = {};
   for (let d = 1; d <= daysInMonth; d++) {
-    let cL = 0, cCuti = 0, cCtd = 0;
+    let cL = 0, cCuti = 0, cCtd = 0, cCtsk = 0;
     safeNakers.forEach(nk => {
       const cell = nk.days?.[d];
       if (!cell) return;
       if (cell.request_type === 'CTD' || cell.type === 'CTD') cCtd++;
+      else if (cell.type === 'CTSK' || cell.request_type === 'CTSK_MELAHIRKAN' || cell.request_type === 'CTSK_MENIKAH') cCtsk++;
       else if (cell.type === 'L') cL++;
       else cCuti++;
     });
     dailyL[d] = cL;
     dailyCuti[d] = cCuti;
     dailyCtd[d] = cCtd;
+    dailyCtsk[d] = cCtsk;
   }
 
   // L, CUTI, CTD, CTSK rows
@@ -639,7 +650,7 @@ function buildMatrixWorksheet(workbook, sheetName, bannerTitle, matrixData, nake
     { code: 'L',    bg: 'FFFFFF', fg: '000000', counts: dailyL },
     { code: 'CUTI', bg: '7030A0', fg: 'FFFFFF', counts: dailyCuti },
     { code: 'CTD',  bg: 'E11D48', fg: 'FFFFFF', counts: dailyCtd },
-    { code: 'CTSK', bg: '92D050', fg: '000000', counts: {} },
+    { code: 'CTSK', bg: '92D050', fg: '000000', counts: dailyCtsk },
   ];
 
   const offStartRow = onDutyRow + 1;
@@ -685,7 +696,7 @@ function buildMatrixWorksheet(workbook, sheetName, bannerTitle, matrixData, nake
   for (let d = 1; d <= daysInMonth; d++) {
     const c = DATE_START_COL + d - 1;
     const cl = colLetter(c);
-    const totalOffDay = (dailyL[d] || 0) + (dailyCuti[d] || 0) + (dailyCtd[d] || 0);
+    const totalOffDay = (dailyL[d] || 0) + (dailyCuti[d] || 0) + (dailyCtd[d] || 0) + (dailyCtsk[d] || 0);
     ws.getRow(offDutyRow).getCell(c).value = {
       formula: `SUM(${cl}${offStartRow}:${cl}${ctskRow})`,
       result: totalOffDay,
@@ -708,7 +719,7 @@ function buildMatrixWorksheet(workbook, sheetName, bannerTitle, matrixData, nake
   for (let d = 1; d <= daysInMonth; d++) {
     const c = DATE_START_COL + d - 1;
     const cl = colLetter(c);
-    const totalOffDay = (dailyL[d] || 0) + (dailyCuti[d] || 0) + (dailyCtd[d] || 0);
+    const totalOffDay = (dailyL[d] || 0) + (dailyCuti[d] || 0) + (dailyCtd[d] || 0) + (dailyCtsk[d] || 0);
     ws.getRow(allRow).getCell(c).value = {
       formula: `${cl}${onDutyRow}+${cl}${offDutyRow}`,
       result: totalOffDay,

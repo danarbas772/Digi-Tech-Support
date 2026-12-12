@@ -1,22 +1,55 @@
 <script setup>
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue';
+import { ref, computed, inject, onMounted, onUnmounted, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import api from '../services/api';
 import { useAuthStore } from '../stores/auth';
 import { useBmkgTime } from '../composables/useBmkgTime';
 import CutiSettingsRulesPanel from '../components/CutiSettingsRulesPanel.vue';
+import UploadJadwalFinalPanel from '../components/UploadJadwalFinalPanel.vue';
+import SearchableCombobox from '../components/SearchableCombobox.vue';
 import { exportDigiDcMatrixExcel, exportRekapCutiExcel } from '../utils/digiDcExcelExport';
 
+const route = useRoute();
+const router = useRouter();
 const auth = useAuthStore();
 const { timeDisplay, isServerSynced } = useBmkgTime();
+const sidebarCollapsed = inject('sidebarCollapsed', ref(false));
+const hasSidebarShell = inject('hasSidebarShell', ref(false));
 
 // ─── HAK AKSES PERAN ──────────────────────────────────────────────
 const isDcOrAdmin = computed(() => {
   return auth.hasRole('DC') || auth.hasRole('SPV') || auth.hasRole('Admin');
 });
 
-// ─── ACTIVE MAIN TAB ──────────────────────────────────────────────
-// 'sisa_cuti' | 'rekap_bulan' | 'input_request' | 'jadwal_matriks' | 'approval_dc' | 'input_ctd'
-const activeTab = ref((auth.hasRole('DC') || auth.hasRole('SPV') || auth.hasRole('Admin')) ? 'jadwal_matriks' : 'sisa_cuti');
+// ─── ACTIVE MAIN MENU & SUB TAB ──────────────────────────────────
+// 2 Sub-Menu Utama:
+// a. Monitoring Cuti: sisa_cuti | rekap_bulan | input_request | cuti_settings
+// b. Approval & Validasi DC: approval_dc | jadwal_matriks | input_ctd | upload_final
+const MONITORING_TABS = ['sisa_cuti', 'rekap_bulan', 'input_request', 'cuti_settings'];
+const ALL_DC_TABS = [...MONITORING_TABS, 'approval_dc', 'jadwal_matriks', 'input_ctd', 'upload_final'];
+
+function resolveInitialTab() {
+  if (!isDcOrAdmin.value) return 'input_request';
+  const qTab = String(route.query.tab || '').trim();
+  return ALL_DC_TABS.includes(qTab) ? qTab : 'approval_dc';
+}
+
+const activeTab = ref(resolveInitialTab());
+const activeMainMenu = computed(() => (MONITORING_TABS.includes(activeTab.value) ? 'monitoring' : 'approval'));
+
+watch(
+  () => route.query.tab,
+  (newTab) => {
+    if (!isDcOrAdmin.value) {
+      activeTab.value = 'input_request';
+      return;
+    }
+    const tabStr = String(newTab || '').trim();
+    if (ALL_DC_TABS.includes(tabStr) && tabStr !== activeTab.value) {
+      handleTabChange(tabStr, false);
+    }
+  }
+);
 
 // ─── STATE UMUM & ALERTS ──────────────────────────────────────────
 const loading = ref(false);
@@ -124,17 +157,187 @@ const monthKeys = ['JAN', 'FEB', 'MAR', 'APR', 'MEI', 'JUN', 'JUL', 'AGU', 'SEP'
 // ─── TAB 3: FORM PENGAJUAN CUTI & REQ OFF ─────────────────────────
 const allNakersForSelect = ref([]);
 const nakersForSubmission = ref([]);
+function createRequestItem(defaultType = 'REQ_OFF') {
+  const defaultPeriodStart = submissionPeriod.value.start_date;
+  return {
+    id: `req-item-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    request_type: defaultType,
+    date_mode: defaultType === 'CTSK_MELAHIRKAN' ? 'range' : 'specific',
+    start_date: defaultPeriodStart,
+    end_date: defaultPeriodStart,
+    date_slots: ['', ''],
+    total_days: defaultType === 'CTSK_MELAHIRKAN' ? 1 : 0,
+  };
+}
+
 const reqForm = ref({
   nama: auth.user?.name || '',
   layanan: auth.user?.jabatan || '',
-  request_type: 'REQ_OFF', // Default ke REQ_OFF sesuai kebutuhan user
-  start_date: submissionPeriod.value.start_date,
-  end_date: submissionPeriod.value.start_date,
-  specific_dates_text: '',
-  total_days: 1,
+  items: [createRequestItem('REQ_OFF')],
   alasan: '',
 });
 const submittingReq = ref(false);
+
+const CTSK_REQUEST_TYPES = ['CTSK_MELAHIRKAN', 'CTSK_MENIKAH'];
+const QUOTA_CUTI_REQUEST_TYPES = ['CUTI_TAHUNAN', 'CTD', ...CTSK_REQUEST_TYPES];
+
+function isCtskType(type) {
+  return CTSK_REQUEST_TYPES.includes(type);
+}
+
+function isQuotaCutiType(type) {
+  return QUOTA_CUTI_REQUEST_TYPES.includes(type);
+}
+
+function getRequestTypeLabel(type, short = false) {
+  switch (type) {
+    case 'REQ_OFF': return short ? '🏖️ Request OFF' : '🏖️ Request OFF (L)';
+    case 'CUTI_TAHUNAN': return '🌴 Cuti Tahunan';
+    case 'CTD': return short ? '🚨 CTD' : '🚨 CTD (Cuti Mendadak)';
+    case 'CTSK_MELAHIRKAN': return '🤱 CTSK Melahirkan';
+    case 'CTSK_MENIKAH': return '💍 CTSK Menikah';
+    default: return type || '-';
+  }
+}
+
+function getRequestTypeTip(type) {
+  switch (type) {
+    case 'REQ_OFF':
+      return "Simbol 'L' • tidak memotong kuota.";
+    case 'CTSK_MELAHIRKAN':
+    case 'CTSK_MENIKAH':
+      return "Simbol 'CTSK' • fleksibel lintas bulan, memotong kuota.";
+    default:
+      return "Simbol 'CUTI' • memotong kuota cuti tahunan.";
+  }
+}
+
+function getRequestTypePillClass(type, matrixType = '') {
+  if (matrixType === 'CTD' || type === 'CTD') return 'pill-ctd';
+  if (matrixType === 'CTSK' || isCtskType(type)) return 'pill-ctsk';
+  if (matrixType === 'L' || type === 'REQ_OFF') return 'pill-l';
+  return 'pill-cuti';
+}
+
+function getRequestTypeMatrixSymbol(cell) {
+  if (!cell) return '';
+  if (cell.request_type === 'CTD' || cell.type === 'CTD') return 'CTD';
+  if (cell.type === 'CTSK' || isCtskType(cell.request_type)) return 'CTSK';
+  if (cell.type === 'L' || cell.request_type === 'REQ_OFF') return 'L';
+  return 'CUTI';
+}
+
+const hasAnyCtskSelected = computed(() => reqForm.value.items.some(it => isCtskType(it.request_type)));
+
+const reqTotalDurationDays = computed(() => {
+  return reqForm.value.items.reduce((sum, it) => sum + (Number(it.total_days) || 0), 0);
+});
+
+const hasBlockedTypeInForm = computed(() => {
+  return reqForm.value.items.some(it => (
+    !isReqNakerEligibleForCuti.value && (isQuotaCutiType(it.request_type) || !cutiRules.value.allow_req_off_below_tenure)
+  ));
+});
+
+function getFilledSlots(item) {
+  return (item.date_slots || [])
+    .map(d => String(d || '').trim())
+    .filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d));
+}
+
+function getUniqueSlotDates(item) {
+  return Array.from(new Set(getFilledSlots(item))).sort();
+}
+
+function hasDuplicateSlots(item) {
+  return getFilledSlots(item).length > getUniqueSlotDates(item).length;
+}
+
+function recomputeItemDays(item) {
+  if (!item) return;
+  if (item.date_mode === 'specific') {
+    item.total_days = getUniqueSlotDates(item).length;
+    return;
+  }
+  if (item.start_date && item.end_date) {
+    if (item.end_date < item.start_date) {
+      item.end_date = item.start_date;
+    }
+    const [sy, sm, sd] = item.start_date.split('-').map(Number);
+    const [ey, em, ed] = item.end_date.split('-').map(Number);
+    const s = new Date(sy, sm - 1, sd);
+    const e = new Date(ey, em - 1, ed);
+    const diff = Math.round((e - s) / (1000 * 60 * 60 * 24)) + 1;
+    item.total_days = diff > 0 ? diff : 1;
+  }
+}
+
+function setItemDateMode(item, mode) {
+  item.date_mode = mode;
+  recomputeItemDays(item);
+}
+
+function addDateSlotToItem(item) {
+  const maxLimit = isCtskType(item.request_type) ? 120 : 31;
+  if (item.date_slots.length >= maxLimit) {
+    errorMsg.value = `Maksimal ${maxLimit} slot tanggal per permohonan.`;
+    return;
+  }
+  item.date_slots.push('');
+}
+
+function clearOrRemoveDateSlot(item, idx) {
+  if (item.date_slots.length > 2) {
+    item.date_slots.splice(idx, 1);
+  } else {
+    item.date_slots[idx] = '';
+  }
+  recomputeItemDays(item);
+}
+
+function resetItemDateSlots(item) {
+  item.date_slots = ['', ''];
+  recomputeItemDays(item);
+}
+
+function onItemTypeChange(item) {
+  if (item.request_type === 'CTSK_MELAHIRKAN' && getFilledSlots(item).length === 0) {
+    item.date_mode = 'range';
+  } else if (item.request_type !== 'CTSK_MELAHIRKAN' && item.date_mode === 'range' && !item.start_date) {
+    item.date_mode = 'specific';
+  }
+
+  if (!isCtskType(item.request_type)) {
+    const pStart = submissionPeriod.value.start_date;
+    const pEnd = submissionPeriod.value.end_date;
+    item.date_slots = item.date_slots.map(d => (d && d >= pStart && d <= pEnd ? d : ''));
+    if (!item.start_date || item.start_date < pStart || item.start_date > pEnd) {
+      item.start_date = pStart;
+    }
+    if (!item.end_date || item.end_date < item.start_date || item.end_date > pEnd) {
+      item.end_date = item.start_date;
+    }
+  }
+  recomputeItemDays(item);
+}
+
+function addRequestTypeItem() {
+  if (reqForm.value.items.length >= 10) {
+    errorMsg.value = 'Maksimal 10 baris jenis permohonan dalam satu kali kirim.';
+    return;
+  }
+  const usedTypes = new Set(reqForm.value.items.map(it => it.request_type));
+  const candidateOrder = isReqNakerEligibleForCuti.value
+    ? ['REQ_OFF', 'CUTI_TAHUNAN', 'CTSK_MENIKAH', 'CTSK_MELAHIRKAN']
+    : ['REQ_OFF'];
+  const nextType = candidateOrder.find(t => !usedTypes.has(t)) || 'REQ_OFF';
+  reqForm.value.items.push(createRequestItem(nextType));
+}
+
+function removeRequestTypeItem(idx) {
+  if (reqForm.value.items.length <= 1) return;
+  reqForm.value.items.splice(idx, 1);
+}
 
 const submissionNakerOptions = computed(() => {
   return nakersForSubmission.value.length > 0 ? nakersForSubmission.value : allNakersForSelect.value;
@@ -301,19 +504,20 @@ async function fetchRekap() {
     const { data } = await api.get('/cuti/rekap', { params });
     if (data.submission_period) {
       submissionPeriod.value = data.submission_period;
-      if (
-        reqForm.value.start_date < data.submission_period.start_date ||
-        reqForm.value.start_date > data.submission_period.end_date
-      ) {
-        reqForm.value.start_date = data.submission_period.start_date;
-      }
-      if (
-        reqForm.value.end_date < data.submission_period.start_date ||
-        reqForm.value.end_date > data.submission_period.end_date ||
-        reqForm.value.end_date < reqForm.value.start_date
-      ) {
-        reqForm.value.end_date = reqForm.value.start_date;
-      }
+      reqForm.value.items.forEach((item) => {
+        if (!isCtskType(item.request_type)) {
+          item.date_slots = item.date_slots.map(d => (
+            d && d >= data.submission_period.start_date && d <= data.submission_period.end_date ? d : ''
+          ));
+          if (!item.start_date || item.start_date < data.submission_period.start_date || item.start_date > data.submission_period.end_date) {
+            item.start_date = data.submission_period.start_date;
+          }
+          if (!item.end_date || item.end_date < data.submission_period.start_date || item.end_date > data.submission_period.end_date || item.end_date < item.start_date) {
+            item.end_date = item.start_date;
+          }
+          recomputeItemDays(item);
+        }
+      });
     }
 
     summary.value      = data.summary;
@@ -506,21 +710,44 @@ async function fetchCtdHistory() {
 }
 
 function refreshAfterMutation() {
-  fetchScheduleMatrix();
-  fetchMyRequests();
   fetchRekap();
+  fetchMyRequests();
   if (isDcOrAdmin.value) {
+    fetchScheduleMatrix();
     fetchRequests();
     fetchCtdHistory();
     fetchAllNakersList();
   }
 }
 
-function handleTabChange(tab) {
-  if (!isDcOrAdmin.value && (tab === 'approval_dc' || tab === 'input_ctd' || tab === 'cuti_settings')) {
+function selectMainMenu(group) {
+  if (!isDcOrAdmin.value) {
+    activeTab.value = 'input_request';
+    return;
+  }
+  if (group === 'monitoring') {
+    if (!MONITORING_TABS.includes(activeTab.value)) {
+      handleTabChange('sisa_cuti');
+    }
+  } else if (MONITORING_TABS.includes(activeTab.value)) {
+    handleTabChange('approval_dc');
+  }
+}
+
+function onFinalScheduleUploaded() {
+  fetchScheduleMatrix();
+  fetchRequests();
+}
+
+function handleTabChange(tab, syncRoute = true) {
+  if (!isDcOrAdmin.value) {
+    activeTab.value = 'input_request';
     return;
   }
   activeTab.value = tab;
+  if (syncRoute && route.path === '/digi-dc' && String(route.query.tab || '') !== tab) {
+    router.replace({ path: '/digi-dc', query: { ...route.query, tab } });
+  }
   errorMsg.value = '';
   successMsg.value = '';
   if (tab === 'sisa_cuti' || tab === 'rekap_bulan') {
@@ -530,10 +757,16 @@ function handleTabChange(tab) {
   } else if (tab === 'input_request') {
     fetchMyRequests();
     fetchRekap();
+    if (isDcOrAdmin.value) {
+      fetchAllNakersList();
+    }
   } else if (tab === 'approval_dc') {
     fetchRequests();
   } else if (tab === 'input_ctd') {
     fetchCtdHistory();
+    if (isDcOrAdmin.value) {
+      fetchAllNakersList();
+    }
   }
 }
 
@@ -548,43 +781,30 @@ function onCutiSettingsUpdated() {
   fetchMyRequests();
 }
 
-watch(isReqNakerEligibleForCuti, (eligible) => {
-  if (!eligible && reqForm.value.request_type === 'CUTI_TAHUNAN' && cutiRules.value.allow_req_off_below_tenure) {
-    reqForm.value.request_type = 'REQ_OFF';
+watch(
+  [isReqNakerEligibleForCuti, () => cutiRules.value.allow_req_off_below_tenure],
+  ([eligible, allowReqOff]) => {
+    if (!eligible && allowReqOff) {
+      reqForm.value.items.forEach((item) => {
+        if (isQuotaCutiType(item.request_type)) {
+          item.request_type = 'REQ_OFF';
+          onItemTypeChange(item);
+        }
+      });
+    }
   }
-});
+);
 
 // ─── METHODS: FORM PENGAJUAN CUTI & REQ OFF ───────────────────────
 
 function onNakerSelectForReq() {
   const selected = submissionNakerOptions.value.find(n => n.nama === reqForm.value.nama);
-  if (selected) {
-    reqForm.value.layanan = selected.layanan || '';
-  }
+  reqForm.value.layanan = selected ? (selected.layanan || '') : '';
 }
 
 function onNakerSelectForCtd() {
   const selected = allNakersForSelect.value.find(n => n.nama === ctdForm.value.nama);
-  if (selected) {
-    ctdForm.value.layanan = selected.layanan || '';
-  }
-}
-
-function updateReqDays() {
-  if (reqForm.value.specific_dates_text.trim()) {
-    const arr = reqForm.value.specific_dates_text.split(',').map(s => s.trim()).filter(Boolean);
-    reqForm.value.total_days = arr.length > 0 ? arr.length : 1;
-    return;
-  }
-  if (reqForm.value.start_date && reqForm.value.end_date) {
-    if (reqForm.value.end_date < reqForm.value.start_date) {
-      reqForm.value.end_date = reqForm.value.start_date;
-    }
-    const s = new Date(reqForm.value.start_date);
-    const e = new Date(reqForm.value.end_date);
-    const diff = Math.round((e - s) / (1000 * 60 * 60 * 24)) + 1;
-    reqForm.value.total_days = diff > 0 ? diff : 1;
-  }
+  ctdForm.value.layanan = selected ? (selected.layanan || '') : '';
 }
 
 async function submitCutiRequest() {
@@ -601,33 +821,89 @@ async function submitCutiRequest() {
     return;
   }
 
-  let datesArr = [];
-  if (reqForm.value.specific_dates_text.trim()) {
-    datesArr = reqForm.value.specific_dates_text.split(',').map(s => s.trim()).filter(Boolean);
-    const badFormat = datesArr.find(d => !/^\d{4}-\d{2}-\d{2}$/.test(d));
-    if (badFormat) {
-      errorMsg.value = `Format tanggal '${badFormat}' tidak valid. Gunakan format YYYY-MM-DD.`;
+  const preparedItems = [];
+  const seenDatesAcrossItems = new Set();
+  let firstSubmittedDate = '';
+
+  for (let i = 0; i < reqForm.value.items.length; i++) {
+    const item = reqForm.value.items[i];
+    const allowFlexibleCtsk = isCtskType(item.request_type);
+    const labelNo = `Permohonan #${i + 1} (${getRequestTypeLabel(item.request_type, true)})`;
+
+    let datesArr = [];
+    let pStart = item.start_date;
+    let pEnd = item.end_date;
+    let pTotalDays = item.total_days;
+
+    if (item.date_mode === 'specific') {
+      datesArr = [...getUniqueSlotDates(item)];
+      if (datesArr.length === 0) {
+        errorMsg.value = `Harap isi minimal 1 tanggal pada ${labelNo}.`;
+        return;
+      }
+      if (!allowFlexibleCtsk) {
+        const outOfRange = datesArr.find(d => d < submissionPeriod.value.start_date || d > submissionPeriod.value.end_date);
+        if (outOfRange) {
+          errorMsg.value = `${labelNo}: tanggal ${outOfRange} di luar periode aktif (${submissionPeriod.value.label}: ${submissionPeriod.value.start_date} s/d ${submissionPeriod.value.end_date}).`;
+          return;
+        }
+      }
+      pStart = datesArr[0];
+      pEnd = datesArr[datesArr.length - 1];
+      pTotalDays = datesArr.length;
+    } else {
+      if (!item.start_date || !item.end_date) {
+        errorMsg.value = `Harap tentukan tanggal mulai dan selesai pada ${labelNo}.`;
+        return;
+      }
+      if (!allowFlexibleCtsk && (
+        item.start_date < submissionPeriod.value.start_date ||
+        item.start_date > submissionPeriod.value.end_date ||
+        item.end_date < submissionPeriod.value.start_date ||
+        item.end_date > submissionPeriod.value.end_date
+      )) {
+        errorMsg.value = `${labelNo}: rentang tanggal harus berada di bulan depan (${submissionPeriod.value.label}: ${submissionPeriod.value.start_date} s/d ${submissionPeriod.value.end_date}).`;
+        return;
+      }
+      const [sy, sm, sd] = item.start_date.split('-').map(Number);
+      const [ey, em, ed] = item.end_date.split('-').map(Number);
+      const cur = new Date(sy, sm - 1, sd);
+      const endDt = new Date(ey, em - 1, ed);
+      if ((Math.round((endDt - cur) / 86400000) + 1) > 120) {
+        errorMsg.value = `${labelNo}: rentang pengajuan maksimal 120 hari kalender.`;
+        return;
+      }
+      while (cur <= endDt) {
+        datesArr.push(`${cur.getFullYear()}-${pad2(cur.getMonth() + 1)}-${pad2(cur.getDate())}`);
+        cur.setDate(cur.getDate() + 1);
+      }
+      pTotalDays = datesArr.length;
+    }
+
+    if ((allowFlexibleCtsk ? pTotalDays : 0) > 120 || datesArr.length > 120) {
+      errorMsg.value = `${labelNo}: rentang pengajuan CTSK maksimal 120 hari kalender.`;
       return;
     }
-    const outOfRange = datesArr.find(d => d < submissionPeriod.value.start_date || d > submissionPeriod.value.end_date);
-    if (outOfRange) {
-      errorMsg.value = `Pengajuan Naker hanya dibuka untuk periode bulan depan (${submissionPeriod.value.label}: ${submissionPeriod.value.start_date} s/d ${submissionPeriod.value.end_date}). Tanggal ${outOfRange} berada di luar periode.`;
-      return;
+
+    for (const d of datesArr) {
+      if (seenDatesAcrossItems.has(d)) {
+        errorMsg.value = `Tanggal ${d} terpilih di lebih dari satu jenis permohonan. Gunakan tanggal berbeda untuk tiap jenis.`;
+        return;
+      }
+      seenDatesAcrossItems.add(d);
     }
-  } else {
-    if (!reqForm.value.start_date || !reqForm.value.end_date) {
-      errorMsg.value = 'Harap tentukan tanggal mulai dan tanggal selesai.';
-      return;
+
+    if (!firstSubmittedDate && (datesArr[0] || pStart)) {
+      firstSubmittedDate = datesArr[0] || pStart;
     }
-    if (
-      reqForm.value.start_date < submissionPeriod.value.start_date ||
-      reqForm.value.start_date > submissionPeriod.value.end_date ||
-      reqForm.value.end_date < submissionPeriod.value.start_date ||
-      reqForm.value.end_date > submissionPeriod.value.end_date
-    ) {
-      errorMsg.value = `Jadwal pengajuan Naker hanya dibuka untuk bulan depan (${submissionPeriod.value.label}: ${submissionPeriod.value.start_date} s/d ${submissionPeriod.value.end_date}).`;
-      return;
-    }
+
+    preparedItems.push({
+      request_type: item.request_type,
+      start_date: pStart,
+      end_date: pEnd,
+      dates_requested: datesArr,
+      total_days: pTotalDays,
+    });
   }
 
   submittingReq.value = true;
@@ -638,21 +914,17 @@ async function submitCutiRequest() {
     const payload = {
       nama: reqForm.value.nama,
       layanan: reqForm.value.layanan,
-      request_type: reqForm.value.request_type,
-      start_date: reqForm.value.start_date,
-      end_date: reqForm.value.end_date,
-      dates_requested: datesArr.length > 0 ? datesArr : null,
-      total_days: reqForm.value.total_days,
       alasan: reqForm.value.alasan,
+      items: preparedItems,
     };
 
     const { data } = await api.post('/cuti/requests', payload);
     successMsg.value = data.message || 'Permohonan berhasil dikirim ke antrean validasi Desk Control.';
     reqForm.value.alasan = '';
-    reqForm.value.specific_dates_text = '';
+    reqForm.value.items = [createRequestItem('REQ_OFF')];
 
     // Arahkan filter matriks ke bulan pengajuan agar pengajuan langsung terlihat
-    const refDateStr = (datesArr[0] || reqForm.value.start_date || '').trim();
+    const refDateStr = firstSubmittedDate.trim();
     if (/^\d{4}-\d{2}-\d{2}$/.test(refDateStr)) {
       matrixYear.value = Number(refDateStr.slice(0, 4));
       matrixMonth.value = Number(refDateStr.slice(5, 7));
@@ -699,7 +971,7 @@ async function submitCtd() {
 // ─── METHODS: APPROVAL & SWITCH JADWAL OLEH DESK CONTROL (DC) ────
 
 async function approveSesuai(reqItem) {
-  if (!confirm(`Setujui permohonan ${reqItem.request_type === 'REQ_OFF' ? 'Request OFF' : 'Cuti'} untuk ${reqItem.nama} SESUAI tanggal yang diajukan?`)) return;
+  if (!confirm(`Setujui permohonan ${getRequestTypeLabel(reqItem.request_type, true)} untuk ${reqItem.nama} SESUAI tanggal yang diajukan?`)) return;
   submittingApproval.value = true;
   try {
     const { data } = await api.post(`/cuti/requests/${reqItem.id}/approve`, {
@@ -777,9 +1049,7 @@ function openCellEditor(naker, dayNum, dateStr) {
   const cell = naker.days?.[dayNum];
   const targetDate = dateStr || `${matrixYear.value}-${String(matrixMonth.value).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
 
-  const currentViewStatus = (matrixStatus.value === 'PENDING' || matrixStatus.value === 'ACTUAL')
-    ? matrixStatus.value
-    : 'FORECAST';
+  const currentViewStatus = matrixStatus.value === 'PENDING' ? 'PENDING' : 'FORECAST';
 
   if (cell) {
     cellEditorForm.value = {
@@ -878,9 +1148,7 @@ async function quickApplyCell(type, statusOverride = null, action = 'SET') {
     if (statusOverride) {
       cellEditorForm.value.schedule_status = statusOverride;
     } else if (!cellEditorForm.value.schedule_status) {
-      cellEditorForm.value.schedule_status = (matrixStatus.value === 'PENDING' || matrixStatus.value === 'ACTUAL')
-        ? matrixStatus.value
-        : 'FORECAST';
+      cellEditorForm.value.schedule_status = matrixStatus.value === 'PENDING' ? 'PENDING' : 'FORECAST';
     }
   }
   await submitCellEditor();
@@ -899,7 +1167,7 @@ function onCellClick(naker, dayNum) {
 async function submitCellEditor() {
   savingCell.value = true;
   try {
-    const targetStatus = cellEditorForm.value.schedule_status || ((matrixStatus.value === 'PENDING' || matrixStatus.value === 'ACTUAL') ? matrixStatus.value : 'FORECAST');
+    const targetStatus = cellEditorForm.value.schedule_status || (matrixStatus.value === 'PENDING' ? 'PENDING' : 'FORECAST');
     const isShifted = isDateShifted.value;
     const payload = {
       nama: cellEditorForm.value.naker_nama,
@@ -918,10 +1186,10 @@ async function submitCellEditor() {
     const { data } = await api.post('/cuti/update-schedule-cell', payload);
     showCellEditorModal.value = false;
 
-    // KUNCI UTAMA: Jika status jadwal yang baru disimpan berbeda dengan filter matriks saat ini,
-    // alihkan matrixStatus ke status tersebut agar sel yang baru ditandai LANGSUNG TERLIHAT!
-    if (payload.action === 'SET' && matrixStatus.value !== '' && matrixStatus.value !== targetStatus) {
-      matrixStatus.value = targetStatus;
+    // Pastikan matrixStatus langsung mengarah ke pengajuan (PENDING) atau jadwal ACC DC (FORECAST)
+    const nextFilterStatus = targetStatus === 'PENDING' ? 'PENDING' : 'FORECAST';
+    if (payload.action === 'SET' && matrixStatus.value !== nextFilterStatus) {
+      matrixStatus.value = nextFilterStatus;
     }
 
     await fetchScheduleMatrix();
@@ -1077,6 +1345,8 @@ function jumpToNextMonth() {
 
 function openProfileModal(item) {
   if (!isDcOrAdmin.value) return;
+  const rawGender = String(item.gender || '').trim().toUpperCase();
+  const normalizedGender = (rawGender === 'WANITA' || rawGender === 'PEREMPUAN') ? 'WANITA' : 'PRIA';
   profileForm.value = {
     kuota_id: item.id || item.kuota_id || null,
     user_id: item.user_id || null,
@@ -1084,7 +1354,7 @@ function openProfileModal(item) {
     username_sip: item.username_sip || '',
     finger_id: item.finger_id || '',
     team_leader: item.team_leader || '',
-    gender: item.gender || 'PRIA',
+    gender: normalizedGender,
     layanan: item.layanan || '',
   };
   showProfileModal.value = true;
@@ -1204,10 +1474,10 @@ function formatDate(d) {
 
 // ─── LIFECYCLE ────────────────────────────────────────────────────
 onMounted(() => {
-  fetchScheduleMatrix();
   fetchRekap();
-  fetchMyRequests();
   if (isDcOrAdmin.value) {
+    fetchScheduleMatrix();
+    fetchMyRequests();
     fetchRequests();
     fetchCtdHistory();
   }
@@ -1222,8 +1492,8 @@ onUnmounted(() => {
 <template>
   <div class="dc-cuti-page-wrap">
 
-    <!-- ─── 1. Header Sesuai Tema Aplikasi ─── -->
-    <div class="dc-page-header-card">
+    <!-- ─── 1. Header Sesuai Tema Aplikasi (Khusus DC / SPV / Admin) ─── -->
+    <div v-if="isDcOrAdmin" class="dc-page-header-card">
       <div class="dc-header-left">
         <div class="dc-brand-badges">
           <span class="brand-chip chip-danantara">
@@ -1271,8 +1541,8 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <!-- ─── 1B. Kartu Saldo Cuti Pribadi (DC & Seluruh Naker) ─── -->
-    <div v-if="myKuota" class="my-quota-banner">
+    <!-- ─── 1B. Kartu Saldo Cuti Pribadi (Khusus DC / SPV / Admin) ─── -->
+    <div v-if="isDcOrAdmin && myKuota" class="my-quota-banner">
       <div class="my-quota-identity">
         <div class="my-quota-eyebrow">
           <span class="role-chip-self" :class="isDcOrAdmin ? 'chip-dc' : 'chip-naker'">
@@ -1318,115 +1588,135 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <!-- ─── 2. Segmented Navigation Tabs Sesuai Tema Aplikasi ─── -->
-    <div class="dc-nav-tab-container">
-      <div class="dc-segmented-nav">
-        <!-- TAB 1: Sisa Cuti 2026 -->
+    <!-- ─── 2. Navigasi 2 Sub-Menu Utama & Child Tabs (Khusus DC / SPV / Admin) ─── -->
+    <div
+      v-if="isDcOrAdmin"
+      class="dc-nav-tab-container"
+      :class="{ 'hide-when-sidebar-open': hasSidebarShell && !sidebarCollapsed }"
+    >
+      <!-- Baris 1: 2 Sub-Menu Utama -->
+      <div class="dc-two-pillar-nav">
         <button
-          class="seg-tab-btn"
-          :class="{ active: activeTab === 'sisa_cuti' }"
-          @click="handleTabChange('sisa_cuti')"
+          type="button"
+          class="pillar-btn"
+          :class="{ active: activeMainMenu === 'monitoring' }"
+          @click="selectMainMenu('monitoring')"
         >
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3" y="3" width="7" height="9"></rect>
-            <rect x="14" y="3" width="7" height="5"></rect>
-            <rect x="14" y="12" width="7" height="9"></rect>
-            <rect x="3" y="16" width="7" height="5"></rect>
-          </svg>
-          <span>{{ isDcOrAdmin ? `Sisa Cuti ${rekapTahun}` : `Saldo Cuti Saya (${rekapTahun})` }}</span>
-        </button>
-
-        <!-- TAB 2: Rekap Bulanan -->
-        <button
-          class="seg-tab-btn"
-          :class="{ active: activeTab === 'rekap_bulan' }"
-          @click="handleTabChange('rekap_bulan')"
-        >
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
-            <line x1="16" y1="2" x2="16" y2="6"></line>
-            <line x1="8" y1="2" x2="8" y2="6"></line>
-            <line x1="3" y1="10" x2="21" y2="10"></line>
-          </svg>
-          <span>Rekap Bulanan</span>
-        </button>
-
-        <!-- TAB 3: Form Pengajuan Cuti & Req OFF -->
-        <button
-          class="seg-tab-btn"
-          :class="{ active: activeTab === 'input_request' }"
-          @click="handleTabChange('input_request')"
-        >
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 20h9"></path>
-            <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
-          </svg>
-          <span>Pengajuan Cuti &amp; Req OFF</span>
-        </button>
-
-        <!-- TAB 4: JADWAL & MATRIKS REQUEST (TABEL & KALENDER HARIAN) -->
-        <button
-          class="seg-tab-btn highlight-tab"
-          :class="{ active: activeTab === 'jadwal_matriks' }"
-          @click="handleTabChange('jadwal_matriks')"
-        >
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
-            <line x1="3" y1="9" x2="21" y2="9"></line>
-            <line x1="3" y1="15" x2="21" y2="15"></line>
-            <line x1="9" y1="3" x2="9" y2="21"></line>
-            <line x1="15" y1="3" x2="15" y2="21"></line>
-          </svg>
-          <span>Jadwal &amp; Matriks Request</span>
-          <span v-if="matrixData.summary?.total_pending > 0" class="seg-badge-count" title="Permohonan belum di-ACC">
-            {{ matrixData.summary.total_pending }}
+          <span class="pillar-icon">📊</span>
+          <span class="pillar-text">
+            <strong>Monitoring Cuti</strong>
+            <small>Sisa Cuti Naker &bull; Rekap Bulanan &bull; Pengajuan &bull; Setting Kuota</small>
           </span>
         </button>
 
-        <!-- TAB 5: Validasi & Approval DC (Khusus DC / SPV / Admin) -->
         <button
-          v-if="isDcOrAdmin"
-          class="seg-tab-btn"
-          :class="{ active: activeTab === 'approval_dc' }"
-          @click="handleTabChange('approval_dc')"
+          type="button"
+          class="pillar-btn"
+          :class="{ active: activeMainMenu === 'approval' }"
+          @click="selectMainMenu('approval')"
         >
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
-          </svg>
-          <span>Validasi &amp; Approval DC</span>
-          <span v-if="reqStatusCounts.pending > 0" class="seg-badge-count">
+          <span class="pillar-icon">✅</span>
+          <span class="pillar-text">
+            <strong>Approval &amp; Validasi DC</strong>
+            <small>Validasi DC &bull; Jadwal Matriks &bull; Input CTD &bull; Upload Jadwal Final</small>
+          </span>
+          <span v-if="reqStatusCounts.pending > 0" class="pillar-badge" title="Permohonan menunggu ACC DC">
             {{ reqStatusCounts.pending }}
           </span>
         </button>
+      </div>
 
-        <!-- TAB 6: CTD (Cuti Mendadak - Khusus DC / SPV / Admin) -->
-        <button
-          v-if="isDcOrAdmin"
-          class="seg-tab-btn"
-          :class="{ active: activeTab === 'input_ctd' }"
-          @click="handleTabChange('input_ctd')"
-        >
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
-            <line x1="12" y1="9" x2="12" y2="13"></line>
-            <line x1="12" y1="17" x2="12.01" y2="17"></line>
-          </svg>
-          <span>CTD (Cuti Mendadak)</span>
-        </button>
+      <!-- Baris 2: Child Menu sesuai Sub-Menu Aktif -->
+      <div class="dc-segmented-nav">
+        <template v-if="activeMainMenu === 'monitoring'">
+          <!-- a1: Sisa Cuti Naker -->
+          <button
+            type="button"
+            class="seg-tab-btn"
+            :class="{ active: activeTab === 'sisa_cuti' }"
+            @click="handleTabChange('sisa_cuti')"
+          >
+            <span>Sisa Cuti Naker ({{ rekapTahun }})</span>
+          </button>
 
-        <!-- TAB 7: SETTING KUOTA & RULES (Khusus DC / SPV / Admin) -->
-        <button
-          v-if="isDcOrAdmin"
-          class="seg-tab-btn"
-          :class="{ active: activeTab === 'cuti_settings' }"
-          @click="handleTabChange('cuti_settings')"
-        >
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="3"></circle>
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
-          </svg>
-          <span>Setting Kuota &amp; Rules</span>
-        </button>
+          <!-- a2: Rekap Bulanan -->
+          <button
+            type="button"
+            class="seg-tab-btn"
+            :class="{ active: activeTab === 'rekap_bulan' }"
+            @click="handleTabChange('rekap_bulan')"
+          >
+            <span>Rekap Bulanan</span>
+          </button>
+
+          <!-- a3: Pengajuan req OFF/CUTI -->
+          <button
+            type="button"
+            class="seg-tab-btn"
+            :class="{ active: activeTab === 'input_request' }"
+            @click="handleTabChange('input_request')"
+          >
+            <span>Pengajuan req OFF/CUTI</span>
+          </button>
+
+          <!-- a4: Setting Kuota & Rules -->
+          <button
+            type="button"
+            class="seg-tab-btn"
+            :class="{ active: activeTab === 'cuti_settings' }"
+            @click="handleTabChange('cuti_settings')"
+          >
+            <span>Setting Kuota &amp; Rules</span>
+          </button>
+        </template>
+
+        <template v-else>
+          <!-- b1: Validasi & Approval DC -->
+          <button
+            type="button"
+            class="seg-tab-btn"
+            :class="{ active: activeTab === 'approval_dc' }"
+            @click="handleTabChange('approval_dc')"
+          >
+            <span>Validasi &amp; Approval DC</span>
+            <span v-if="reqStatusCounts.pending > 0" class="seg-badge-count">
+              {{ reqStatusCounts.pending }}
+            </span>
+          </button>
+
+          <!-- b2: Jadwal Matriks & Request -->
+          <button
+            type="button"
+            class="seg-tab-btn highlight-tab"
+            :class="{ active: activeTab === 'jadwal_matriks' }"
+            @click="handleTabChange('jadwal_matriks')"
+          >
+            <span>Jadwal Matriks &amp; Request</span>
+            <span v-if="matrixData.summary?.total_pending > 0" class="seg-badge-count" title="Permohonan belum di-ACC">
+              {{ matrixData.summary.total_pending }}
+            </span>
+          </button>
+
+          <!-- b3: Input CTD -->
+          <button
+            type="button"
+            class="seg-tab-btn"
+            :class="{ active: activeTab === 'input_ctd' }"
+            @click="handleTabChange('input_ctd')"
+          >
+            <span>Input CTD</span>
+          </button>
+
+          <!-- b4: Upload Jadwal Final -->
+          <button
+            type="button"
+            class="seg-tab-btn"
+            :class="{ active: activeTab === 'upload_final' }"
+            @click="handleTabChange('upload_final')"
+          >
+            <span>Upload Jadwal Final</span>
+          </button>
+        </template>
       </div>
     </div>
 
@@ -1434,6 +1724,13 @@ onUnmounted(() => {
     <div v-if="successMsg" class="theme-alert alert-success">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
       <span>{{ successMsg }}</span>
+      <RouterLink
+        v-if="!isDcOrAdmin"
+        :to="auth.hasRole('Agent') ? '/agent-dashboard' : '/dashboard'"
+        class="alert-dash-link"
+      >
+        Lihat Saldo &amp; Jadwal di Dashboard &rarr;
+      </RouterLink>
       <button @click="successMsg=''" class="alert-close-btn">&times;</button>
     </div>
     <div v-if="errorMsg" class="theme-alert alert-danger">
@@ -1446,120 +1743,77 @@ onUnmounted(() => {
          TAB 4: JADWAL & MATRIKS REQUEST (TABEL & KALENDER HARIAN)
          Visualisasi persis seperti OUTPUT REQ CUTI & OFF.xlsx
     ════════════════════════════════════════════════════ -->
-    <section v-if="activeTab === 'jadwal_matriks'" class="dc-tab-body">
-
-      <!-- Status Toggle: Pengajuan Naker (Pending) vs Forecast DC vs Actual Perusahaan vs Semua -->
-      <div class="matrix-status-header-card">
-        <div class="matrix-status-selector">
-          <button
-            class="matrix-status-pill"
-            :class="{ active: matrixStatus === 'PENDING' }"
-            @click="matrixStatus = 'PENDING'; fetchScheduleMatrix();"
-            title="Visualisasi jadwal mentah yang diajukan dari naker"
-          >
-            <span class="status-indicator-dot dot-pending"></span>
-            <span>⏳ Pengajuan Naker (Pending)</span>
-            <span class="status-pill-badge badge-pending">{{ matrixData.summary?.total_pending || 0 }}</span>
-          </button>
-
-          <button
-            class="matrix-status-pill"
-            :class="{ active: matrixStatus === 'FORECAST' || matrixStatus === 'APPROVED' }"
-            @click="matrixStatus = 'FORECAST'; fetchScheduleMatrix();"
-            title="Visualisasi jadwal yang sudah di-ACC DC (Forecast) untuk diajukan ke perusahaan"
-          >
-            <span class="status-indicator-dot dot-approved"></span>
-            <span>📊 Forecast DC (ACC DC)</span>
-            <span class="status-pill-badge badge-approved">{{ matrixData.summary?.total_forecast || matrixData.summary?.total_approved || 0 }}</span>
-          </button>
-
-          <button
-            class="matrix-status-pill"
-            :class="{ active: matrixStatus === 'ACTUAL' }"
-            @click="matrixStatus = 'ACTUAL'; fetchScheduleMatrix();"
-            title="Visualisasi jadwal final yang sudah resmi di-ACC dari Perusahaan"
-          >
-            <span class="status-indicator-dot dot-actual"></span>
-            <span>🏢 Jadwal Actual (ACC Perusahaan)</span>
-            <span class="status-pill-badge badge-actual">{{ matrixData.summary?.total_actual || 0 }}</span>
-          </button>
-
-          <button
-            class="matrix-status-pill"
-            :class="{ active: matrixStatus === '' }"
-            @click="matrixStatus = ''; fetchScheduleMatrix();"
-            title="Visualisasi gabungan seluruh permohonan & jadwal"
-          >
-            <span>📋 Semua Jadwal</span>
-            <span class="status-pill-badge badge-all">{{ matrixData.summary?.total_all || (matrixData.summary?.total_pending + matrixData.summary?.total_approved) || 0 }}</span>
-          </button>
-        </div>
-
-        <!-- Mode Tampilan: Kalender Matriks vs Tabel Permohonan -->
-        <div class="matrix-viewmode-toggle">
-          <button
-            class="view-mode-btn"
-            :class="{ active: matrixViewMode === 'excel' }"
-            @click="matrixViewMode = 'excel'"
-            title="Tampilan Kalender / Matriks Bulanan persis seperti file Excel"
-          >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg>
-            <span>Kalender Matriks (Excel View)</span>
-          </button>
-          <button
-            class="view-mode-btn"
-            :class="{ active: matrixViewMode === 'table' }"
-            @click="matrixViewMode = 'table'"
-            title="Tampilan Tabel Rincian Permohonan"
-          >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
-            <span>Daftar Tabel</span>
-          </button>
-        </div>
-      </div>
-
-      <!-- KPI Summary Cards -->
-      <div class="dc-kpi-grid">
-        <div class="dc-kpi-card border-blue">
-          <span class="kpi-label">TOTAL NAKER TERJADWAL</span>
-          <div class="kpi-number">{{ matrixData.summary?.total_naker_requesting || 0 }} <span class="kpi-unit">Naker</span></div>
-          <span class="kpi-meta">
-            {{ matrixLayanan ? ((matrixData.summary?.total_nakers_in_layanan || matrixData.nakers?.length || 0) + ' Naker Terdaftar di ' + matrixLayanan) : 'Memiliki permohonan aktif' }}
-          </span>
-        </div>
-
-        <div class="dc-kpi-card border-sky">
-          <span class="kpi-label">REQUEST OFF / LIBUR (L)</span>
-          <div class="kpi-number text-sky">{{ matrixData.summary?.total_days_l || 0 }} <span class="kpi-unit">Hari</span></div>
-          <span class="kpi-meta">Disimbolkan sebagai huruf 'L'</span>
-        </div>
-
-        <div class="dc-kpi-card border-purple">
-          <span class="kpi-label">CUTI TAHUNAN &amp; CTD</span>
-          <div class="kpi-number text-purple">
-            {{ (matrixData.summary?.total_days_cuti || 0) + (matrixData.summary?.total_days_ctd || 0) }}
-            <span class="kpi-unit">Hari</span>
-          </div>
-          <span class="kpi-meta">
-            CUTI: {{ matrixData.summary?.total_days_cuti || 0 }} hr &bull; CTD: {{ matrixData.summary?.total_days_ctd || 0 }} hr
-          </span>
-        </div>
-
-        <div class="dc-kpi-card" :class="matrixStatus === 'PENDING' ? 'border-amber' : (matrixStatus === 'FORECAST' || matrixStatus === 'APPROVED') ? 'border-blue' : matrixStatus === 'ACTUAL' ? 'border-green' : 'border-slate'">
-          <span class="kpi-label">STATUS AKTIF YANG DITAMPILKAN</span>
-          <div class="kpi-number" :class="matrixStatus === 'PENDING' ? 'text-amber' : (matrixStatus === 'FORECAST' || matrixStatus === 'APPROVED') ? 'text-blue' : matrixStatus === 'ACTUAL' ? 'text-green' : 'text-slate'">
-            {{ matrixStatus === 'PENDING' ? 'PENGAJUAN NAKER' : (matrixStatus === 'FORECAST' || matrixStatus === 'APPROVED') ? 'FORECAST DC' : matrixStatus === 'ACTUAL' ? 'JADWAL ACTUAL' : 'SEMUA JADWAL' }}
-          </div>
-          <span class="kpi-meta">
-            {{ matrixStatus === 'PENDING' ? 'Jadwal mentah diajukan dari naker' : (matrixStatus === 'FORECAST' || matrixStatus === 'APPROVED') ? 'Jadwal di-ACC DC untuk diajukan ke perusahaan' : matrixStatus === 'ACTUAL' ? 'Jadwal final resmi disetujui perusahaan' : 'Gabungan seluruh status permohonan' }}
-          </span>
-        </div>
-      </div>
-
-      <!-- Toolbar Matriks: Navigasi Bulan, Filter Layanan, Search & Export -->
+    <section v-if="isDcOrAdmin && activeTab === 'jadwal_matriks'" class="dc-tab-body">
       <div class="section-card card matrix-container-card">
+        <!-- Baris 1: Toggle Tunggal (Pengajuan Agent vs Jadwal ACC DC) + Mode Tampilan & Ekspor -->
+        <div class="matrix-clean-top-row">
+          <div class="matrix-seg-pills">
+            <button
+              type="button"
+              class="seg-pill-btn seg-pending"
+              :class="{ active: matrixStatus === 'PENDING' }"
+              @click="matrixStatus = 'PENDING'; fetchScheduleMatrix();"
+              title="Tampilkan pengajuan req OFF / cuti dari agent per layanan"
+            >
+              <span>⏳ Pengajuan Agent</span>
+              <span class="seg-badge">{{ matrixData.summary?.total_pending || 0 }}</span>
+            </button>
+            <button
+              type="button"
+              class="seg-pill-btn seg-approved"
+              :class="{ active: matrixStatus !== 'PENDING' }"
+              @click="matrixStatus = 'FORECAST'; fetchScheduleMatrix();"
+              title="Tampilkan jadwal yang sudah di-ACC oleh Desk Control"
+            >
+              <span>✅ Jadwal ACC DC</span>
+              <span class="seg-badge">{{ matrixData.summary?.total_forecast || matrixData.summary?.total_approved || 0 }}</span>
+            </button>
+          </div>
+
+          <div class="matrix-top-actions">
+            <div class="matrix-viewmode-toggle">
+              <button
+                type="button"
+                class="view-mode-btn"
+                :class="{ active: matrixViewMode === 'excel' }"
+                @click="matrixViewMode = 'excel'"
+              >
+                <span>Matriks</span>
+              </button>
+              <button
+                type="button"
+                class="view-mode-btn"
+                :class="{ active: matrixViewMode === 'table' }"
+                @click="matrixViewMode = 'table'"
+              >
+                <span>Tabel</span>
+              </button>
+            </div>
+
+            <label
+              v-if="matrixViewMode === 'excel'"
+              class="checkbox-naker-toggle"
+              title="Tampilkan kolom identitas Excel lengkap (SIP, Finger, JK, Level)"
+            >
+              <input type="checkbox" v-model="showExcelMetadataCols" />
+              <span>Kolom Excel</span>
+            </label>
+
+            <button
+              type="button"
+              class="btn-export-excel"
+              @click="exportMatrixToExcel"
+              :disabled="exportingExcel"
+              title="Unduh Matriks Jadwal ke Excel (.xlsx)"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span>{{ exportingExcel ? 'Mengekspor...' : 'Ekspor .xlsx' }}</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Baris 2: Navigasi Bulan, Filter Layanan & Pencarian -->
         <div class="matrix-toolbar-header">
-          <!-- Month & Year Controls -->
           <div class="month-nav-group">
             <button class="btn-month-nav" @click="prevMonth" title="Bulan Sebelumnya">&larr;</button>
             <div class="month-selector-wrap">
@@ -1581,7 +1835,6 @@ onUnmounted(() => {
               class="btn-month-quick"
               :class="{ active: isMatrixCurrentMonth }"
               @click="jumpToCurrentMonth"
-              title="Lihat jadwal bulan berjalan"
             >
               Bulan Ini
             </button>
@@ -1590,13 +1843,11 @@ onUnmounted(() => {
               class="btn-month-quick"
               :class="{ active: isMatrixNextMonth }"
               @click="jumpToNextMonth"
-              :title="`Lihat periode pengajuan aktif (${submissionPeriod.label})`"
             >
               Bulan Depan
             </button>
           </div>
 
-          <!-- Filter Layanan & Search Bar -->
           <div class="matrix-filter-group">
             <div class="filter-layanan-wrap">
               <label class="filter-micro-label">Layanan:</label>
@@ -1606,7 +1857,6 @@ onUnmounted(() => {
               </select>
             </div>
 
-            <!-- Search Bar -->
             <div class="matrix-search-box">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
               <input
@@ -1619,112 +1869,18 @@ onUnmounted(() => {
               <button v-if="matrixSearch" @click="clearMatrixSearch" class="btn-clear-search">&times;</button>
             </div>
 
-            <!-- Checkbox Hanya Naker Bermohon -->
             <label class="checkbox-naker-toggle" title="Sembunyikan naker yang tidak memiliki permohonan pada bulan ini">
               <input type="checkbox" v-model="matrixOnlyRequested" @change="fetchScheduleMatrix" />
               <span>Hanya yang bermohon</span>
             </label>
-
-            <!-- Toggle Kolom Lengkap (Excel) -->
-            <label
-              v-if="matrixViewMode === 'excel'"
-              class="checkbox-naker-toggle"
-              title="Tampilkan seluruh kolom identitas Excel (Username SIP, No Finger, JK, Level, Team Leader)"
-            >
-              <input type="checkbox" v-model="showExcelMetadataCols" />
-              <span>Kolom Excel Lengkap</span>
-            </label>
-
-            <!-- Tombol Sahkan Forecast menjadi Actual (ACC Perusahaan) -->
-            <button
-              v-if="isDcOrAdmin"
-              class="btn-act-company-batch"
-              @click="confirmBatchApproveCompany"
-              title="Sahkan seluruh jadwal Forecast bulan ini menjadi Jadwal Actual (ACC Perusahaan)"
-            >
-              🏢 Sahkan Actual Perusahaan
-            </button>
-
-            <!-- Export Excel Button -->
-            <button
-              class="btn-export-excel"
-              @click="exportMatrixToExcel"
-              :disabled="exportingExcel"
-              title="Unduh Matriks Jadwal format lengkap ke file Excel (.xlsx)"
-            >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              <span>{{ exportingExcel ? 'Mengekspor...' : 'Ekspor .xlsx (Format DC)' }}</span>
-            </button>
           </div>
         </div>
 
-        <!-- Status Switcher Bar (Sticky di Toolbar agar selalu terlihat saat scroll) -->
-        <div class="matrix-sticky-status-bar">
-          <div class="mst-left">
-            <span class="mst-label">STATUS TAMPILAN:</span>
-            <div class="mst-pill-group">
-              <button
-                type="button"
-                class="mst-pill-btn"
-                :class="{ active: matrixStatus === 'PENDING' }"
-                @click="matrixStatus = 'PENDING'; fetchScheduleMatrix();"
-                title="Visualisasi jadwal mentah yang diajukan dari naker"
-              >
-                <span class="status-indicator-dot dot-pending"></span>
-                <span>⏳ Pengajuan Naker</span>
-                <span class="mst-badge badge-pending">{{ matrixData.summary?.total_pending || 0 }}</span>
-              </button>
-
-              <button
-                type="button"
-                class="mst-pill-btn"
-                :class="{ active: matrixStatus === 'FORECAST' || matrixStatus === 'APPROVED' }"
-                @click="matrixStatus = 'FORECAST'; fetchScheduleMatrix();"
-                title="Visualisasi jadwal yang sudah di-ACC DC (Forecast) untuk diajukan ke perusahaan"
-              >
-                <span class="status-indicator-dot dot-approved"></span>
-                <span>📊 Forecast DC</span>
-                <span class="mst-badge badge-approved">{{ matrixData.summary?.total_forecast || matrixData.summary?.total_approved || 0 }}</span>
-              </button>
-
-              <button
-                type="button"
-                class="mst-pill-btn"
-                :class="{ active: matrixStatus === 'ACTUAL' }"
-                @click="matrixStatus = 'ACTUAL'; fetchScheduleMatrix();"
-                title="Visualisasi jadwal final yang resmi disetujui perusahaan"
-              >
-                <span class="status-indicator-dot dot-actual"></span>
-                <span>🏢 Jadwal Actual</span>
-                <span class="mst-badge badge-actual">{{ matrixData.summary?.total_actual || 0 }}</span>
-              </button>
-
-              <button
-                type="button"
-                class="mst-pill-btn"
-                :class="{ active: matrixStatus === '' }"
-                @click="matrixStatus = ''; fetchScheduleMatrix();"
-                title="Visualisasi gabungan seluruh permohonan & jadwal"
-              >
-                <span>📋 Semua Jadwal</span>
-                <span class="mst-badge badge-all">{{ matrixData.summary?.total_all || 0 }}</span>
-              </button>
-            </div>
-          </div>
-
-          <div class="mst-active-hint">
-            <span class="hint-prefix">Sedang Melihat:</span>
-            <strong class="hint-val" :class="matrixStatus === 'PENDING' ? 'text-amber' : (matrixStatus === 'FORECAST' || matrixStatus === 'APPROVED') ? 'text-blue' : matrixStatus === 'ACTUAL' ? 'text-green' : 'text-slate'">
-              {{ matrixStatus === 'PENDING' ? '⏳ Pengajuan Naker (Pending)' : (matrixStatus === 'FORECAST' || matrixStatus === 'APPROVED') ? '📊 Forecast DC (ACC DC)' : matrixStatus === 'ACTUAL' ? '🏢 Jadwal Actual (ACC Perusahaan)' : '📋 Semua Status Jadwal' }}
-            </strong>
-          </div>
-        </div>
-
-        <!-- Indikator Legend & Keterangan Warna -->
+        <!-- Legend Singkat Simbol Jadwal -->
         <div class="matrix-legend-bar">
           <div class="legend-item">
             <span class="legend-badge badge-l">L</span>
-            <span class="legend-text"><strong>Request OFF / Libur</strong></span>
+            <span class="legend-text"><strong>Request OFF</strong></span>
           </div>
           <div class="legend-item">
             <span class="legend-badge badge-cuti">CUTI</span>
@@ -1735,26 +1891,11 @@ onUnmounted(() => {
             <span class="legend-text"><strong>Cuti Mendadak</strong></span>
           </div>
           <div class="legend-item">
-            <span class="legend-badge badge-pending-demo">⏳</span>
-            <span class="legend-text"><strong>Pengajuan Naker</strong> (Pending)</span>
+            <span class="legend-badge badge-ctsk">CTSK</span>
+            <span class="legend-text"><strong>CTSK</strong></span>
           </div>
-          <div class="legend-item">
-            <span class="legend-badge badge-forecast-demo">📊</span>
-            <span class="legend-text"><strong>Forecast DC</strong> (ACC DC)</span>
-          </div>
-          <div class="legend-item">
-            <span class="legend-badge badge-actual-demo">🏢✓</span>
-            <span class="legend-text"><strong>Jadwal Actual</strong> (ACC Perusahaan)</span>
-          </div>
-          <div class="legend-item">
-            <span class="legend-badge badge-switch">🔄</span>
-            <span class="legend-text"><strong>Switch DC</strong></span>
-          </div>
-          <div v-if="isDcOrAdmin" class="legend-hint">
-            💡 <em>Klik pada sel tanggal manapun (berisi maupun kosong) untuk edit / custom jadwal langsung (khusus Desk Control).</em>
-          </div>
-          <div v-else class="legend-hint">
-            💡 <em>Matriks menampilkan jadwal libur (L) &amp; cuti resmi yang dikelola Desk Control. Klik tab Pengajuan Cuti &amp; Req OFF untuk mengajukan permohonan Anda.</em>
+          <div class="legend-hint">
+            💡 <em>Klik sel tanggal untuk edit / ACC jadwal langsung.</em>
           </div>
         </div>
 
@@ -1813,13 +1954,13 @@ onUnmounted(() => {
                     <span>JADWAL BULAN: {{ matrixData.month_name.toUpperCase() }}</span>
                     <span
                       class="th-active-status-badge"
-                      :class="matrixStatus === 'PENDING' ? 'badge-amber' : (matrixStatus === 'FORECAST' || matrixStatus === 'APPROVED') ? 'badge-blue' : matrixStatus === 'ACTUAL' ? 'badge-green' : 'badge-slate'"
+                      :class="matrixStatus === 'PENDING' ? 'badge-amber' : 'badge-green'"
                     >
-                      VIEW: {{ matrixStatus === 'PENDING' ? '⏳ PENGAJUAN NAKER' : (matrixStatus === 'FORECAST' || matrixStatus === 'APPROVED') ? '📊 FORECAST DC' : matrixStatus === 'ACTUAL' ? '🏢 JADWAL ACTUAL' : '📋 SEMUA JADWAL' }}
+                      {{ matrixStatus === 'PENDING' ? '⏳ PENGAJUAN AGENT' : '✅ JADWAL ACC DC' }}
                     </span>
                   </div>
                 </th>
-                <th colspan="5" class="th-banner-summary">REKAP SHIFT &amp; KESESUAIAN</th>
+                <th colspan="6" class="th-banner-summary">REKAP SHIFT &amp; KESESUAIAN</th>
               </tr>
 
               <!-- Level 2: Header Kolom Utama & Nama Hari -->
@@ -1849,6 +1990,7 @@ onUnmounted(() => {
                 <th rowspan="2" class="th-summary-col sum-head-l">L</th>
                 <th rowspan="2" class="th-summary-col sum-head-cuti">CUTI</th>
                 <th rowspan="2" class="th-summary-col sum-head-ctd">CTD</th>
+                <th rowspan="2" class="th-summary-col sum-head-ctsk">CTSK</th>
                 <th rowspan="2" class="th-summary-col th-teal-head">TOTAL</th>
                 <th rowspan="2" class="th-summary-col th-teal-head">CEK</th>
               </tr>
@@ -1869,7 +2011,7 @@ onUnmounted(() => {
             <tbody>
               <!-- Empty Row Notice (Stays inside table so layout and headers are 100% maintained) -->
               <tr v-if="matrixData.nakers.length === 0" class="matrix-row empty-data-row">
-                <td :colspan="(showExcelMetadataCols ? 9 : 4) + (matrixData.dates?.length || 30) + 5" class="empty-matrix-row-td">
+                <td :colspan="(showExcelMetadataCols ? 9 : 4) + (matrixData.dates?.length || 30) + 6" class="empty-matrix-row-td">
                   <div class="empty-matrix-inline-box">
                     <span class="empty-glyph-mini">🗓️</span>
                     <div class="empty-matrix-inline-text">
@@ -1950,6 +2092,7 @@ onUnmounted(() => {
                     'has-l': naker.days[d.day]?.type === 'L',
                     'has-cuti': naker.days[d.day]?.type === 'CUTI',
                     'has-ctd': naker.days[d.day]?.type === 'CTD' || naker.days[d.day]?.request_type === 'CTD',
+                    'has-ctsk': naker.days[d.day]?.type === 'CTSK' || isCtskType(naker.days[d.day]?.request_type),
                     'is-weekend-col': d.is_weekend,
                     'cell-has-data': !!naker.days[d.day]
                   }"
@@ -1960,12 +2103,12 @@ onUnmounted(() => {
                     <span
                       class="cell-pill"
                       :class="[
-                        (naker.days[d.day].request_type === 'CTD' || naker.days[d.day].type === 'CTD') ? 'pill-ctd' : (naker.days[d.day].type === 'L' ? 'pill-l' : 'pill-cuti'),
+                        getRequestTypePillClass(naker.days[d.day].request_type, naker.days[d.day].type),
                         naker.days[d.day].company_approved ? 'pill-actual' : (naker.days[d.day].status === 'PENDING' ? 'pill-pending' : 'pill-forecast')
                       ]"
                     >
                       <span class="pill-symbol">
-                        {{ (naker.days[d.day].request_type === 'CTD' || naker.days[d.day].type === 'CTD') ? 'CTD' : naker.days[d.day].type }}
+                        {{ getRequestTypeMatrixSymbol(naker.days[d.day]) }}
                       </span>
                       <span v-if="naker.days[d.day].company_approved" class="pill-badge-check" title="ACC Perusahaan (Actual)">✓</span>
                       <span v-else-if="naker.days[d.day].is_switched" class="pill-badge-sw" title="Switch DC">🔄</span>
@@ -1988,6 +2131,7 @@ onUnmounted(() => {
                   <strong>{{ naker.total_cuti || 0 }}</strong>
                 </td>
                 <td class="td-summary-val text-rose"><strong>{{ naker.total_ctd || 0 }}</strong></td>
+                <td class="td-summary-val text-ctsk"><strong>{{ naker.total_ctsk || 0 }}</strong></td>
                 <td class="td-summary-val font-bold">{{ naker.total_off || 0 }}</td>
                 <td class="td-summary-val">
                   <span
@@ -2029,6 +2173,7 @@ onUnmounted(() => {
                 <td class="footer-sum-total text-sky font-bold">{{ matrixData.summary?.total_days_l || 0 }}</td>
                 <td class="footer-sum-total">&mdash;</td>
                 <td class="footer-sum-total">&mdash;</td>
+                <td class="footer-sum-total">&mdash;</td>
                 <td class="footer-sum-total font-bold">{{ matrixData.summary?.total_days_l || 0 }}</td>
                 <td class="footer-sum-total"></td>
               </tr>
@@ -2059,6 +2204,7 @@ onUnmounted(() => {
                 </td>
                 <td class="footer-sum-total">&mdash;</td>
                 <td class="footer-sum-total text-purple font-bold">{{ matrixData.summary?.total_days_cuti || 0 }}</td>
+                <td class="footer-sum-total">&mdash;</td>
                 <td class="footer-sum-total">&mdash;</td>
                 <td class="footer-sum-total font-bold">{{ matrixData.summary?.total_days_cuti || 0 }}</td>
                 <td class="footer-sum-total"></td>
@@ -2091,11 +2237,44 @@ onUnmounted(() => {
                 <td class="footer-sum-total">&mdash;</td>
                 <td class="footer-sum-total">&mdash;</td>
                 <td class="footer-sum-total text-rose font-bold">{{ matrixData.summary?.total_days_ctd || 0 }}</td>
+                <td class="footer-sum-total">&mdash;</td>
                 <td class="footer-sum-total font-bold">{{ matrixData.summary?.total_days_ctd || 0 }}</td>
                 <td class="footer-sum-total"></td>
               </tr>
 
-              <!-- 4. OFF DUTY (L + CUTI + CTD) per Tanggal -->
+              <!-- 4. CTSK per Tanggal -->
+              <tr class="footer-row footer-row-ctsk">
+                <td class="td-sticky-col col-no footer-col-base"></td>
+                <td class="td-sticky-col col-nama footer-label-cell" style="text-align: left;">
+                  <span>CTSK (MELAHIRKAN / MENIKAH)</span>
+                </td>
+                <template v-if="showExcelMetadataCols">
+                  <td class="footer-col-base"></td>
+                  <td class="footer-col-base"></td>
+                  <td class="footer-col-base"></td>
+                  <td class="footer-col-base"></td>
+                </template>
+                <td :class="{ 'td-sticky-col col-layanan': !showExcelMetadataCols }" class="footer-col-base"></td>
+                <td v-if="showExcelMetadataCols" class="footer-col-base"></td>
+                <td :class="{ 'td-sticky-col col-sisa': !showExcelMetadataCols }" class="footer-col-base"></td>
+
+                <td
+                  v-for="d in matrixData.dates"
+                  :key="'sum-ctsk-' + d.day"
+                  class="footer-sum-cell cell-sum-ctsk"
+                  :class="{ 'is-weekend-col': d.is_weekend }"
+                >
+                  <strong>{{ matrixData.daily_summary[d.day]?.total_ctsk || 0 }}</strong>
+                </td>
+                <td class="footer-sum-total">&mdash;</td>
+                <td class="footer-sum-total">&mdash;</td>
+                <td class="footer-sum-total">&mdash;</td>
+                <td class="footer-sum-total text-ctsk font-bold">{{ matrixData.summary?.total_days_ctsk || 0 }}</td>
+                <td class="footer-sum-total font-bold">{{ matrixData.summary?.total_days_ctsk || 0 }}</td>
+                <td class="footer-sum-total"></td>
+              </tr>
+
+              <!-- 5. OFF DUTY (L + CUTI + CTD + CTSK) per Tanggal -->
               <tr class="footer-row footer-row-all">
                 <td class="td-sticky-col col-no footer-col-base"></td>
                 <td class="td-sticky-col col-nama footer-label-cell" style="text-align: left;">
@@ -2122,11 +2301,12 @@ onUnmounted(() => {
                 <td class="footer-sum-total font-bold text-sky">{{ matrixData.summary?.total_days_l || 0 }}</td>
                 <td class="footer-sum-total font-bold text-purple">{{ matrixData.summary?.total_days_cuti || 0 }}</td>
                 <td class="footer-sum-total font-bold text-rose">{{ matrixData.summary?.total_days_ctd || 0 }}</td>
+                <td class="footer-sum-total font-bold text-ctsk">{{ matrixData.summary?.total_days_ctsk || 0 }}</td>
                 <td class="footer-sum-total font-bold text-red">{{ matrixData.summary?.total_days_off || 0 }}</td>
                 <td class="footer-sum-total"></td>
               </tr>
 
-              <!-- 5. ON DUTY (Est. Naker Bertugas = Total Naker - OFF DUTY) -->
+              <!-- 6. ON DUTY (Est. Naker Bertugas = Total Naker - OFF DUTY) -->
               <tr class="footer-row footer-row-onduty">
                 <td class="td-sticky-col col-no footer-col-base"></td>
                 <td class="td-sticky-col col-nama footer-label-cell" style="text-align: left;">
@@ -2149,7 +2329,7 @@ onUnmounted(() => {
                 >
                   <strong>{{ matrixData.daily_summary[d.day]?.on_duty ?? Math.max(0, (matrixData.nakers?.length || 0) - (matrixData.daily_summary[d.day]?.total_all || 0)) }}</strong>
                 </td>
-                <td colspan="5" class="footer-sum-total font-bold text-sky">
+                <td colspan="6" class="footer-sum-total font-bold text-sky">
                   Total Naker: {{ matrixData.nakers?.length || 0 }}
                 </td>
               </tr>
@@ -2194,8 +2374,8 @@ onUnmounted(() => {
                     <div v-if="naker.team_leader" class="text-xs text-muted">TL: {{ naker.team_leader }}</div>
                   </td>
                   <td>
-                    <span class="cell-pill" :class="req.request_type === 'CTD' ? 'pill-ctd' : (req.request_type === 'REQ_OFF' ? 'pill-l' : 'pill-cuti')">
-                      {{ req.request_type === 'REQ_OFF' ? '🏖️ Request OFF (L)' : req.request_type === 'CUTI_TAHUNAN' ? '🌴 Cuti Tahunan' : '🚨 CTD' }}
+                    <span class="cell-pill" :class="getRequestTypePillClass(req.request_type)">
+                      {{ getRequestTypeLabel(req.request_type) }}
                     </span>
                   </td>
                   <td>
@@ -2242,7 +2422,7 @@ onUnmounted(() => {
     <!-- ═══════════════════════════════════════════════════
          TAB 1: SISA CUTI 2026 (Clean App Theme)
     ════════════════════════════════════════════════════ -->
-    <section v-if="activeTab === 'sisa_cuti'" class="dc-tab-body">
+    <section v-if="isDcOrAdmin && activeTab === 'sisa_cuti'" class="dc-tab-body">
       <!-- KPI Summary Cards (Sisa Cuti 2026) -->
       <div v-if="isDcOrAdmin" class="dc-kpi-grid">
         <div class="dc-kpi-card border-blue">
@@ -2303,7 +2483,7 @@ onUnmounted(() => {
 
         <!-- Toolbar Sesuai Tema (38px Pill Filters) -->
         <div class="dc-toolbar-wrap">
-          <div class="dc-search-box">
+          <div v-if="isDcOrAdmin" class="dc-search-box">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
             <input
               v-model="filterNama"
@@ -2326,7 +2506,7 @@ onUnmounted(() => {
             </select>
           </div>
 
-          <div class="dc-filter-select-group">
+          <div v-if="isDcOrAdmin" class="dc-filter-select-group">
             <label class="filter-label">LAYANAN:</label>
             <select
               v-model="filterLayanan"
@@ -2338,7 +2518,7 @@ onUnmounted(() => {
             </select>
           </div>
 
-          <div class="dc-filter-select-group">
+          <div v-if="isDcOrAdmin" class="dc-filter-select-group">
             <label class="filter-label">STATUS:</label>
             <select
               v-model="filterStatus"
@@ -2352,7 +2532,7 @@ onUnmounted(() => {
             </select>
           </div>
 
-          <div class="dc-per-page-group">
+          <div v-if="isDcOrAdmin" class="dc-per-page-group">
             <select
               v-model="perPage"
               @change="currentPage = 1; fetchRekap();"
@@ -2474,7 +2654,7 @@ onUnmounted(() => {
     <!-- ═══════════════════════════════════════════════════
          TAB 2: REKAP BULANAN (JAN - DES)
     ════════════════════════════════════════════════════ -->
-    <section v-if="activeTab === 'rekap_bulan'" class="dc-tab-body">
+    <section v-if="isDcOrAdmin && activeTab === 'rekap_bulan'" class="dc-tab-body">
       <div class="section-card card">
         <div class="section-card-header flex-between flex-wrap gap-12">
           <div>
@@ -2498,7 +2678,7 @@ onUnmounted(() => {
 
         <!-- Toolbar -->
         <div class="dc-toolbar-wrap">
-          <div class="dc-search-box">
+          <div v-if="isDcOrAdmin" class="dc-search-box">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
             <input
               v-model="filterNama"
@@ -2521,7 +2701,7 @@ onUnmounted(() => {
             </select>
           </div>
 
-          <div class="dc-filter-select-group">
+          <div v-if="isDcOrAdmin" class="dc-filter-select-group">
             <label class="filter-label">LAYANAN:</label>
             <select
               v-model="filterLayanan"
@@ -2533,7 +2713,7 @@ onUnmounted(() => {
             </select>
           </div>
 
-          <div class="dc-per-page-group">
+          <div v-if="isDcOrAdmin" class="dc-per-page-group">
             <select
               v-model="perPage"
               @change="currentPage = 1; fetchRekap();"
@@ -2605,7 +2785,7 @@ onUnmounted(() => {
     <!-- ═══════════════════════════════════════════════════
          TAB 3: FORM PENGAJUAN CUTI & REQ OFF (Alur 1)
     ════════════════════════════════════════════════════ -->
-    <section v-if="activeTab === 'input_request'" class="dc-tab-body">
+    <section v-if="!isDcOrAdmin || activeTab === 'input_request'" class="dc-tab-body">
       <div class="section-card card form-card-wrap">
         <div class="form-header-box">
           <span class="form-icon-circle">📝</span>
@@ -2624,6 +2804,10 @@ onUnmounted(() => {
             <div class="req-period-text">
               Saat ini (<strong>{{ submissionPeriod.current_month_label }}</strong>), pengajuan Cuti / Request OFF dibuka untuk periode bulan depan:
               <strong>{{ submissionPeriod.label }}</strong> ({{ submissionPeriod.start_date }} s/d {{ submissionPeriod.end_date }}).
+              <template v-if="hasAnyCtskSelected">
+                <br />
+                <strong class="text-green">Mode CTSK aktif:</strong> tanggal CTSK fleksibel lintas bulan.
+              </template>
             </div>
           </div>
 
@@ -2675,8 +2859,8 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <!-- Layanan & Tipe Permohonan -->
-          <div class="form-group">
+          <!-- Layanan / Posisi -->
+          <div class="form-group span-2">
             <label class="theme-form-label">LAYANAN / POSISI</label>
             <input
               v-model="reqForm.layanan"
@@ -2687,24 +2871,6 @@ onUnmounted(() => {
             />
           </div>
 
-          <div class="form-group">
-            <label class="theme-form-label">TIPE PERMOHONAN <span class="text-red">*</span></label>
-            <select v-model="reqForm.request_type" class="theme-form-input" required>
-              <option
-                value="REQ_OFF"
-                :disabled="!isReqNakerEligibleForCuti && !cutiRules.allow_req_off_below_tenure"
-              >
-                🏖️ REQUEST OFF (Hari Libur &bull; Tidak Memotong Kuota Cuti)
-              </option>
-              <option value="CUTI_TAHUNAN" :disabled="!isReqNakerEligibleForCuti">
-                🌴 CUTI TAHUNAN {{ !isReqNakerEligibleForCuti ? '(Terkunci: Minimal 1 Tahun Kerja)' : '(Memotong Kuota Cuti Tahunan)' }}
-              </option>
-            </select>
-            <span class="form-tip-text">
-              {{ reqForm.request_type === 'REQ_OFF' ? 'Disimbolkan sebagai \'L\' pada jadwal dan tidak mengurangi sisa cuti.' : 'Disimbolkan sebagai \'CUTI\' pada jadwal dan mengurangi kuota cuti tahunan.' }}
-            </span>
-          </div>
-
           <div v-if="!isReqNakerEligibleForCuti" class="rule-ineligible-alert span-2">
             <strong>⚠️ Belum Memenuhi Rules Masa Kerja Minimal ({{ cutiRules.min_tenure_months }} Bulan):</strong>
             <span>
@@ -2713,57 +2879,201 @@ onUnmounted(() => {
             </span>
           </div>
 
-          <!-- Tanggal Mulai & Selesai -->
-          <div class="form-group">
-            <label class="theme-form-label">TANGGAL MULAI <span class="text-red">*</span></label>
-            <input
-              v-model="reqForm.start_date"
-              @change="updateReqDays"
-              type="date"
-              :min="submissionPeriod.start_date"
-              :max="submissionPeriod.end_date"
-              class="theme-form-input"
-              required
-            />
-          </div>
-
-          <div class="form-group">
-            <label class="theme-form-label">TANGGAL SELESAI <span class="text-red">*</span></label>
-            <input
-              v-model="reqForm.end_date"
-              @change="updateReqDays"
-              type="date"
-              :min="reqForm.start_date || submissionPeriod.start_date"
-              :max="submissionPeriod.end_date"
-              class="theme-form-input"
-              required
-            />
-          </div>
-
-          <!-- Pilihan Tanggal Spesifik (Jika tidak berturut-turut) -->
+          <!-- Daftar Permohonan Multi-Tipe (Bisa 1 atau beberapa jenis permohonan dalam 1 kali kirim) -->
           <div class="form-group span-2">
-            <label class="theme-form-label">TANGGAL SPESIFIK (OPSIONAL BILA TIDAK BERURUTAN)</label>
-            <input
-              v-model="reqForm.specific_dates_text"
-              @input="updateReqDays"
-              type="text"
-              class="theme-form-input"
-              :placeholder="specificDatesPlaceholder"
-            />
-            <span class="form-tip-text">Pisahkan dengan koma jika tanggal terpisah dalam periode {{ submissionPeriod.label }}.</span>
+            <div class="req-items-stack">
+              <div
+                v-for="(item, itemIdx) in reqForm.items"
+                :key="item.id"
+                class="gform-req-item-card"
+              >
+                <div class="gform-req-item-head">
+                  <div class="gform-req-item-title">
+                    <span class="gform-req-num">PERMOHONAN #{{ itemIdx + 1 }}</span>
+                    <span class="gform-req-days-pill">{{ item.total_days || 0 }} Hari</span>
+                  </div>
+                  <button
+                    v-if="reqForm.items.length > 1"
+                    type="button"
+                    class="gform-item-delete-btn"
+                    @click="removeRequestTypeItem(itemIdx)"
+                  >
+                    &times; Hapus
+                  </button>
+                </div>
+
+                <div class="gform-req-item-controls">
+                  <div class="form-group">
+                    <label class="theme-form-label">TIPE PERMOHONAN <span class="text-red">*</span></label>
+                    <select
+                      v-model="item.request_type"
+                      @change="onItemTypeChange(item)"
+                      class="theme-form-input"
+                      required
+                    >
+                      <option
+                        value="REQ_OFF"
+                        :disabled="!isReqNakerEligibleForCuti && !cutiRules.allow_req_off_below_tenure"
+                      >
+                        🏖️ REQUEST OFF
+                      </option>
+                      <option value="CUTI_TAHUNAN" :disabled="!isReqNakerEligibleForCuti">
+                        🌴 CUTI TAHUNAN{{ !isReqNakerEligibleForCuti ? ' (Terkunci: Min. 1 Thn)' : '' }}
+                      </option>
+                      <option value="CTSK_MELAHIRKAN" :disabled="!isReqNakerEligibleForCuti">
+                        🤱 CTSK MELAHIRKAN{{ !isReqNakerEligibleForCuti ? ' (Terkunci: Min. 1 Thn)' : '' }}
+                      </option>
+                      <option value="CTSK_MENIKAH" :disabled="!isReqNakerEligibleForCuti">
+                        💍 CTSK MENIKAH{{ !isReqNakerEligibleForCuti ? ' (Terkunci: Min. 1 Thn)' : '' }}
+                      </option>
+                    </select>
+                    <span class="form-tip-text">{{ getRequestTypeTip(item.request_type) }}</span>
+                  </div>
+
+                  <div class="form-group">
+                    <label class="theme-form-label">MODE TANGGAL <span class="text-red">*</span></label>
+                    <div class="date-mode-tabs item-mode-tabs">
+                      <button
+                        type="button"
+                        class="date-mode-btn"
+                        :class="{ active: item.date_mode === 'specific' }"
+                        @click="setItemDateMode(item, 'specific')"
+                      >
+                        📅 Pilih Tanggal Bebas
+                      </button>
+                      <button
+                        type="button"
+                        class="date-mode-btn"
+                        :class="{ active: item.date_mode === 'range' }"
+                        @click="setItemDateMode(item, 'range')"
+                      >
+                        📆 Rentang Berurutan (s/d)
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Mode 1: Slot Tanggal Satuan Dinamis -->
+                <div v-if="item.date_mode === 'specific'" class="gform-item-dates-area">
+                  <div class="gform-slots-grid">
+                    <div
+                      v-for="(slotVal, sIdx) in item.date_slots"
+                      :key="item.id + '-slot-' + sIdx"
+                      class="gform-slot-card"
+                    >
+                      <div class="gform-slot-head">
+                        <label class="gform-slot-label">
+                          TANGGAL {{ sIdx + 1 }}
+                          <span v-if="sIdx === 0" class="text-red">*</span>
+                          <span v-else class="gform-opt-badge">(Opsional)</span>
+                        </label>
+                        <button
+                          v-if="item.date_slots.length > 2 || slotVal"
+                          type="button"
+                          class="gform-slot-remove"
+                          @click="clearOrRemoveDateSlot(item, sIdx)"
+                          :title="item.date_slots.length > 2 ? 'Hapus baris tanggal' : 'Kosongkan tanggal'"
+                        >
+                          &times;
+                        </button>
+                      </div>
+                      <input
+                        v-model="item.date_slots[sIdx]"
+                        @change="recomputeItemDays(item)"
+                        type="date"
+                        :min="isCtskType(item.request_type) ? null : submissionPeriod.start_date"
+                        :max="isCtskType(item.request_type) ? null : submissionPeriod.end_date"
+                        class="theme-form-input"
+                      />
+                    </div>
+                  </div>
+
+                  <div class="gform-slots-footer">
+                    <button
+                      type="button"
+                      class="gform-add-slot-btn"
+                      @click="addDateSlotToItem(item)"
+                    >
+                      + Tambah Tanggal
+                    </button>
+                    <button
+                      v-if="getFilledSlots(item).length > 0"
+                      type="button"
+                      class="gform-clear-btn"
+                      @click="resetItemDateSlots(item)"
+                    >
+                      Reset
+                    </button>
+                    <span v-if="hasDuplicateSlots(item)" class="gform-dup-warn">
+                      ⚠️ Tanggal sama otomatis dihitung 1 hari.
+                    </span>
+                  </div>
+                </div>
+
+                <!-- Mode 2: Rentang Tanggal Berurutan -->
+                <div v-else class="gform-range-grid">
+                  <div class="form-group">
+                    <label class="theme-form-label">TANGGAL MULAI <span class="text-red">*</span></label>
+                    <input
+                      v-model="item.start_date"
+                      @change="recomputeItemDays(item)"
+                      type="date"
+                      :min="isCtskType(item.request_type) ? null : submissionPeriod.start_date"
+                      :max="isCtskType(item.request_type) ? null : submissionPeriod.end_date"
+                      class="theme-form-input"
+                      required
+                    />
+                  </div>
+                  <div class="form-group">
+                    <label class="theme-form-label">TANGGAL SELESAI <span class="text-red">*</span></label>
+                    <input
+                      v-model="item.end_date"
+                      @change="recomputeItemDays(item)"
+                      type="date"
+                      :min="item.start_date || (isCtskType(item.request_type) ? null : submissionPeriod.start_date)"
+                      :max="isCtskType(item.request_type) ? null : submissionPeriod.end_date"
+                      class="theme-form-input"
+                      required
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="add-req-type-row">
+              <button
+                type="button"
+                class="btn-add-req-type"
+                @click="addRequestTypeItem"
+              >
+                + Tambah Jenis Permohonan Lain
+              </button>
+              <span class="add-req-type-hint">
+                Bisa mengajukan lebih dari satu jenis (misal Request OFF + Cuti Tahunan) sekaligus dalam 1 formulir.
+              </span>
+            </div>
           </div>
 
-          <div class="form-group">
-            <label class="theme-form-label">TOTAL DURASI (HARI) <span class="text-red">*</span></label>
-            <input
-              v-model.number="reqForm.total_days"
-              type="number"
-              min="1"
-              max="31"
-              class="theme-form-input"
-              readonly
-              title="Dihitung otomatis dari tanggal mulai/selesai atau tanggal spesifik"
-            />
+          <div class="form-group span-2">
+            <label class="theme-form-label">TOTAL DURASI KESELURUHAN (HARI) <span class="text-red">*</span></label>
+            <div class="total-duration-summary-row">
+              <input
+                :value="reqTotalDurationDays"
+                type="number"
+                class="theme-form-input total-dur-input"
+                readonly
+                title="Total keseluruhan hari dari seluruh jenis permohonan"
+              />
+              <div v-if="reqForm.items.length > 1" class="total-dur-breakdown">
+                <span
+                  v-for="(it, bIdx) in reqForm.items"
+                  :key="'brk-' + it.id"
+                  class="dur-brk-chip"
+                >
+                  #{{ bIdx + 1 }} {{ getRequestTypeLabel(it.request_type, true) }}: <strong>{{ it.total_days || 0 }} hr</strong>
+                </span>
+              </div>
+            </div>
           </div>
 
           <div class="form-group span-2">
@@ -2781,17 +3091,19 @@ onUnmounted(() => {
             <button
               type="submit"
               class="btn-primary-theme btn-submit-req"
-              :disabled="submittingReq || (!isReqNakerEligibleForCuti && (reqForm.request_type === 'CUTI_TAHUNAN' || !cutiRules.allow_req_off_below_tenure))"
+              :disabled="submittingReq || hasBlockedTypeInForm"
             >
               <span v-if="submittingReq">Mengirim Pengajuan...</span>
-              <span v-else>Kirim Permohonan &rarr;</span>
+              <span v-else>
+                Kirim {{ reqForm.items.length > 1 ? `${reqForm.items.length} Jenis Permohonan (${reqTotalDurationDays} Hari)` : 'Permohonan' }} &rarr;
+              </span>
             </button>
           </div>
         </form>
       </div>
 
-      <!-- Riwayat Pengajuan Cuti & Request OFF Saya -->
-      <div class="section-card card my-requests-card">
+      <!-- Riwayat Pengajuan Cuti & Request OFF Saya (Di menu Dashboard untuk Agent/TS) -->
+      <div v-if="isDcOrAdmin" class="section-card card my-requests-card">
         <div class="section-card-header flex-between flex-wrap gap-12">
           <div>
             <h3 class="section-heading">Riwayat Pengajuan Cuti &amp; Request OFF Saya</h3>
@@ -2823,8 +3135,8 @@ onUnmounted(() => {
                   <div class="text-xs text-muted">Req #{{ req.id }}</div>
                 </td>
                 <td>
-                  <span class="cell-pill" :class="req.request_type === 'CTD' ? 'pill-ctd' : (req.request_type === 'REQ_OFF' ? 'pill-l' : 'pill-cuti')">
-                    {{ req.request_type === 'REQ_OFF' ? '🏖️ Request OFF' : req.request_type === 'CUTI_TAHUNAN' ? '🌴 Cuti Tahunan' : '🚨 CTD' }}
+                  <span class="cell-pill" :class="getRequestTypePillClass(req.request_type)">
+                    {{ getRequestTypeLabel(req.request_type, true) }}
                   </span>
                 </td>
                 <td>
@@ -2979,7 +3291,10 @@ onUnmounted(() => {
               <option value="">Semua Tipe</option>
               <option value="REQ_OFF">🏖️ Request OFF</option>
               <option value="CUTI_TAHUNAN">🌴 Cuti Tahunan</option>
-              <option value="CTD">🚨 CTD (Cuti Mendadak)</option>
+              <option value="CTD">🚨 CTD</option>
+              <option value="CTSK">🌿 Semua CTSK</option>
+              <option value="CTSK_MELAHIRKAN">🤱 CTSK Melahirkan</option>
+              <option value="CTSK_MENIKAH">💍 CTSK Menikah</option>
             </select>
           </div>
 
@@ -3047,10 +3362,10 @@ onUnmounted(() => {
                 <td>
                   <span
                     class="cell-pill"
-                    :class="req.request_type === 'CTD' ? 'pill-ctd' : (req.request_type === 'REQ_OFF' ? 'pill-l' : 'pill-cuti')"
+                    :class="getRequestTypePillClass(req.request_type)"
                     style="height: 24px; padding: 0 8px; width: auto;"
                   >
-                    {{ req.request_type === 'REQ_OFF' ? '🏖️ Request OFF' : req.request_type === 'CUTI_TAHUNAN' ? '🌴 Cuti Tahunan' : '🚨 CTD' }}
+                    {{ getRequestTypeLabel(req.request_type, true) }}
                   </span>
                 </td>
                 <td>
@@ -3215,7 +3530,7 @@ onUnmounted(() => {
               <div class="dt-item">
                 <span class="dt-key">Tipe:</span>
                 <span class="dt-val font-bold">
-                  {{ req.request_type === 'CUTI_TAHUNAN' ? '🌴 Cuti Tahunan' : req.request_type === 'REQ_OFF' ? '🏖️ Request OFF' : '🚨 CTD' }}
+                  {{ getRequestTypeLabel(req.request_type, true) }}
                 </span>
               </div>
               <div class="dt-item">
@@ -3420,6 +3735,17 @@ onUnmounted(() => {
     ════════════════════════════════════════════════════ -->
     <section v-if="isDcOrAdmin && activeTab === 'cuti_settings'" class="dc-tab-body">
       <CutiSettingsRulesPanel @updated="onCutiSettingsUpdated" />
+    </section>
+
+    <!-- ═══════════════════════════════════════════════════
+         TAB 8: UPLOAD JADWAL FINAL (KHUSUS DC / SPV / ADMIN)
+    ════════════════════════════════════════════════════ -->
+    <section v-if="isDcOrAdmin && activeTab === 'upload_final'" class="dc-tab-body">
+      <UploadJadwalFinalPanel
+        :layanans="layanansList"
+        :submission-period="submissionPeriod"
+        @uploaded="onFinalScheduleUploaded"
+      />
     </section>
 
     <!-- ─── MODAL SWITCH / GESER JADWAL OLEH DC ─── -->
@@ -3719,6 +4045,24 @@ onUnmounted(() => {
                   <span class="pill-dot bg-rose"></span>
                   CTD (Mendadak)
                 </button>
+                <button
+                  type="button"
+                  class="btn-seg-pill"
+                  :class="{ active: cellEditorForm.request_type === 'CTSK_MELAHIRKAN' }"
+                  @click="cellEditorForm.request_type = 'CTSK_MELAHIRKAN'"
+                >
+                  <span class="pill-dot bg-lime"></span>
+                  CTSK Melahirkan
+                </button>
+                <button
+                  type="button"
+                  class="btn-seg-pill"
+                  :class="{ active: cellEditorForm.request_type === 'CTSK_MENIKAH' }"
+                  @click="cellEditorForm.request_type = 'CTSK_MENIKAH'"
+                >
+                  <span class="pill-dot bg-lime"></span>
+                  CTSK Menikah
+                </button>
               </div>
             </div>
 
@@ -3838,30 +4182,20 @@ onUnmounted(() => {
 
             <div class="form-group">
               <label class="theme-form-label">LAYANAN</label>
-              <input
+              <SearchableCombobox
                 v-model="profileForm.layanan"
-                type="text"
-                list="dc-layanan-datalist"
-                class="theme-form-input"
+                :options="layanansList"
                 placeholder="Contoh: CSO DIGILIVE CHAT - DM"
               />
-              <datalist id="dc-layanan-datalist">
-                <option v-for="lay in layanansList" :key="lay" :value="lay" />
-              </datalist>
             </div>
 
             <div class="form-group">
               <label class="theme-form-label">TEAM LEADER</label>
-              <input
+              <SearchableCombobox
                 v-model="profileForm.team_leader"
-                type="text"
-                list="dc-tl-datalist"
-                class="theme-form-input"
+                :options="teamLeadersList"
                 placeholder="Pilih atau ketik nama Team Leader"
               />
-              <datalist id="dc-tl-datalist">
-                <option v-for="tl in teamLeadersList" :key="tl" :value="tl" />
-              </datalist>
               <span class="form-tip-text">Data ini tampil pada Matriks Jadwal &amp; otomatis ikut saat Ekspor Excel (.xlsx).</span>
             </div>
           </div>
@@ -3899,16 +4233,11 @@ onUnmounted(() => {
 
             <div class="form-group">
               <label class="theme-form-label">NAMA TEAM LEADER</label>
-              <input
+              <SearchableCombobox
                 v-model="bulkTlForm.team_leader"
-                type="text"
-                list="dc-tl-datalist-bulk"
-                class="theme-form-input"
-                placeholder="Contoh: ANGGI SUHARTINI SIREGAR"
+                :options="teamLeadersList"
+                placeholder="Pilih atau ketik nama Team Leader..."
               />
-              <datalist id="dc-tl-datalist-bulk">
-                <option v-for="tl in teamLeadersList" :key="tl" :value="tl" />
-              </datalist>
               <span class="form-tip-text">Kosongkan bila ingin mereset Team Leader di layanan tersebut.</span>
             </div>
           </div>
@@ -4338,6 +4667,8 @@ onUnmounted(() => {
 .btn-month-nav {
   height: 38px;
   width: 38px;
+  padding: 0;
+  line-height: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -4380,6 +4711,7 @@ onUnmounted(() => {
 }
 .matrix-select {
   width: auto;
+  max-width: 240px;
   height: 38px;
   margin-top: 0;
   padding: 0 12px;
@@ -4389,6 +4721,10 @@ onUnmounted(() => {
   font-size: 0.85rem;
   font-weight: 700;
   color: #0f172a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
 }
 .matrix-year-input {
   height: 38px;
@@ -4869,6 +5205,10 @@ onUnmounted(() => {
   background: #e11d48;
   color: #ffffff;
 }
+.pill-ctsk, .badge-ctsk {
+  background: #65a30d;
+  color: #ffffff;
+}
 .pill-pending {
   box-shadow: 0 0 0 1.5px rgba(245, 158, 11, 0.4), 0 1px 2px rgba(0, 0, 0, 0.08);
 }
@@ -4900,6 +5240,10 @@ onUnmounted(() => {
 }
 .cell-sum-ctd {
   color: #e11d48 !important;
+  font-weight: 800;
+}
+.cell-sum-ctsk, .text-ctsk {
+  color: #4d7c0f !important;
   font-weight: 800;
 }
 .cell-sum-all {
@@ -5262,10 +5606,11 @@ onUnmounted(() => {
 }
 .segmented-pill-group {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 .btn-seg-pill {
-  flex: 1;
+  flex: 1 1 120px;
   height: 34px;
   padding: 0 10px;
   border: 1.5px solid #cbd5e1;
@@ -5299,6 +5644,7 @@ onUnmounted(() => {
 .pill-dot.bg-sky { background: #0284c7; }
 .pill-dot.bg-amber { background: #d97706; }
 .pill-dot.bg-rose { background: #e11d48; }
+.pill-dot.bg-lime { background: #65a30d; }
 
 .quick-tags-row {
   display: flex;
@@ -5405,6 +5751,10 @@ onUnmounted(() => {
   background: #e11d48 !important;
   color: #ffffff !important;
 }
+.sum-head-ctsk {
+  background: #65a30d !important;
+  color: #ffffff !important;
+}
 .td-summary-val {
   background: #f8fafc;
   border-right: 1px solid #e2e8f0;
@@ -5426,7 +5776,7 @@ onUnmounted(() => {
 .cek-warn { background: #fee2e2; color: #991b1b; }
 .cek-idle { color: #94a3b8; }
 
-/* Sticky Footer Rows (5 stacked 26px rows = 130px) */
+/* Sticky Footer Rows (6 stacked 26px rows = 156px) */
 .footer-row td {
   position: sticky;
   z-index: 9;
@@ -5436,9 +5786,10 @@ onUnmounted(() => {
   border-right: 1px solid #cbd5e1;
   font-size: 0.72rem;
 }
-.footer-row-l td { bottom: 104px; background: #f8fafc !important; }
-.footer-row-cuti td { bottom: 78px; background: #f5f3ff !important; }
-.footer-row-ctd td { bottom: 52px; background: #fff1f2 !important; }
+.footer-row-l td { bottom: 130px; background: #f8fafc !important; }
+.footer-row-cuti td { bottom: 104px; background: #f5f3ff !important; }
+.footer-row-ctd td { bottom: 78px; background: #fff1f2 !important; }
+.footer-row-ctsk td { bottom: 52px; background: #f7fee7 !important; }
 .footer-row-all td { bottom: 26px; background: #f1f5f9 !important; border-top: 1.5px solid #94a3b8; }
 .footer-row-onduty td { bottom: 0; background: #e0f2fe !important; border-top: 1.5px solid #0284c7; border-bottom: 2px solid #0284c7; }
 
@@ -5448,6 +5799,8 @@ onUnmounted(() => {
 .footer-row-cuti .td-sticky-col { background: #f3e8ff !important; color: #7030a0; }
 .footer-row-ctd .footer-label-cell,
 .footer-row-ctd .td-sticky-col { background: #ffe4e6 !important; color: #be123c; }
+.footer-row-ctsk .footer-label-cell,
+.footer-row-ctsk .td-sticky-col { background: #ecfccb !important; color: #3f6212; }
 .footer-row-all .footer-label-cell,
 .footer-row-all .td-sticky-col { background: #e2e8f0 !important; color: #0f172a; }
 .footer-row-onduty .footer-label-cell,
@@ -5605,6 +5958,12 @@ onUnmounted(() => {
   background: #ffffff;
   outline: none;
   box-sizing: border-box;
+}
+select.theme-form-input {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
 }
 .theme-form-input:focus {
   border-color: #2563eb;
@@ -6228,6 +6587,7 @@ onUnmounted(() => {
 }
 .dc-pill-select {
   width: auto;
+  max-width: 240px;
   height: 38px;
   margin-top: 0;
   padding: 0 12px;
@@ -6237,9 +6597,14 @@ onUnmounted(() => {
   font-size: 0.84rem;
   font-weight: 600;
   color: #0f172a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
 }
 .small-select {
   width: 105px;
+  max-width: 105px;
 }
 
 /* ─── STICKY STATUS BAR & TARGET STATUS STYLES ───────────────── */
@@ -6678,6 +7043,7 @@ onUnmounted(() => {
   .btn-export-excel,
   .btn-act-company-batch {
     width: 100%;
+    max-width: 100%;
     justify-content: center;
   }
   .matrix-sticky-status-bar {
@@ -6748,5 +7114,429 @@ onUnmounted(() => {
 }
 .req-period-text {
   line-height: 1.45;
+}
+.date-mode-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.date-mode-tabs {
+  display: inline-flex;
+  background: #f1f5f9;
+  padding: 3px;
+  border-radius: 10px;
+  gap: 4px;
+}
+.date-mode-btn {
+  border: none;
+  background: transparent;
+  padding: 6px 12px;
+  border-radius: 8px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #475569;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.date-mode-btn.active {
+  background: #ffffff;
+  color: #1d4ed8;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+}
+.gform-slots-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.gform-slot-card {
+  border: 1.5px solid #cbd5e1;
+  border-radius: 12px;
+  background: #ffffff;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.gform-slot-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.gform-slot-label {
+  font-size: 0.76rem;
+  font-weight: 800;
+  color: #334155;
+  letter-spacing: 0.02em;
+  margin-bottom: 0;
+}
+.gform-opt-badge {
+  font-weight: 600;
+  color: #64748b;
+  text-transform: none;
+  margin-left: 4px;
+}
+.gform-slot-remove {
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 6px;
+  background: #f1f5f9;
+  color: #64748b;
+  font-size: 1rem;
+  font-weight: 800;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.gform-slot-remove:hover {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+.gform-slots-footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+.gform-add-slot-btn {
+  border: 1.5px dashed #3b82f6;
+  background: #eff6ff;
+  color: #1d4ed8;
+  border-radius: 9px;
+  padding: 7px 14px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+.gform-add-slot-btn:hover {
+  background: #dbeafe;
+}
+.gform-clear-btn {
+  border: 1px solid #fecaca;
+  background: #fef2f2;
+  color: #b91c1c;
+  border-radius: 9px;
+  padding: 7px 12px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.gform-clear-btn:hover {
+  background: #fee2e2;
+}
+.gform-dup-warn {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: #b45309;
+}
+.req-items-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.gform-req-item-card {
+  border: 1.5px solid #cbd5e1;
+  border-radius: 14px;
+  background: #f8fafc;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.gform-req-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #e2e8f0;
+}
+.gform-req-item-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.gform-req-num {
+  font-size: 0.74rem;
+  font-weight: 800;
+  color: #1e40af;
+  background: #dbeafe;
+  padding: 3px 9px;
+  border-radius: 999px;
+  letter-spacing: 0.03em;
+}
+.gform-req-days-pill {
+  font-size: 0.74rem;
+  font-weight: 800;
+  color: #065f46;
+  background: #d1fae5;
+  padding: 3px 9px;
+  border-radius: 999px;
+}
+.gform-item-delete-btn {
+  border: 1px solid #fecaca;
+  background: #fef2f2;
+  color: #b91c1c;
+  border-radius: 8px;
+  padding: 4px 10px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.gform-item-delete-btn:hover {
+  background: #fee2e2;
+}
+.gform-req-item-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+.item-mode-tabs {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.gform-range-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.add-req-type-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+}
+.btn-add-req-type {
+  border: 1.5px dashed #16a34a;
+  background: #f0fdf4;
+  color: #15803d;
+  border-radius: 10px;
+  padding: 8px 14px;
+  font-size: 0.82rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+.btn-add-req-type:hover {
+  background: #dcfce7;
+}
+.add-req-type-hint {
+  font-size: 0.75rem;
+  color: #64748b;
+}
+.total-duration-summary-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.total-dur-input {
+  width: 110px;
+  max-width: 140px;
+  font-weight: 800;
+}
+.total-dur-breakdown {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.dur-brk-chip {
+  font-size: 0.76rem;
+  color: #334155;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  padding: 4px 10px;
+  border-radius: 999px;
+}
+.alert-dash-link {
+  margin-left: auto;
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: #166534;
+  text-decoration: underline;
+  white-space: nowrap;
+}
+.matrix-clean-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid #e2e8f0;
+}
+.matrix-seg-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #f1f5f9;
+  padding: 4px;
+  border-radius: 10px;
+}
+.seg-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: #475569;
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.seg-pill-btn:hover {
+  color: #0f172a;
+}
+.seg-pill-btn.seg-pending.active {
+  background: #ffffff;
+  color: #b45309;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
+}
+.seg-pill-btn.seg-approved.active {
+  background: #ffffff;
+  color: #047857;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
+}
+.seg-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  color: #334155;
+  font-size: 0.72rem;
+  font-weight: 800;
+}
+.seg-pill-btn.seg-pending.active .seg-badge {
+  background: #fef3c7;
+  color: #b45309;
+}
+.seg-pill-btn.seg-approved.active .seg-badge {
+  background: #d1fae5;
+  color: #047857;
+}
+.dc-two-pillar-nav {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.pillar-btn {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  border: 1.5px solid #e2e8f0;
+  background: #ffffff;
+  color: #475569;
+  text-align: left;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+.pillar-btn:hover {
+  border-color: #93c5fd;
+  background: #f8fafc;
+}
+.pillar-btn.active {
+  border-color: #2563eb;
+  background: linear-gradient(135deg, #eff6ff 0%, #ffffff 100%);
+  color: #0f172a;
+  box-shadow: 0 3px 10px rgba(37, 99, 235, 0.1);
+}
+.pillar-icon {
+  font-size: 1.3rem;
+  flex-shrink: 0;
+}
+.pillar-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.pillar-text strong {
+  font-size: 0.92rem;
+  font-weight: 800;
+}
+.pillar-text small {
+  font-size: 0.72rem;
+  color: #64748b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pillar-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: #fef3c7;
+  color: #b45309;
+  font-size: 0.75rem;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+.matrix-top-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+@media (min-width: 961px) {
+  .dc-nav-tab-container.hide-when-sidebar-open {
+    display: none;
+  }
+}
+@media (max-width: 768px) {
+  .dc-two-pillar-nav {
+    grid-template-columns: 1fr;
+  }
+  .matrix-clean-top-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .matrix-seg-pills {
+    width: 100%;
+  }
+  .seg-pill-btn {
+    flex: 1;
+    justify-content: center;
+  }
+  .matrix-top-actions {
+    justify-content: space-between;
+  }
+  .gform-req-item-controls,
+  .gform-range-grid,
+  .gform-slots-grid {
+    grid-template-columns: 1fr;
+  }
+  .date-mode-tabs {
+    width: 100%;
+  }
+  .date-mode-btn {
+    flex: 1;
+    text-align: center;
+  }
 }
 </style>

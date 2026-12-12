@@ -1,9 +1,13 @@
 <script setup>
-import { onMounted, ref, watch, nextTick } from 'vue';
+import { computed, onMounted, ref, watch, nextTick } from 'vue';
 import { useAuthStore } from '../stores/auth';
 import api from '../services/api';
+import NakerCutiDashboardSection from '../components/NakerCutiDashboardSection.vue';
+import DcCutiDashboardSection from '../components/DcCutiDashboardSection.vue';
 
 const auth = useAuthStore();
+const isDcPrimary = computed(() => auth.hasRole('DC') && !auth.hasRole('Admin') && !auth.hasRole('SPV'));
+const canSeeDcDashboard = computed(() => auth.hasRole('DC') || auth.hasRole('Admin') || auth.hasRole('SPV'));
 
 const summary = ref(null);
 const loading = ref(false);
@@ -114,6 +118,9 @@ onMounted(fetchSummary);
       </div>
     </div>
 
+    <!-- Dashboard Digi DC: tampil di paling atas untuk akun DC -->
+    <DcCutiDashboardSection v-if="isDcPrimary" />
+
     <!-- Status Stats -->
     <div class="dash-stats-grid">
       <template v-if="loading">
@@ -223,6 +230,12 @@ onMounted(fetchSummary);
       </div>
 
     </div>
+
+    <!-- Cuti, Saldo & Jadwal untuk TS (karena menu Cuti & OFF hanya menampilkan form) -->
+    <NakerCutiDashboardSection v-if="auth.hasRole('TS')" />
+
+    <!-- Dashboard Digi DC untuk Admin / SPV -->
+    <DcCutiDashboardSection v-if="canSeeDcDashboard && !isDcPrimary" />
 
   </section>
 </template>
@@ -366,6 +379,7 @@ onMounted(fetchSummary);
 .dash-role-badge.admin { background: #fef2f2; color: #dc2626; border: 1px solid #fee2e2; }
 .dash-role-badge.spv { background: #fdf4ff; color: #9333ea; border: 1px solid #f5d0fe; }
 .dash-role-badge.ts { background: #eff6ff; color: #2563eb; border: 1px solid #dbeafe; }
+.dash-role-badge.dc { background: #ecfeff; color: #0e7490; border: 1px solid #cffafe; }
 .dash-role-badge.agent { background: #ecfdf5; color: #059669; border: 1px solid #d1fae5; }
 .dash-role-badge.user { background: #f1f5f9; color: #475569; border: 1px solid #e2e8f0; }
 

@@ -86,19 +86,12 @@ class CutiSeeder extends Seeder
             // Seluruh naker tanpa terkecuali berhak mendapat 12 hari cuti tahunan per tahun
             $hak = 12;
 
-            $rawDiambil = $cutiSheet->getCell('R' . $r)->getOldCalculatedValue();
-            $diambil = is_numeric($rawDiambil) ? max(0, (int)$rawDiambil) : 0;
+            // Data pemakaian cuti awal & CTD dikosongkan (0) agar statistik mulai bersih tanpa data dummy Excel
+            $diambil = 0;
+            $sisa = $hak;
+            $ket = 'SISA CUTI AMAN';
 
-            $sisa = max(0, $hak - $diambil);
-
-            $ket = ($sisa <= 2) ? 'CUTI HAMPIR HABIS' : 'SISA CUTI AMAN';
-
-            $monthlyUsage = [];
-            foreach ($monthCols as $c => $mName) {
-                $val = $cutiSheet->getCell($c . $r)->getOldCalculatedValue();
-                if ($val === null) $val = $cutiSheet->getCell($c . $r)->getValue();
-                $monthlyUsage[$mName] = is_numeric($val) ? (int)$val : (string)$val;
-            }
+            $monthlyUsage = array_fill_keys(array_values($monthCols), 0);
 
             $metrics = $metricsMap[$normNama] ?? [
                 'kehadiran_pct'       => 100.00,
@@ -106,6 +99,7 @@ class CutiSeeder extends Seeder
                 'total_late_minutes'  => 0,
                 'total_ctd'           => 0,
             ];
+            $metrics['total_ctd'] = 0;
 
             CutiKuota::updateOrCreate(
                 [

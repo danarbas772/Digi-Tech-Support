@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\Route;
 Route::post('/login', [AuthController::class, 'login']);
 Route::get('/evidence/{evidence}/view', [EvidenceController::class, 'view']);
 Route::get('/operational-templates/{operationalTemplate}/file', [\App\Http\Controllers\Api\OperationalTemplateController::class, 'file']);
+Route::get('/cuti/final-schedules/{finalSchedule}/file', [\App\Http\Controllers\Api\CutiFinalScheduleController::class, 'file']);
 Route::get('/bmkg-time', [AuthController::class, 'getBmkgTime']);
 
 Route::middleware('auth:sanctum')->group(function () {
@@ -35,6 +36,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/cuti/rekap', [\App\Http\Controllers\Api\CutiController::class, 'rekap']);
         Route::get('/cuti/requests', [\App\Http\Controllers\Api\CutiController::class, 'listRequests']);
         Route::get('/cuti/schedule-matrix', [\App\Http\Controllers\Api\CutiController::class, 'scheduleMatrix']);
+        Route::get('/cuti/final-schedules', [\App\Http\Controllers\Api\CutiFinalScheduleController::class, 'index']);
         Route::post('/cuti/requests', [\App\Http\Controllers\Api\CutiController::class, 'storeRequest']);
 
         // Active Incidents check & Me-Too button
@@ -45,6 +47,11 @@ Route::middleware('auth:sanctum')->group(function () {
     });
 
     Route::middleware('role:Admin|SPV|DC,sanctum')->group(function () {
+        // Dashboard Statistik Digi DC (khusus DC / SPV / Admin)
+        Route::get('/cuti/dc-dashboard', [\App\Http\Controllers\Api\CutiController::class, 'dcDashboard']);
+        // Upload & Hapus Jadwal Final (khusus DC / SPV / Admin)
+        Route::post('/cuti/final-schedules', [\App\Http\Controllers\Api\CutiFinalScheduleController::class, 'store']);
+        Route::delete('/cuti/final-schedules/{finalSchedule}', [\App\Http\Controllers\Api\CutiFinalScheduleController::class, 'destroy']);
         // Setting Kuota & Rules Kelayakan Cuti + TMT Naker & Profil Operasional
         Route::post('/cuti/settings', [\App\Http\Controllers\Api\CutiController::class, 'updateSettings']);
         Route::post('/cuti/naker-tenure', [\App\Http\Controllers\Api\CutiController::class, 'updateNakerTenure']);

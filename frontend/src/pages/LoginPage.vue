@@ -59,9 +59,9 @@ async function submit() {
           </div>
         </div>
 
-        <h2 class="login-title">Masuk ke TS Monitoring</h2>
+        <h2 class="login-title"></h2>
         <div class="login-badge-wrap">
-          <span class="login-sub-badge">IS Call Center &bull; Monitoring Gangguan</span>
+          <span class="login-sub-badge">ICONNET Contact Center Platform</span>
         </div>
       </div>
 

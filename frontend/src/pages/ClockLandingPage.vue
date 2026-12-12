@@ -99,8 +99,8 @@ const pcDateString = computed(() => {
           </svg>
         </div>
         <div class="brand-meta">
-          <h1 class="brand-name">TS Monitoring</h1>
-          <span class="brand-badge">IS Call Center &bull; Waktu Standar Operasional</span>
+          <h1 class="brand-name">WORKHUB</h1>
+          <span class="brand-badge">ICONNET Contact Center Platform &bull; Waktu Standar Operasional</span>
         </div>
       </div>
 
@@ -341,7 +341,7 @@ const pcDateString = computed(() => {
           </svg>
         </a>
         <span class="footer-bullet">&bull;</span>
-        <span>IS Call Center &mdash; Technical Support Monitoring</span>
+        <span>ICONNET Contact Center Platform &mdash; WORKHUB</span>
       </div>
     </footer>
   </div>

@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue';
 import api from '../services/api';
+import SearchableCombobox from './SearchableCombobox.vue';
 
 const emit = defineEmits(['updated']);
 
@@ -617,24 +618,19 @@ defineExpose({ fetchData });
 
             <div class="sq-modal-field">
               <label class="sq-modal-label">No. Akun Finger &amp; Team Leader (Untuk Ekspor Excel DC)</label>
-              <div style="display: grid; grid-template-columns: 1fr 1.6fr; gap: 8px;">
+              <div style="display: grid; grid-template-columns: 1fr 1.6fr; gap: 8px; align-items: center;">
                 <input
                   v-model="editForm.finger_id"
                   type="text"
                   class="sq-modal-input"
                   placeholder="No. Finger (cth: 1234)"
                 />
-                <input
+                <SearchableCombobox
                   v-model="editForm.team_leader"
-                  type="text"
-                  list="sq-tl-datalist"
-                  class="sq-modal-input"
+                  :options="teamLeadersList"
                   placeholder="Nama Team Leader"
                 />
               </div>
-              <datalist id="sq-tl-datalist">
-                <option v-for="tl in teamLeadersList" :key="tl" :value="tl" />
-              </datalist>
             </div>
 
             <div class="sq-modal-footer">

@@ -1,17 +1,61 @@
 <script setup>
-import { ref, computed, watch, onMounted } from 'vue';
-import { useRoute } from 'vue-router';
+import { ref, computed, watch, onMounted, provide } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import { useAuthStore } from './stores/auth';
 import { useBmkgTime } from './composables/useBmkgTime';
 import { useAgentBreakTimer } from './composables/useAgentBreakTimer';
 
 const route = useRoute();
-const auth  = useAuthStore();
+const router = useRouter();
+const auth = useAuthStore();
 const bmkgTime = useBmkgTime();
 const breakTimer = useAgentBreakTimer();
 
 const isFullscreenClock = computed(() => route.name === 'landing-clock' || route.name === 'clock');
 const showNav = computed(() => route.name !== 'login' && !isFullscreenClock.value);
+const isDcOrAdmin = computed(() => auth.hasRole('DC') || auth.hasRole('SPV') || auth.hasRole('Admin'));
+
+// Desktop sidebar & mobile drawer state
+const sidebarCollapsed = ref(false);
+const mobileDrawerOpen = ref(false);
+
+provide('sidebarCollapsed', sidebarCollapsed);
+provide('hasSidebarShell', showNav);
+
+// Accordion state untuk menu Digi DC (ala SIP)
+const openDigiDcMenu = ref(true);
+const openMonitoringGroup = ref(true);
+const openApprovalGroup = ref(true);
+
+const MONITORING_TABS = [
+  { tab: 'sisa_cuti', label: 'Sisa Cuti Naker' },
+  { tab: 'rekap_bulan', label: 'Rekap Bulanan' },
+  { tab: 'input_request', label: 'Pengajuan req OFF/CUTI' },
+  { tab: 'cuti_settings', label: 'Setting Kuota & Rules' },
+];
+
+const APPROVAL_TABS = [
+  { tab: 'approval_dc', label: 'Validasi & Approval DC' },
+  { tab: 'jadwal_matriks', label: 'Jadwal Matriks & Request' },
+  { tab: 'input_ctd', label: 'Input CTD' },
+  { tab: 'upload_final', label: 'Upload Jadwal Final' },
+];
+
+const currentDcTab = computed(() => {
+  if (route.path !== '/digi-dc') return '';
+  const qTab = String(route.query.tab || '').trim();
+  const validTabs = [...MONITORING_TABS, ...APPROVAL_TABS].map(t => t.tab);
+  return validTabs.includes(qTab) ? qTab : 'approval_dc';
+});
+
+const isMonitoringTabActive = computed(() => MONITORING_TABS.some(t => t.tab === currentDcTab.value));
+const isApprovalTabActive = computed(() => APPROVAL_TABS.some(t => t.tab === currentDcTab.value));
+
+const bmkgTimeShort = computed(() => {
+  return bmkgTime.showSecondsInTitle.value
+    ? bmkgTime.timeString.value
+    : bmkgTime.shortTimeString.value;
+});
 
 // Mulai jam BMKG dan sinkronisasi tanda waktu resmi
 onMounted(() => {
@@ -46,16 +90,33 @@ watch(
   { immediate: true }
 );
 
+// Auto-expand submenu sesuai route / query aktif & tutup drawer mobile saat pindah halaman
+watch(
+  () => route.fullPath,
+  () => {
+    mobileDrawerOpen.value = false;
+    if (route.path === '/digi-dc') {
+      openDigiDcMenu.value = true;
+      if (isMonitoringTabActive.value) {
+        openMonitoringGroup.value = true;
+      } else {
+        openApprovalGroup.value = true;
+      }
+    }
+  },
+  { immediate: true }
+);
+
 const navItems = computed(() => {
   if (auth.hasRole('Admin') || auth.hasRole('SPV')) return [
     { to: '/dashboard', label: 'Dashboard', mobileLabel: 'Dashboard', icon: 'dashboard' },
-    { to: '/digi-dc',   label: 'Digi DC',   mobileLabel: 'Digi DC',   icon: 'monitor'   },
+    { to: '/digi-dc',   label: 'Digi DC',   mobileLabel: 'Digi DC',   icon: 'monitor', hasSubmenu: true },
     { to: '/gangguan',  label: 'Gangguan',  mobileLabel: 'Gangguan',  icon: 'gangguan'  },
     { to: '/gangguan/create', label: 'Input Gangguan', mobileLabel: 'Tambah', icon: 'create', isPrimary: true },
     { to: '/settings',  label: 'Settings',  mobileLabel: 'Settings',  icon: 'settings'  },
   ];
   if (auth.hasRole('DC')) return [
-    { to: '/digi-dc',   label: 'Digi DC',   mobileLabel: 'Digi DC',   icon: 'monitor'   },
+    { to: '/digi-dc',   label: 'Digi DC',   mobileLabel: 'Digi DC',   icon: 'monitor', hasSubmenu: true },
     { to: '/dashboard', label: 'Dashboard', mobileLabel: 'Dashboard', icon: 'dashboard' },
     { to: '/gangguan',  label: 'Gangguan',  mobileLabel: 'Gangguan',  icon: 'gangguan'  },
     { to: '/gangguan/create', label: 'Input Gangguan', mobileLabel: 'Tambah', icon: 'create', isPrimary: true },
@@ -78,67 +139,318 @@ const navItems = computed(() => {
 });
 
 const roleLabel = computed(() => auth.primaryRole);
+
+const pageBreadcrumb = computed(() => {
+  if (route.path === '/digi-dc') {
+    if (!isDcOrAdmin.value) return 'Cuti & OFF';
+    const mon = MONITORING_TABS.find(t => t.tab === currentDcTab.value);
+    if (mon) return `Digi DC  /  Monitoring Cuti  /  ${mon.label}`;
+    const app = APPROVAL_TABS.find(t => t.tab === currentDcTab.value);
+    if (app) return `Digi DC  /  Approval & Validasi DC  /  ${app.label}`;
+    return 'Digi DC';
+  }
+  if (route.path === '/dashboard' || route.path === '/agent-dashboard') return 'Dashboard';
+  if (route.path === '/gangguan') return 'Data Gangguan';
+  if (route.path === '/gangguan/create') return 'Input Gangguan';
+  if (route.path === '/profil-ts') return 'Digi TS';
+  if (route.path === '/settings') return 'Settings';
+  if (route.path === '/agent/templates') return 'Template Operasional';
+  if (route.path === '/agent/shortcuts') return 'Link Eskalasi';
+  return 'WORKHUB';
+});
+
+function toggleSidebar() {
+  if (window.innerWidth <= 960) {
+    mobileDrawerOpen.value = !mobileDrawerOpen.value;
+  } else {
+    sidebarCollapsed.value = !sidebarCollapsed.value;
+  }
+}
+
+function goDcTab(tabKey) {
+  router.push({ path: '/digi-dc', query: { tab: tabKey } });
+  mobileDrawerOpen.value = false;
+}
+
+function handleDigiDcParentClick() {
+  openDigiDcMenu.value = !openDigiDcMenu.value;
+  if (route.path !== '/digi-dc') {
+    router.push({ path: '/digi-dc', query: { tab: 'approval_dc' } });
+  }
+}
 </script>
 
 <template>
-  <div class="app-layout">
-    <!-- ── Top Bar (Desktop & Mobile Header) ── -->
-    <header v-if="showNav" class="top-bar">
-      <div class="container header-content">
-        <!-- Logo & Title -->
-        <div class="brand-wrap">
-          <img
-            :src="'/logo.png'"
-            alt="Logo"
-            class="header-logo"
-            @error="$event.target.style.display='none'; $event.target.nextElementSibling.style.display='flex';"
-          />
-          <div class="header-logo-fallback">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/>
-            </svg>
-          </div>
-          <div class="brand-text">
-            <h1 class="brand-title">TS Monitoring</h1>
-            <p class="brand-sub">IS Call Center</p>
-          </div>
+  <div
+    class="app-layout"
+    :class="{
+      'has-sidebar-shell': showNav,
+      'sidebar-is-collapsed': showNav && sidebarCollapsed
+    }"
+  >
+    <!-- Backdrop Mobile Drawer -->
+    <div
+      v-if="showNav && mobileDrawerOpen"
+      class="sb-mobile-backdrop"
+      @click="mobileDrawerOpen = false"
+    ></div>
+
+    <!-- ── LEFT SIDEBAR (Referensi Tata Letak SIP: Kiri Menu & Sub-Menu) ── -->
+    <aside
+      v-if="showNav"
+      class="app-sidebar"
+      :class="{
+        'is-collapsed': sidebarCollapsed,
+        'is-mobile-open': mobileDrawerOpen
+      }"
+    >
+      <!-- Brand Header -->
+      <div class="sb-brand">
+        <img
+          :src="'/logo.png'"
+          alt="Logo"
+          class="sb-logo"
+          @error="$event.target.style.display='none'; $event.target.nextElementSibling.style.display='flex';"
+        />
+        <div class="sb-logo-fallback">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/>
+          </svg>
         </div>
+        <div class="sb-brand-text">
+          <strong class="sb-brand-title">WORKHUB</strong>
+          <span class="sb-brand-sub">ICONNET Contact Center Platform</span>
+        </div>
+        <button
+          type="button"
+          class="sb-mobile-close"
+          @click="mobileDrawerOpen = false"
+          title="Tutup Menu"
+        >
+          &times;
+        </button>
+      </div>
 
-        <!-- Desktop Navigation -->
-        <nav v-if="showNav && navItems.length" class="nav desktop-nav">
-          <RouterLink v-for="item in navItems" :key="item.to" :to="item.to" class="desktop-nav-link">
-            {{ item.label }}
-          </RouterLink>
-        </nav>
-
-        <!-- User Info & Logout -->
-        <div v-if="auth.isAuthenticated" class="header-actions">
-          <div class="user-info-text">
-            <p class="user-name">{{ auth.user?.name }}</p>
-            <div class="user-meta-sub">
-              <span class="user-role">{{ roleLabel }}</span>
-              <span v-if="auth.userLayanan" class="header-layanan-badge" :title="'Layanan: ' + auth.userLayanan">
-                {{ auth.userLayanan }}
+      <!-- Profil User (Hanya tampil di Sidebar pada Desktop) -->
+      <div v-if="auth.isAuthenticated" class="sb-user-panel">
+        <div class="sb-user-card">
+          <div class="sb-avatar">
+            {{ (auth.user?.name || 'U').slice(0, 2).toUpperCase() }}
+          </div>
+          <div class="sb-user-info">
+            <div class="sb-user-name" :title="auth.user?.name">{{ auth.user?.name }}</div>
+            <div class="sb-user-role">
+              <span>{{ roleLabel }}</span>
+              <span v-if="auth.userLayanan" class="sb-user-lay" :title="auth.userLayanan">
+                &bull; {{ auth.userLayanan }}
               </span>
             </div>
           </div>
-          <div class="header-divider"></div>
-          <button class="btn-logout" @click="auth.logout()" title="Keluar dari akun">
-            <svg class="logout-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        </div>
+      </div>
+
+      <!-- Menu & Accordion Sub-Menu -->
+      <nav v-if="navItems.length" class="sb-nav">
+        <template v-for="item in navItems" :key="item.to">
+          <!-- Digi DC dengan Sub-Menu Monitoring Cuti & Approval & Validasi DC -->
+          <div v-if="item.hasSubmenu && isDcOrAdmin" class="sb-accordion">
+            <button
+              type="button"
+              class="sb-item sb-parent-btn"
+              :class="{ 'is-active': route.path === '/digi-dc' }"
+              @click="handleDigiDcParentClick"
+            >
+              <span class="sb-item-left">
+                <svg class="sb-svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+                  <line x1="8" y1="21" x2="16" y2="21"></line>
+                  <line x1="12" y1="17" x2="12" y2="21"></line>
+                </svg>
+                <span>{{ item.label }}</span>
+              </span>
+              <svg
+                class="sb-chevron"
+                :class="{ 'is-open': openDigiDcMenu }"
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.2"
+              >
+                <polyline points="15 18 9 12 15 6"></polyline>
+              </svg>
+            </button>
+
+            <div v-show="openDigiDcMenu" class="sb-submenu-tree">
+              <!-- Sub-Menu 1: Monitoring Cuti -->
+              <div class="sb-subgroup">
+                <button
+                  type="button"
+                  class="sb-subgroup-btn"
+                  :class="{ 'is-group-active': isMonitoringTabActive }"
+                  @click="openMonitoringGroup = !openMonitoringGroup"
+                >
+                  <span>📊 Monitoring Cuti</span>
+                  <svg
+                    class="sb-chevron-sm"
+                    :class="{ 'is-open': openMonitoringGroup }"
+                    width="13"
+                    height="13"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2.2"
+                  >
+                    <polyline points="15 18 9 12 15 6"></polyline>
+                  </svg>
+                </button>
+
+                <div v-show="openMonitoringGroup" class="sb-leaf-list">
+                  <button
+                    v-for="sub in MONITORING_TABS"
+                    :key="sub.tab"
+                    type="button"
+                    class="sb-leaf-btn"
+                    :class="{ 'is-leaf-active': currentDcTab === sub.tab }"
+                    @click="goDcTab(sub.tab)"
+                  >
+                    <span class="sb-leaf-dot"></span>
+                    <span>{{ sub.label }}</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Sub-Menu 2: Approval & Validasi DC -->
+              <div class="sb-subgroup">
+                <button
+                  type="button"
+                  class="sb-subgroup-btn"
+                  :class="{ 'is-group-active': isApprovalTabActive }"
+                  @click="openApprovalGroup = !openApprovalGroup"
+                >
+                  <span>✅ Approval &amp; Validasi DC</span>
+                  <svg
+                    class="sb-chevron-sm"
+                    :class="{ 'is-open': openApprovalGroup }"
+                    width="13"
+                    height="13"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2.2"
+                  >
+                    <polyline points="15 18 9 12 15 6"></polyline>
+                  </svg>
+                </button>
+
+                <div v-show="openApprovalGroup" class="sb-leaf-list">
+                  <button
+                    v-for="sub in APPROVAL_TABS"
+                    :key="sub.tab"
+                    type="button"
+                    class="sb-leaf-btn"
+                    :class="{ 'is-leaf-active': currentDcTab === sub.tab }"
+                    @click="goDcTab(sub.tab)"
+                  >
+                    <span class="sb-leaf-dot"></span>
+                    <span>{{ sub.label }}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Link Menu Standar -->
+          <RouterLink v-else :to="item.to" class="sb-item">
+            <span class="sb-item-left">
+              <svg v-if="item.icon === 'dashboard'" class="sb-svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="3" width="7" height="9"></rect><rect x="14" y="3" width="7" height="5"></rect><rect x="14" y="12" width="7" height="9"></rect><rect x="3" y="16" width="7" height="5"></rect>
+              </svg>
+              <svg v-else-if="item.icon === 'calendar'" class="sb-svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line>
+              </svg>
+              <svg v-else-if="item.icon === 'gangguan' || item.icon === 'template'" class="sb-svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line>
+              </svg>
+              <svg v-else-if="item.icon === 'create'" class="sb-svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="16"></line><line x1="8" y1="12" x2="16" y2="12"></line>
+              </svg>
+              <svg v-else-if="item.icon === 'profil'" class="sb-svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle>
+              </svg>
+              <svg v-else-if="item.icon === 'link'" class="sb-svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
+              </svg>
+              <svg v-else class="sb-svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+              </svg>
+              <span>{{ item.label }}</span>
+            </span>
+          </RouterLink>
+        </template>
+
+        <button v-if="auth.isAuthenticated" type="button" class="sb-item sb-logout-item" @click="auth.logout()">
+          <span class="sb-item-left">
+            <svg class="sb-svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
               <polyline points="16 17 21 12 16 7"></polyline>
               <line x1="21" y1="12" x2="9" y2="12"></line>
             </svg>
-            <span class="logout-text">Logout</span>
-          </button>
-        </div>
-      </div>
-    </header>
+            <span>Logout</span>
+          </span>
+        </button>
+      </nav>
+    </aside>
 
-    <!-- ── Content ── -->
-    <main :class="['main-content', { 'container': !isFullscreenClock, 'main-fullscreen': isFullscreenClock }]">
-      <RouterView />
-    </main>
+    <!-- ── RIGHT SHELL: TOP UTILITY BAR + MOCKUP WORKSPACE ── -->
+    <div class="app-main-shell">
+      <header v-if="showNav" class="top-bar">
+        <div class="shell-topbar-inner">
+          <div class="topbar-left">
+            <button
+              type="button"
+              class="btn-hamburger"
+              @click="toggleSidebar"
+              title="Tampilkan / Sembunyikan Menu Samping"
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+                <line x1="3" y1="6" x2="21" y2="6"></line>
+                <line x1="3" y1="12" x2="21" y2="12"></line>
+                <line x1="3" y1="18" x2="21" y2="18"></line>
+              </svg>
+            </button>
+            <div class="topbar-breadcrumb">
+              <span class="bc-home">{{ pageBreadcrumb }}</span>
+            </div>
+          </div>
+
+          <div v-if="auth.isAuthenticated" class="header-actions">
+            <span class="topbar-time-chip" title="Jam Resmi BMKG WIB">
+              <span class="clock-dot"></span>
+              <span>{{ bmkgTimeShort || '00:00' }} WIB</span>
+            </span>
+            <button class="btn-logout mobile-only-logout" @click="auth.logout()" title="Keluar dari akun">
+              <svg class="logout-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+                <polyline points="16 17 21 12 16 7"></polyline>
+                <line x1="21" y1="12" x2="9" y2="12"></line>
+              </svg>
+              <span class="logout-text">Logout</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <!-- Content Workspace (Mockup sebelah kanan) -->
+      <main :class="['main-content', { 'shell-workspace': !isFullscreenClock, 'main-fullscreen': isFullscreenClock }]">
+        <RouterView />
+      </main>
+
+      <footer v-if="showNav" class="app-footer">
+        ICONNET Contact Center Platform &mdash; WORKHUB
+      </footer>
+    </div>
 
     <!-- ── Mobile Bottom Navigation Bar (Native App Style) ── -->
     <nav v-if="showNav && navItems.length" class="mobile-bottom-nav">
@@ -148,7 +460,6 @@ const roleLabel = computed(() => auth.primaryRole);
         :to="item.to"
         class="mobile-nav-item"
       >
-        <!-- Dashboard Icon -->
         <svg v-if="item.icon === 'dashboard'" class="nav-svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <rect x="3" y="3" width="7" height="9"></rect>
           <rect x="14" y="3" width="7" height="5"></rect>
@@ -156,14 +467,12 @@ const roleLabel = computed(() => auth.primaryRole);
           <rect x="3" y="16" width="7" height="5"></rect>
         </svg>
 
-        <!-- Digi DC / Monitor Icon -->
         <svg v-else-if="item.icon === 'monitor' || item.icon === 'dc'" class="nav-svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
           <line x1="8" y1="21" x2="16" y2="21"></line>
           <line x1="12" y1="17" x2="12" y2="21"></line>
         </svg>
 
-        <!-- Calendar / Cuti Icon -->
         <svg v-else-if="item.icon === 'calendar'" class="nav-svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
           <line x1="16" y1="2" x2="16" y2="6"></line>
@@ -171,7 +480,6 @@ const roleLabel = computed(() => auth.primaryRole);
           <line x1="3" y1="10" x2="21" y2="10"></line>
         </svg>
 
-        <!-- Gangguan Icon -->
         <svg v-else-if="item.icon === 'gangguan'" class="nav-svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
           <polyline points="14 2 14 8 20 8"></polyline>
@@ -180,26 +488,22 @@ const roleLabel = computed(() => auth.primaryRole);
           <polyline points="10 9 9 9 8 9"></polyline>
         </svg>
 
-        <!-- Input / Tambah Gangguan Icon (Plus Circle) -->
         <svg v-else-if="item.icon === 'create'" class="nav-svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="10"></circle>
           <line x1="12" y1="8" x2="12" y2="16"></line>
           <line x1="8" y1="12" x2="16" y2="12"></line>
         </svg>
 
-        <!-- Digi TS / Profil Icon -->
         <svg v-else-if="item.icon === 'profil'" class="nav-svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
           <circle cx="12" cy="7" r="4"></circle>
         </svg>
 
-        <!-- Settings Icon -->
         <svg v-else-if="item.icon === 'settings'" class="nav-svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="3"></circle>
           <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
         </svg>
 
-        <!-- Template Icon -->
         <svg v-else-if="item.icon === 'template'" class="nav-svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
           <polyline points="14 2 14 8 20 8"></polyline>
@@ -208,7 +512,6 @@ const roleLabel = computed(() => auth.primaryRole);
           <polyline points="10 9 9 9 8 9"></polyline>
         </svg>
 
-        <!-- Link Eskalasi Icon -->
         <svg v-else-if="item.icon === 'link'" class="nav-svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path>
           <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
@@ -217,11 +520,6 @@ const roleLabel = computed(() => auth.primaryRole);
         <span class="mobile-nav-label">{{ item.mobileLabel || item.label }}</span>
       </RouterLink>
     </nav>
-
-    <!-- ── Footer (Desktop only) ── -->
-    <footer v-if="showNav" class="app-footer">
-      IS Call Center &mdash; TS Monitoring System
-    </footer>
   </div>
 </template>
 
@@ -232,51 +530,413 @@ const roleLabel = computed(() => auth.primaryRole);
   min-height: 100vh;
 }
 
+.app-layout.has-sidebar-shell {
+  flex-direction: row;
+  align-items: stretch;
+}
+
+/* ─── LEFT SIDEBAR (SIP-Inspired Dark Slate Shell) ─── */
+.app-sidebar {
+  width: 264px;
+  flex-shrink: 0;
+  background: linear-gradient(180deg, #1e293b 0%, #0f172a 100%);
+  color: #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  overflow-y: auto;
+  overflow-x: hidden;
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+  z-index: 60;
+  transition: width 0.2s ease, opacity 0.2s ease;
+}
+
+.app-sidebar.is-collapsed {
+  width: 0;
+  min-width: 0;
+  border-right: none;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.sb-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 15px 16px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(15, 23, 42, 0.35);
+}
+
+.sb-logo {
+  width: 34px;
+  height: 34px;
+  object-fit: contain;
+  background: #ffffff;
+  border-radius: 8px;
+  padding: 2px;
+  flex-shrink: 0;
+}
+
+.sb-logo-fallback {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: #2563eb;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.sb-brand-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.sb-brand-title {
+  font-size: 0.98rem;
+  font-weight: 800;
+  color: #ffffff;
+  line-height: 1.2;
+}
+
+.sb-brand-sub {
+  font-size: 0.67rem;
+  line-height: 1.25;
+  color: #94a3b8;
+}
+
+.sb-mobile-close {
+  display: none;
+  margin-left: auto;
+  background: transparent;
+  color: #cbd5e1;
+  border: none;
+  font-size: 1.5rem;
+  padding: 0 6px;
+}
+
+.sb-user-panel {
+  padding: 12px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sb-clock-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.28);
+  color: #6ee7b7;
+  font-size: 0.76rem;
+  font-weight: 700;
+  padding: 5px 10px;
+  border-radius: 8px;
+  width: fit-content;
+}
+
+.clock-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #10b981;
+}
+
+.sb-user-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.sb-avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: rgba(59, 130, 246, 0.25);
+  border: 1px solid rgba(96, 165, 250, 0.4);
+  color: #bfdbfe;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.78rem;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+.sb-user-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.sb-user-name {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sb-user-role {
+  font-size: 0.7rem;
+  color: #94a3b8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sb-nav {
+  padding: 10px 10px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+}
+
+.sb-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  color: #cbd5e1;
+  background: transparent;
+  border: none;
+  font-size: 0.85rem;
+  font-weight: 600;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.sb-item:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+
+.sb-item.router-link-active,
+.sb-item.is-active {
+  background: #2563eb;
+  color: #ffffff;
+  font-weight: 700;
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.35);
+}
+
+.sb-item-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.sb-svg {
+  flex-shrink: 0;
+}
+
+.sb-chevron,
+.sb-chevron-sm {
+  flex-shrink: 0;
+  transition: transform 0.16s ease;
+}
+
+.sb-chevron.is-open,
+.sb-chevron-sm.is-open {
+  transform: rotate(-90deg);
+}
+
+.sb-accordion {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sb-submenu-tree {
+  margin-left: 8px;
+  padding-left: 10px;
+  border-left: 1px solid rgba(148, 163, 184, 0.25);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+.sb-subgroup {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.sb-subgroup-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 9px;
+  border: none;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.04);
+  color: #cbd5e1;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.sb-subgroup-btn:hover,
+.sb-subgroup-btn.is-group-active {
+  background: rgba(59, 130, 246, 0.16);
+  color: #93c5fd;
+}
+
+.sb-leaf-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 6px;
+}
+
+.sb-leaf-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sb-leaf-btn:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: #f8fafc;
+}
+
+.sb-leaf-btn.is-leaf-active {
+  background: rgba(59, 130, 246, 0.22);
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.sb-leaf-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.sb-logout-item {
+  margin-top: auto;
+  color: #fca5a5;
+}
+.sb-logout-item:hover {
+  background: rgba(239, 68, 68, 0.18);
+  color: #fecaca;
+}
+
+/* ─── RIGHT SHELL (TOP BAR + MOCKUP WORKSPACE) ─── */
+.app-main-shell {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+.shell-topbar-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 22px;
+}
+
+.topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.btn-hamburger {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #334155;
+  flex-shrink: 0;
+}
+.btn-hamburger:hover {
+  background: #f8fafc;
+  color: #0f172a;
+}
+
+.topbar-breadcrumb {
+  min-width: 0;
+}
+.bc-home {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: #0f172a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: block;
+}
+
+.topbar-time-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.8rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: #0f172a;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 999px;
+  padding: 5px 12px;
+  white-space: nowrap;
+}
+
+.mobile-only-logout {
+  display: none !important;
+}
+
+.shell-workspace {
+  width: 100%;
+  max-width: 1920px;
+  margin: 0 auto;
+  padding: 20px 24px;
+  flex: 1;
+}
+
 .main-fullscreen {
   padding: 0 !important;
   width: 100% !important;
   max-width: 100% !important;
   margin: 0 !important;
   min-height: 100vh;
-}
-
-.brand-wrap {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.header-logo {
-  width: 38px;
-  height: 38px;
-  object-fit: contain;
-}
-
-.header-logo-fallback {
-  width: 38px;
-  height: 38px;
-  border-radius: 10px;
-  background: var(--primary);
-  display: none;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 4px 10px rgba(38,149,239,0.2);
-}
-
-.brand-title {
-  font-size: 1.15rem;
-  font-weight: 800;
-  line-height: 1.2;
-  letter-spacing: -0.02em;
-  margin: 0;
-  color: #0f172a;
-}
-
-.brand-sub {
-  font-size: 0.75rem;
-  color: var(--muted);
-  letter-spacing: 0.02em;
-  margin: 0;
 }
 
 .user-name {
@@ -327,9 +987,13 @@ const roleLabel = computed(() => auth.primaryRole);
 
 .app-footer {
   text-align: center;
-  padding: 20px 0 30px;
-  font-size: 0.8rem;
+  padding: 16px 0 22px;
+  font-size: 0.78rem;
   color: var(--muted);
+}
+
+.sb-mobile-backdrop {
+  display: none;
 }
 
 /* ─── Mobile Bottom Nav (Native Mobile Style) ─── */
@@ -337,25 +1001,52 @@ const roleLabel = computed(() => auth.primaryRole);
   display: none;
 }
 
-.mobile-only-shortcut {
-  display: none;
+@media (max-width: 960px) {
+  .app-layout.has-sidebar-shell {
+    flex-direction: column;
+  }
+
+  .sb-mobile-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.55);
+    z-index: 1100;
+  }
+
+  .app-sidebar {
+    position: fixed;
+    left: -280px;
+    top: 0;
+    bottom: 0;
+    width: 268px !important;
+    opacity: 1 !important;
+    pointer-events: auto !important;
+    z-index: 1200;
+    transition: left 0.22s ease;
+  }
+
+  .app-sidebar.is-mobile-open {
+    left: 0;
+  }
+
+  .sb-mobile-close {
+    display: inline-flex;
+  }
 }
 
 @media (max-width: 768px) {
-  .mobile-only-shortcut {
+  .shell-topbar-inner {
+    padding: 10px 14px !important;
+  }
+
+  .mobile-only-logout {
     display: inline-flex !important;
   }
 
-  .desktop-nav {
-    display: none !important;
-  }
-
-  .header-content {
-    padding: 10px 16px !important;
-  }
-
-  .brand-title {
-    font-size: 1.05rem;
+  .topbar-time-chip {
+    font-size: 0.72rem;
+    padding: 4px 9px;
   }
 
   .user-info-text {
@@ -377,10 +1068,8 @@ const roleLabel = computed(() => auth.primaryRole);
     color: #dc2626 !important;
   }
 
-  /* Safe area for mobile content */
-  .main-content:not(.main-fullscreen) {
-    padding-bottom: 130px !important;
-    min-height: calc(100vh - 64px);
+  .shell-workspace {
+    padding: 14px 12px 130px !important;
   }
 
   .app-footer {
