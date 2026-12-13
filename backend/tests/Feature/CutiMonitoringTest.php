@@ -1889,4 +1889,176 @@ class CutiMonitoringTest extends TestCase
             ->assertStatus(200)
             ->assertJsonPath('submission_period.window_is_open', false);
     }
+
+    public function test_quota_deducts_on_approve_and_restores_on_cancel_reject_and_matrix_clear(): void
+    {
+        Carbon::setTestNow(Carbon::create(2026, 12, 8, 10, 0, 0, 'Asia/Jakarta'));
+
+        $dc = User::factory()->create(['name' => 'DC Logic Checker', 'jabatan' => 'NON CSO - DESK CONTROL']);
+        $dc->assignRole('DC');
+
+        $agent = User::factory()->create([
+            'name'      => 'Agent Logic Checker',
+            'jabatan'   => 'CSO INBOUND',
+            'join_date' => '2024-01-01',
+        ]);
+        $agent->assignRole('Agent');
+
+        $other = User::factory()->create([
+            'name'      => 'Agent Other Owner',
+            'jabatan'   => 'CSO INBOUND',
+            'join_date' => '2024-01-01',
+        ]);
+        $other->assignRole('Agent');
+
+        // 1. Agent mengajukan 3 hari CUTI_TAHUNAN & 1 hari PENDING lainnya -> sisa masih 12 saat PENDING
+        $resMain = $this->actingAs($agent, 'sanctum')->postJson('/api/cuti/requests', [
+            'nama'            => 'Agent Logic Checker',
+            'request_type'    => 'CUTI_TAHUNAN',
+            'start_date'      => '2027-01-10',
+            'end_date'        => '2027-01-12',
+            'dates_requested' => ['2027-01-10', '2027-01-11', '2027-01-12'],
+            'total_days'      => 3,
+            'alasan'          => 'Cuti utama 3 hari',
+        ])->assertStatus(201);
+        $mainId = $resMain->json('data.id');
+
+        $resPendingSelfCancel = $this->actingAs($agent, 'sanctum')->postJson('/api/cuti/requests', [
+            'nama'            => 'Agent Logic Checker',
+            'request_type'    => 'CUTI_TAHUNAN',
+            'start_date'      => '2027-01-18',
+            'end_date'        => '2027-01-18',
+            'dates_requested' => ['2027-01-18'],
+            'total_days'      => 1,
+            'alasan'          => 'Salah pilih tanggal',
+        ])->assertStatus(201);
+        $selfCancelId = $resPendingSelfCancel->json('data.id');
+
+        $this->assertDatabaseHas('cuti_kuotas', [
+            'nama' => 'Agent Logic Checker', 'tahun' => 2027, 'hak_cuti' => 12, 'cuti_diambil' => 0, 'sisa_cuti' => 12,
+        ]);
+
+        // Naker lain dilarang membatalkan pengajuan orang lain (403); pemilik boleh cancel PENDING miliknya sendiri
+        $this->actingAs($other, 'sanctum')->postJson("/api/cuti/requests/{$selfCancelId}/cancel")->assertStatus(403);
+        $this->actingAs($agent, 'sanctum')->postJson("/api/cuti/requests/{$selfCancelId}/cancel")
+            ->assertStatus(200)
+            ->assertJsonPath('data.status', 'CANCELLED');
+
+        // 2. DC ACC pengajuan 3 hari -> cuti_diambil = 3, sisa_cuti = 9
+        $this->actingAs($dc, 'sanctum')->postJson("/api/cuti/requests/{$mainId}/approve", [
+            'action' => 'APPROVE_SESUAI',
+        ])->assertStatus(200);
+
+        $kuota2027 = CutiKuota::where('nama', 'Agent Logic Checker')->where('tahun', 2027)->first();
+        $this->assertEquals(3, $kuota2027->cuti_diambil);
+        $this->assertEquals(9, $kuota2027->sisa_cuti);
+        $this->assertEquals(3, $kuota2027->monthly_usage['JAN'] ?? 0);
+
+        // Agent tidak boleh membatalkan sepihak setelah di-ACC DC (422)
+        $this->actingAs($agent, 'sanctum')->postJson("/api/cuti/requests/{$mainId}/cancel")->assertStatus(422);
+
+        // 3. Meski sudah ACC Perusahaan (ACTUAL), pembatalan oleh DC tetap mengembalikan kuota penuh & clear company_approved
+        $this->actingAs($dc, 'sanctum')->postJson('/api/cuti/batch-approve-company', [
+            'request_ids' => [$mainId],
+        ])->assertStatus(200);
+        $this->assertDatabaseHas('cuti_requests', ['id' => $mainId, 'company_approved' => true]);
+
+        $this->actingAs($dc, 'sanctum')->postJson("/api/cuti/requests/{$mainId}/cancel", [
+            'reason' => 'Batal karena operasional',
+        ])->assertStatus(200)
+            ->assertJsonPath('data.status', 'CANCELLED')
+            ->assertJsonPath('data.company_approved', false);
+
+        $kuota2027->refresh();
+        $this->assertEquals(0, $kuota2027->cuti_diambil);
+        $this->assertEquals(12, $kuota2027->sisa_cuti);
+        $this->assertEquals(0, $kuota2027->monthly_usage['JAN'] ?? 0);
+
+        // 4. Switch -> Reject -> Approve Sesuai menyinkronkan total_days & kuota dengan tepat
+        $res2 = $this->actingAs($agent, 'sanctum')->postJson('/api/cuti/requests', [
+            'nama'            => 'Agent Logic Checker',
+            'request_type'    => 'CUTI_TAHUNAN',
+            'start_date'      => '2027-01-20',
+            'end_date'        => '2027-01-21',
+            'dates_requested' => ['2027-01-20', '2027-01-21'],
+            'total_days'      => 2,
+            'alasan'          => 'Cuti 2 hari',
+        ])->assertStatus(201);
+        $req2Id = $res2->json('data.id');
+
+        $this->actingAs($dc, 'sanctum')->postJson("/api/cuti/requests/{$req2Id}/approve", [
+            'action'         => 'APPROVE_SWITCH',
+            'dates_approved' => ['2027-01-22', '2027-01-23', '2027-01-24', '2027-01-25'],
+        ])->assertStatus(200);
+        $kuota2027->refresh();
+        $this->assertEquals(4, $kuota2027->cuti_diambil);
+        $this->assertEquals(8, $kuota2027->sisa_cuti);
+
+        $this->actingAs($dc, 'sanctum')->postJson("/api/cuti/requests/{$req2Id}/approve", [
+            'action' => 'REJECT',
+        ])->assertStatus(200);
+        $kuota2027->refresh();
+        $this->assertEquals(0, $kuota2027->cuti_diambil);
+        $this->assertEquals(12, $kuota2027->sisa_cuti);
+
+        // Approve Sesuai kembali ke tanggal awal 2 hari -> total_days = 2, sisa_cuti = 10
+        $this->actingAs($dc, 'sanctum')->postJson("/api/cuti/requests/{$req2Id}/approve", [
+            'action' => 'APPROVE_SESUAI',
+        ])->assertStatus(200)
+            ->assertJsonPath('data.total_days', 2);
+        $kuota2027->refresh();
+        $this->assertEquals(2, $kuota2027->cuti_diambil);
+        $this->assertEquals(10, $kuota2027->sisa_cuti);
+
+        // 5. CTD memotong 1 kuota + 1 total_ctd; pembatalan CTD mengembalikan kuota & total_ctd
+        $this->actingAs($dc, 'sanctum')->postJson('/api/cuti/ctd', [
+            'nama'    => 'Agent Logic Checker',
+            'tanggal' => '2027-01-28',
+            'alasan'  => 'CTD salah input',
+        ])->assertStatus(201);
+        $ctdReq = CutiRequest::where('nama', 'Agent Logic Checker')->where('request_type', 'CTD')->firstOrFail();
+
+        $kuota2027->refresh();
+        $this->assertEquals(3, $kuota2027->cuti_diambil);
+        $this->assertEquals(9, $kuota2027->sisa_cuti);
+        $this->assertEquals(1, $kuota2027->total_ctd);
+
+        $this->actingAs($dc, 'sanctum')->postJson("/api/cuti/requests/{$ctdReq->id}/cancel")
+            ->assertStatus(200)
+            ->assertJsonPath('data.status', 'CANCELLED');
+        $kuota2027->refresh();
+        $this->assertEquals(2, $kuota2027->cuti_diambil);
+        $this->assertEquals(10, $kuota2027->sisa_cuti);
+        $this->assertEquals(0, $kuota2027->total_ctd);
+
+        // 6. Hapus 1 tanggal lewat Matriks CLEAR -> mengembalikan 1 hari tanpa menyentuh riwayat REJECTED/CANCELLED
+        $this->actingAs($dc, 'sanctum')->postJson('/api/cuti/update-schedule-cell', [
+            'nama'   => 'Agent Logic Checker',
+            'date'   => '2027-01-20',
+            'action' => 'CLEAR',
+        ])->assertStatus(200);
+        $kuota2027->refresh();
+        $this->assertEquals(1, $kuota2027->cuti_diambil);
+        $this->assertEquals(11, $kuota2027->sisa_cuti);
+        $this->assertDatabaseHas('cuti_requests', ['id' => $mainId, 'status' => 'CANCELLED']);
+
+        // 7. REQ_OFF disetujui maupun dibatalkan tidak mengubah kuota cuti tahunan
+        $resOff = $this->actingAs($agent, 'sanctum')->postJson('/api/cuti/requests', [
+            'nama'            => 'Agent Logic Checker',
+            'request_type'    => 'REQ_OFF',
+            'start_date'      => '2027-01-05',
+            'end_date'        => '2027-01-05',
+            'dates_requested' => ['2027-01-05'],
+            'total_days'      => 1,
+            'alasan'          => 'Libur biasa',
+        ])->assertStatus(201);
+        $offId = $resOff->json('data.id');
+        $this->actingAs($dc, 'sanctum')->postJson("/api/cuti/requests/{$offId}/approve", [
+            'action' => 'APPROVE_SESUAI',
+        ])->assertStatus(200);
+        $this->actingAs($dc, 'sanctum')->postJson("/api/cuti/requests/{$offId}/cancel")->assertStatus(200);
+        $kuota2027->refresh();
+        $this->assertEquals(1, $kuota2027->cuti_diambil);
+        $this->assertEquals(11, $kuota2027->sisa_cuti);
+    }
 }

@@ -76,6 +76,23 @@ const matrixData = ref({
 
 const myRequestsList = ref([]);
 const loadingRequests = ref(false);
+const cancellingReqId = ref(null);
+
+async function cancelPendingRequest(reqItem) {
+  if (!reqItem || reqItem.status !== 'PENDING') return;
+  if (!confirm(`Batalkan permohonan ${getRequestTypeLabel(reqItem.request_type)} (${reqItem.total_days} hari)?`)) {
+    return;
+  }
+  cancellingReqId.value = reqItem.id;
+  try {
+    await api.post(`/cuti/requests/${reqItem.id}/cancel`);
+    refreshAll();
+  } catch (err) {
+    alert(err.response?.data?.message || 'Gagal membatalkan permohonan.');
+  } finally {
+    cancellingReqId.value = null;
+  }
+}
 
 const monthOptions = monthNamesFullId.map((label, idx) => ({ value: idx + 1, label }));
 
@@ -759,9 +776,18 @@ onMounted(() => {
               </span>
               <span class="req-dur-badge">{{ req.total_days }} Hari</span>
               <span class="req-status-chip" :class="(req.status || 'PENDING').toLowerCase()">
-                {{ req.status === 'PENDING' ? '⏳ MENUNGGU DC' : req.status === 'APPROVED_SESUAI' ? '✓ DISETUJUI' : req.status === 'APPROVED_SWITCH' ? '🔄 SWITCH DC' : '✕ DITOLAK' }}
+                {{ req.status === 'PENDING' ? 'MENUNGGU DC' : req.status === 'APPROVED_SESUAI' ? 'DISETUJUI' : req.status === 'APPROVED_SWITCH' ? 'SWITCH DC' : req.status === 'CANCELLED' ? 'DIBATALKAN' : 'DITOLAK' }}
               </span>
-              <span v-if="req.company_approved" class="req-actual-chip">🏢 ACTUAL</span>
+              <span v-if="req.company_approved" class="req-actual-chip">ACTUAL</span>
+              <button
+                v-if="req.status === 'PENDING'"
+                type="button"
+                class="req-cancel-mini-btn"
+                :disabled="cancellingReqId === req.id"
+                @click="cancelPendingRequest(req)"
+              >
+                {{ cancellingReqId === req.id ? '...' : 'Batalkan' }}
+              </button>
             </div>
             <div class="req-dates-line">
               <strong>Tanggal:</strong>
@@ -1676,6 +1702,20 @@ onMounted(() => {
 .req-status-chip.approved_sesuai { background: #dcfce7; color: #166534; }
 .req-status-chip.approved_switch { background: #dbeafe; color: #1e40af; }
 .req-status-chip.rejected { background: #fee2e2; color: #991b1b; }
+.req-status-chip.cancelled { background: #f1f5f9; color: #475569; }
+.req-cancel-mini-btn {
+  padding: 3px 9px;
+  border-radius: 7px;
+  border: 1px solid #fca5a5;
+  background: #fef2f2;
+  color: #b91c1c;
+  font-size: 0.7rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.req-cancel-mini-btn:hover:not(:disabled) {
+  background: #fee2e2;
+}
 .req-actual-chip {
   font-size: 0.66rem;
   font-weight: 800;

@@ -38,6 +38,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/cuti/schedule-matrix', [\App\Http\Controllers\Api\CutiController::class, 'scheduleMatrix']);
         Route::get('/cuti/final-schedules', [\App\Http\Controllers\Api\CutiFinalScheduleController::class, 'index']);
         Route::post('/cuti/requests', [\App\Http\Controllers\Api\CutiController::class, 'storeRequest']);
+        Route::post('/cuti/requests/{cutiRequest}/cancel', [\App\Http\Controllers\Api\CutiController::class, 'cancelRequest']);
 
         // Active Incidents check & Me-Too button
         Route::get('/gangguan/active-incidents', [GangguanController::class, 'activeIncidents']);

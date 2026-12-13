@@ -454,6 +454,7 @@ const reqStatusCounts = ref({
   approved_switch: 0,
   approved_total: 0,
   rejected: 0,
+  cancelled: 0,
   all: 0,
 });
 const loadingRequests = ref(false);
@@ -1061,6 +1062,17 @@ async function confirmSwitchApproval() {
   }
 }
 
+function getReqStatusLabel(status) {
+  switch (status) {
+    case 'PENDING': return 'MENUNGGU DC';
+    case 'APPROVED_SESUAI': return 'DISETUJUI SESUAI';
+    case 'APPROVED_SWITCH': return 'JADWAL DI-SWITCH';
+    case 'REJECTED': return 'DITOLAK';
+    case 'CANCELLED': return 'DIBATALKAN';
+    default: return status || 'MENUNGGU DC';
+  }
+}
+
 async function rejectRequest(reqItem) {
   const reason = prompt(`Masukkan alasan penolakan permohonan ${reqItem.nama}:`);
   if (reason === null) return;
@@ -1074,6 +1086,28 @@ async function rejectRequest(reqItem) {
     refreshAfterMutation();
   } catch (err) {
     alert(err.response?.data?.message || 'Gagal menolak permohonan.');
+  } finally {
+    submittingApproval.value = false;
+  }
+}
+
+async function cancelCutiRequest(reqItem) {
+  const isApproved = reqItem.status === 'APPROVED_SESUAI' || reqItem.status === 'APPROVED_SWITCH';
+  const msg = isApproved
+    ? `Batalkan jadwal ${getRequestTypeLabel(reqItem.request_type, true)} milik ${reqItem.nama} (${reqItem.total_days} hari)? Jatah kuota cuti terkait akan otomatis dikembalikan.`
+    : `Batalkan permohonan ${getRequestTypeLabel(reqItem.request_type, true)} #${reqItem.id}?`;
+  if (!confirm(msg)) return;
+
+  submittingApproval.value = true;
+  errorMsg.value = '';
+  successMsg.value = '';
+  try {
+    const { data } = await api.post(`/cuti/requests/${reqItem.id}/cancel`);
+    successMsg.value = data.message || 'Permohonan berhasil dibatalkan.';
+    refreshAfterMutation();
+  } catch (err) {
+    errorMsg.value = err.response?.data?.message || 'Gagal membatalkan permohonan.';
+    alert(errorMsg.value);
   } finally {
     submittingApproval.value = false;
   }
@@ -3198,6 +3232,7 @@ onUnmounted(() => {
                 <th>DURASI</th>
                 <th>ALASAN &amp; CATATAN DC</th>
                 <th>STATUS</th>
+                <th style="text-align: right;">AKSI</th>
               </tr>
             </thead>
             <tbody>
@@ -3226,10 +3261,22 @@ onUnmounted(() => {
                 <td>
                   <div class="flex-col-gap-4">
                     <span class="theme-status-chip" :class="(req.status || 'PENDING').toLowerCase()">
-                      {{ req.status === 'PENDING' ? '⏳ MENUNGGU DC' : req.status === 'APPROVED_SESUAI' ? '✓ DISETUJUI' : req.status === 'APPROVED_SWITCH' ? '🔄 SWITCH DC' : '✕ DITOLAK' }}
+                      {{ getReqStatusLabel(req.status) }}
                     </span>
-                    <span v-if="req.company_approved" class="theme-status-chip actual-chip">🏢 ACTUAL PERUSAHAAN</span>
+                    <span v-if="req.company_approved" class="theme-status-chip actual-chip">ACTUAL PERUSAHAAN</span>
                   </div>
+                </td>
+                <td style="text-align: right;">
+                  <button
+                    v-if="req.status === 'PENDING' || (isDcOrAdmin && (req.status === 'APPROVED_SESUAI' || req.status === 'APPROVED_SWITCH'))"
+                    type="button"
+                    class="btn-table-action btn-act-reject"
+                    :disabled="submittingApproval"
+                    @click="cancelCutiRequest(req)"
+                  >
+                    Batalkan
+                  </button>
+                  <span v-else class="text-xs text-muted">-</span>
                 </td>
               </tr>
             </tbody>
@@ -3314,6 +3361,16 @@ onUnmounted(() => {
             <span class="status-indicator-dot dot-rejected"></span>
             <span>Ditolak</span>
             <span class="status-pill-badge badge-rejected">{{ reqStatusCounts.rejected }}</span>
+          </button>
+
+          <button
+            class="approval-status-pill"
+            :class="{ active: filterReqStatus === 'CANCELLED' }"
+            @click="filterReqStatus = 'CANCELLED'; reqPage = 1; fetchRequests();"
+          >
+            <span class="status-indicator-dot dot-cancelled"></span>
+            <span>Dibatalkan</span>
+            <span class="status-pill-badge badge-cancelled">{{ reqStatusCounts.cancelled || 0 }}</span>
           </button>
 
           <button
@@ -3491,8 +3548,8 @@ onUnmounted(() => {
                 <!-- Status -->
                 <td>
                   <div class="flex-col-gap-4">
-                    <span class="theme-status-chip" :class="req.status.toLowerCase()">
-                      {{ req.status === 'PENDING' ? '⏳ MENUNGGU DC' : req.status === 'APPROVED_SESUAI' ? '✓ DISETUJUI SESUAI' : req.status === 'APPROVED_SWITCH' ? '🔄 JADWAL DI-SWITCH' : '✕ DITOLAK' }}
+                    <span class="theme-status-chip" :class="(req.status || 'PENDING').toLowerCase()">
+                      {{ getReqStatusLabel(req.status) }}
                     </span>
                     <span v-if="req.company_approved" class="theme-status-chip actual-chip">🏢 ACTUAL PERUSAHAAN</span>
                   </div>
@@ -3525,9 +3582,9 @@ onUnmounted(() => {
                       ✕ Tolak
                     </button>
                   </div>
-                  <div v-else class="dc-table-action-done">
+                  <div v-else-if="req.status === 'APPROVED_SESUAI' || req.status === 'APPROVED_SWITCH'" class="dc-table-action-done">
                     <button
-                      v-if="!req.company_approved && (req.status === 'APPROVED_SESUAI' || req.status === 'APPROVED_SWITCH')"
+                      v-if="!req.company_approved"
                       class="btn-table-action btn-act-actual"
                       @click="approveCompanySingle(req)"
                       :disabled="submittingApproval"
@@ -3542,6 +3599,24 @@ onUnmounted(() => {
                       title="Ubah Jadwal Switch"
                     >
                       🔄 Ubah
+                    </button>
+                    <button
+                      class="btn-table-action btn-act-reject"
+                      @click="cancelCutiRequest(req)"
+                      :disabled="submittingApproval"
+                      title="Batalkan Jadwal Disetujui & Kembalikan Kuota"
+                    >
+                      ✕ Batalkan
+                    </button>
+                  </div>
+                  <div v-else class="dc-table-action-done">
+                    <button
+                      class="btn-table-action btn-act-re-switch"
+                      @click="openSwitchModal(req)"
+                      :disabled="submittingApproval"
+                      title="Tetapkan Ulang Jadwal"
+                    >
+                      🔄 Aktifkan Ulang
                     </button>
                   </div>
                 </td>
@@ -3569,8 +3644,8 @@ onUnmounted(() => {
                 <h4 class="naker-req-name">{{ req.nama }}</h4>
                 <span class="naker-req-layanan">{{ req.layanan || 'CSO Operasional' }}</span>
               </div>
-              <span class="theme-status-chip" :class="req.status.toLowerCase()">
-                {{ req.status === 'PENDING' ? '⏳ MENUNGGU DC' : req.status === 'APPROVED_SESUAI' ? '✓ DISETUJUI SESUAI' : req.status === 'APPROVED_SWITCH' ? '🔄 JADWAL DI-SWITCH DC' : '✕ DITOLAK' }}
+              <span class="theme-status-chip" :class="(req.status || 'PENDING').toLowerCase()">
+                {{ getReqStatusLabel(req.status) }}
               </span>
             </div>
 
@@ -3658,7 +3733,15 @@ onUnmounted(() => {
                 @click="openSwitchModal(req)"
                 :disabled="submittingApproval"
               >
-                🔄 Ubah Jadwal Switch
+                🔄 {{ req.status === 'APPROVED_SESUAI' || req.status === 'APPROVED_SWITCH' ? 'Ubah Jadwal Switch' : 'Aktifkan Ulang' }}
+              </button>
+              <button
+                v-if="req.status === 'APPROVED_SESUAI' || req.status === 'APPROVED_SWITCH'"
+                class="btn-dc-action btn-reject-req"
+                @click="cancelCutiRequest(req)"
+                :disabled="submittingApproval"
+              >
+                ✕ Batalkan
               </button>
             </div>
           </div>
@@ -3787,7 +3870,9 @@ onUnmounted(() => {
                   <th>NAMA</th>
                   <th>TANGGAL</th>
                   <th>ALASAN</th>
+                  <th>STATUS</th>
                   <th>PENCATAT</th>
+                  <th style="text-align: right;">AKSI</th>
                 </tr>
               </thead>
               <tbody>
@@ -3795,7 +3880,25 @@ onUnmounted(() => {
                   <td><strong>{{ c.nama }}</strong></td>
                   <td>{{ formatDate(c.start_date) }}</td>
                   <td>{{ c.alasan }}</td>
+                  <td>
+                    <span class="theme-status-chip" :class="(c.status || 'APPROVED_SESUAI').toLowerCase()">
+                      {{ getReqStatusLabel(c.status) }}
+                    </span>
+                  </td>
                   <td>{{ c.approver?.name || 'Sistem' }}</td>
+                  <td style="text-align: right;">
+                    <button
+                      v-if="c.status !== 'REJECTED' && c.status !== 'CANCELLED'"
+                      type="button"
+                      class="btn-table-action btn-act-reject"
+                      :disabled="submittingApproval"
+                      @click="cancelCutiRequest(c)"
+                      title="Batalkan CTD & Kembalikan 1 Hari Kuota"
+                    >
+                      Batalkan CTD
+                    </button>
+                    <span v-else class="text-xs text-muted">-</span>
+                  </td>
                 </tr>
               </tbody>
             </table>
@@ -6625,6 +6728,9 @@ select.theme-form-input {
 .theme-status-chip.approved_sesuai { background: #d1fae5; color: #065f46; }
 .theme-status-chip.approved_switch { background: #eff6ff; color: #1e40af; }
 .theme-status-chip.rejected { background: #fee2e2; color: #991b1b; }
+.theme-status-chip.cancelled { background: #f1f5f9; color: #475569; }
+.dot-cancelled { background: #64748b; }
+.badge-cancelled { background: #f1f5f9; color: #475569; }
 
 .dc-toolbar-wrap {
   display: flex;

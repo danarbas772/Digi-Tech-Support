@@ -489,6 +489,7 @@ class CutiController extends Controller
                 'approved_switch' => $allReqs->where('status', 'APPROVED_SWITCH')->count(),
                 'approved_total'  => $allReqs->whereIn('status', ['APPROVED_SESUAI', 'APPROVED_SWITCH'])->count(),
                 'rejected'        => $allReqs->where('status', 'REJECTED')->count(),
+                'cancelled'       => $allReqs->where('status', 'CANCELLED')->count(),
                 'all'             => $allReqs->count(),
             ],
         ]);
@@ -765,6 +766,88 @@ class CutiController extends Controller
     }
 
     /**
+     * Hitung dan terapkan selisih kuota cuti tahunan per tahun saat status pengajuan berubah
+     * (misal PENDING -> APPROVED, APPROVED -> SWITCH, atau APPROVED -> REJECTED/CANCELLED).
+     *
+     * @param string[] $prevDates
+     * @param string[] $newDates
+     * @return string|null Pesan error validasi bila kuota/kelayakan tidak mencukupi, atau null bila berhasil.
+     */
+    private function applyQuotaTransitionForRequest(
+        CutiRequest $cutiRequest,
+        bool $wasApproved,
+        array $prevDates,
+        bool $isNowApproved,
+        array $newDates
+    ): ?string {
+        if (!$this->isQuotaCutiType($cutiRequest->request_type)) {
+            return null;
+        }
+
+        $prevDeductedDays = $wasApproved ? (count($prevDates) ?: (int)$cutiRequest->total_days) : 0;
+        $prevByYear = $wasApproved ? $this->groupDatesByYear($prevDates) : [];
+        $newByYear = $isNowApproved ? $this->groupDatesByYear($newDates) : [];
+        $fallbackYear = $cutiRequest->start_date
+            ? (int)Carbon::parse($cutiRequest->start_date)->year
+            : $this->currentWibYear();
+
+        if ($wasApproved && empty($prevByYear) && $prevDeductedDays > 0) {
+            $prevByYear[$fallbackYear] = array_fill(0, $prevDeductedDays, $cutiRequest->start_date?->format('Y-m-d') ?? "{$fallbackYear}-01-01");
+        }
+        if ($isNowApproved && empty($newByYear) && (int)$cutiRequest->total_days > 0) {
+            $newByYear[$fallbackYear] = array_fill(0, (int)$cutiRequest->total_days, $cutiRequest->start_date?->format('Y-m-d') ?? "{$fallbackYear}-01-01");
+        }
+
+        $affectedYears = array_values(array_unique(array_merge(array_keys($prevByYear), array_keys($newByYear))));
+        sort($affectedYears);
+
+        $rules = $this->ruleService->getRules();
+        $yearChanges = [];
+
+        foreach ($affectedYears as $yr) {
+            $pDates = $prevByYear[$yr] ?? [];
+            $nDates = $newByYear[$yr] ?? [];
+            $prevYDays = $wasApproved ? count($pDates) : 0;
+            $newYDays = $isNowApproved ? count($nDates) : 0;
+            $deltaDays = $newYDays - $prevYDays;
+            $deltaCtd = ($cutiRequest->request_type === 'CTD') ? ($newYDays - $prevYDays) : 0;
+
+            $pMonthMap = $wasApproved ? $this->buildMonthCountMap($pDates) : [];
+            $nMonthMap = $isNowApproved ? $this->buildMonthCountMap($nDates) : [];
+            $monthDiff = [];
+            foreach (array_unique(array_merge(array_keys($pMonthMap), array_keys($nMonthMap))) as $mKey) {
+                $diff = ($nMonthMap[$mKey] ?? 0) - ($pMonthMap[$mKey] ?? 0);
+                if ($diff !== 0) {
+                    $monthDiff[$mKey] = $diff;
+                }
+            }
+
+            if ($deltaDays === 0 && $deltaCtd === 0 && empty($monthDiff)) {
+                continue;
+            }
+
+            $kuota = $this->ensureKuotaForNaker($cutiRequest->nama, $cutiRequest->user, $cutiRequest->layanan, (int)$yr);
+            if ($deltaDays > 0) {
+                $eval = $this->ruleService->evaluateKuota($kuota, $rules);
+                if (!$eval['eligible']) {
+                    return "Tidak dapat menyetujui cuti karena {$kuota->nama} belum memenuhi syarat minimal masa kerja ({$eval['reason']}).";
+                }
+                if ($cutiRequest->request_type === 'CUTI_TAHUNAN' && $kuota->sisa_cuti < $deltaDays) {
+                    return "Sisa kuota cuti tahun {$yr} tidak mencukupi. Sisa cuti {$kuota->nama} saat ini adalah {$kuota->sisa_cuti} hari (tambahan kebutuhan {$deltaDays} hari).";
+                }
+            }
+
+            $yearChanges[] = [$kuota, $deltaDays, $deltaCtd, $monthDiff];
+        }
+
+        foreach ($yearChanges as [$kuotaObj, $dDays, $dCtd, $mDiff]) {
+            $this->applyKuotaDelta($kuotaObj, $dDays, $dCtd, $mDiff);
+        }
+
+        return null;
+    }
+
+    /**
      * Validasi & Approval oleh Desk Control (DC) (Alur 2 & 3: Penetapan Jadwal Final / Switch).
      */
     public function approveRequest(Request $request, CutiRequest $cutiRequest): JsonResponse
@@ -786,17 +869,21 @@ class CutiController extends Controller
         DB::beginTransaction();
         try {
             $wasApproved = in_array($cutiRequest->status, ['APPROVED_SESUAI', 'APPROVED_SWITCH']);
-            $isCutiType = $this->isQuotaCutiType($cutiRequest->request_type);
             $prevDates = $wasApproved ? $this->extractRequestDates($cutiRequest, true) : [];
-            $prevDeductedDays = ($wasApproved && $isCutiType) ? (count($prevDates) ?: (int)$cutiRequest->total_days) : 0;
-            $prevMonthMap = ($wasApproved && $isCutiType) ? $this->buildMonthCountMap($prevDates) : [];
 
             if ($action === 'APPROVE_SESUAI') {
                 $cutiRequest->status = 'APPROVED_SESUAI';
                 $approvedDates = !empty($cutiRequest->dates_requested)
                     ? (array)$cutiRequest->dates_requested
                     : $this->extractRequestDates($cutiRequest, false);
+                $approvedDates = array_values(array_unique(array_filter(array_map('strval', $approvedDates))));
+                sort($approvedDates);
                 $cutiRequest->dates_approved = $approvedDates;
+                if (!empty($approvedDates)) {
+                    $cutiRequest->start_date = $approvedDates[0];
+                    $cutiRequest->end_date = end($approvedDates);
+                    $cutiRequest->total_days = count($approvedDates);
+                }
                 $cutiRequest->switch_notes = $request->input('switch_notes') ?: 'Disetujui sesuai permohonan awal oleh Desk Control.';
             } elseif ($action === 'APPROVE_SWITCH') {
                 $cutiRequest->status = 'APPROVED_SWITCH';
@@ -817,6 +904,10 @@ class CutiController extends Controller
             } else {
                 $cutiRequest->status = 'REJECTED';
                 $cutiRequest->dates_approved = null;
+                $cutiRequest->company_approved = false;
+                $cutiRequest->company_approved_at = null;
+                $cutiRequest->company_approved_by = null;
+                $cutiRequest->company_notes = null;
                 $cutiRequest->switch_notes = $request->input('switch_notes') ?: 'Permohonan cuti tidak dapat disetujui oleh Desk Control.';
             }
 
@@ -827,69 +918,16 @@ class CutiController extends Controller
             $isNowApproved = in_array($action, ['APPROVE_SESUAI', 'APPROVE_SWITCH']);
             $newDates = $isNowApproved ? $this->extractRequestDates($cutiRequest, true) : [];
 
-            $prevByYear = ($wasApproved && $isCutiType) ? $this->groupDatesByYear($prevDates) : [];
-            $newByYear = ($isNowApproved && $isCutiType) ? $this->groupDatesByYear($newDates) : [];
-            $fallbackYear = $cutiRequest->start_date
-                ? (int)Carbon::parse($cutiRequest->start_date)->year
-                : $this->currentWibYear();
-
-            if ($wasApproved && $isCutiType && empty($prevByYear) && $prevDeductedDays > 0) {
-                $prevByYear[$fallbackYear] = array_fill(0, $prevDeductedDays, $cutiRequest->start_date?->format('Y-m-d') ?? "{$fallbackYear}-01-01");
-            }
-            if ($isNowApproved && $isCutiType && empty($newByYear) && (int)$cutiRequest->total_days > 0) {
-                $newByYear[$fallbackYear] = array_fill(0, (int)$cutiRequest->total_days, $cutiRequest->start_date?->format('Y-m-d') ?? "{$fallbackYear}-01-01");
-            }
-
-            $affectedYears = array_values(array_unique(array_merge(array_keys($prevByYear), array_keys($newByYear))));
-            sort($affectedYears);
-
-            $rules = $this->ruleService->getRules();
-            $yearChanges = [];
-
-            foreach ($affectedYears as $yr) {
-                $pDates = $prevByYear[$yr] ?? [];
-                $nDates = $newByYear[$yr] ?? [];
-                $prevYDays = ($wasApproved && $isCutiType) ? count($pDates) : 0;
-                $newYDays = ($isNowApproved && $isCutiType) ? count($nDates) : 0;
-                $deltaDays = $newYDays - $prevYDays;
-                $deltaCtd = ($cutiRequest->request_type === 'CTD') ? ($newYDays - $prevYDays) : 0;
-
-                $pMonthMap = ($wasApproved && $isCutiType) ? $this->buildMonthCountMap($pDates) : [];
-                $nMonthMap = ($isNowApproved && $isCutiType) ? $this->buildMonthCountMap($nDates) : [];
-                $monthDiff = [];
-                foreach (array_unique(array_merge(array_keys($pMonthMap), array_keys($nMonthMap))) as $mKey) {
-                    $diff = ($nMonthMap[$mKey] ?? 0) - ($pMonthMap[$mKey] ?? 0);
-                    if ($diff !== 0) {
-                        $monthDiff[$mKey] = $diff;
-                    }
-                }
-
-                if ($deltaDays === 0 && $deltaCtd === 0 && empty($monthDiff)) {
-                    continue;
-                }
-
-                $kuota = $this->ensureKuotaForNaker($cutiRequest->nama, $cutiRequest->user, $cutiRequest->layanan, (int)$yr);
-                if ($deltaDays > 0 && $this->isQuotaCutiType($cutiRequest->request_type)) {
-                    $eval = $this->ruleService->evaluateKuota($kuota, $rules);
-                    if (!$eval['eligible']) {
-                        DB::rollBack();
-                        return response()->json([
-                            'message' => "Tidak dapat menyetujui cuti karena {$kuota->nama} belum memenuhi syarat minimal masa kerja ({$eval['reason']})."
-                        ], 422);
-                    }
-                    if ($cutiRequest->request_type === 'CUTI_TAHUNAN' && $kuota->sisa_cuti < $deltaDays) {
-                        DB::rollBack();
-                        return response()->json([
-                            'message' => "Sisa kuota cuti tahun {$yr} tidak mencukupi. Sisa cuti {$kuota->nama} saat ini adalah {$kuota->sisa_cuti} hari (tambahan kebutuhan {$deltaDays} hari)."
-                        ], 422);
-                    }
-                }
-
-                $yearChanges[] = [$kuota, $deltaDays, $deltaCtd, $monthDiff];
-            }
-
-            foreach ($yearChanges as [$kuotaObj, $dDays, $dCtd, $mDiff]) {
-                $this->applyKuotaDelta($kuotaObj, $dDays, $dCtd, $mDiff);
+            $transitionError = $this->applyQuotaTransitionForRequest(
+                $cutiRequest,
+                $wasApproved,
+                $prevDates,
+                $isNowApproved,
+                $newDates
+            );
+            if ($transitionError !== null) {
+                DB::rollBack();
+                return response()->json(['message' => $transitionError], 422);
             }
 
             DB::commit();
@@ -901,8 +939,92 @@ class CutiController extends Controller
         $msg = match ($action) {
             'APPROVE_SESUAI' => "Permohonan cuti {$cutiRequest->nama} berhasil disetujui sesuai tanggal yang diajukan.",
             'APPROVE_SWITCH' => "Jadwal cuti {$cutiRequest->nama} berhasil ditetapkan dengan penyesuaian switch tanggal oleh Desk Control.",
-            'REJECT'         => "Permohonan cuti {$cutiRequest->nama} telah ditolak.",
+            'REJECT'         => "Permohonan cuti {$cutiRequest->nama} telah ditolak dan kuota terkait disesuaikan kembali.",
         };
+
+        return response()->json([
+            'message' => $msg,
+            'data'    => $cutiRequest,
+        ]);
+    }
+
+    /**
+     * Pembatalan permohonan / jadwal cuti:
+     * - Naker pemilik pengajuan boleh membatalkan pengajuan yang masih PENDING.
+     * - Desk Control (DC / SPV / Admin) boleh membatalkan pengajuan PENDING maupun yang sudah di-ACC/CTD,
+     *   dan jatah kuota cuti tahunan naker otomatis bertambah kembali sesuai jumlah hari yang dibatalkan.
+     */
+    public function cancelRequest(Request $request, CutiRequest $cutiRequest): JsonResponse
+    {
+        $user = $request->user();
+        $isManager = $this->isCutiManager($user);
+        $isOwner = ($cutiRequest->user_id && (int)$cutiRequest->user_id === (int)$user->id)
+            || ($this->normalizeName($cutiRequest->nama) === $this->normalizeName($user->name));
+
+        if (!$isManager && !$isOwner) {
+            return response()->json([
+                'message' => 'Anda tidak berhak membatalkan permohonan milik naker lain.'
+            ], 403);
+        }
+
+        if (in_array($cutiRequest->status, ['CANCELLED', 'REJECTED'], true)) {
+            return response()->json([
+                'message' => 'Permohonan ini sudah dibatalkan atau ditolak sebelumnya.'
+            ], 422);
+        }
+
+        if (!$isManager && $cutiRequest->status !== 'PENDING') {
+            return response()->json([
+                'message' => 'Permohonan yang sudah divalidasi Desk Control hanya dapat dibatalkan oleh Desk Control (DC).'
+            ], 422);
+        }
+
+        $validated = $request->validate([
+            'reason'       => ['nullable', 'string', 'max:500'],
+            'switch_notes' => ['nullable', 'string', 'max:1000'],
+        ]);
+
+        $note = trim((string)($validated['reason'] ?? $validated['switch_notes'] ?? ''));
+
+        DB::beginTransaction();
+        try {
+            $wasApproved = in_array($cutiRequest->status, ['APPROVED_SESUAI', 'APPROVED_SWITCH'], true);
+            $prevDates = $wasApproved ? $this->extractRequestDates($cutiRequest, true) : [];
+
+            $cutiRequest->status = 'CANCELLED';
+            $cutiRequest->dates_approved = null;
+            $cutiRequest->company_approved = false;
+            $cutiRequest->company_approved_at = null;
+            $cutiRequest->company_approved_by = null;
+            $cutiRequest->company_notes = null;
+            $cutiRequest->switch_notes = $note !== ''
+                ? $note
+                : ($isManager ? 'Dibatalkan oleh Desk Control.' : 'Dibatalkan oleh Naker sebelum validasi.');
+            $cutiRequest->approved_by = $user->id;
+            $cutiRequest->approved_at = now();
+            $cutiRequest->save();
+
+            $transitionError = $this->applyQuotaTransitionForRequest(
+                $cutiRequest,
+                $wasApproved,
+                $prevDates,
+                false,
+                []
+            );
+            if ($transitionError !== null) {
+                DB::rollBack();
+                return response()->json(['message' => $transitionError], 422);
+            }
+
+            DB::commit();
+        } catch (\Throwable $e) {
+            DB::rollBack();
+            return response()->json(['message' => 'Gagal membatalkan permohonan: ' . $e->getMessage()], 422);
+        }
+
+        $msg = ($wasApproved && $this->isQuotaCutiType($cutiRequest->request_type))
+            ? "Jadwal {$cutiRequest->nama} berhasil dibatalkan dan jatah kuota cuti telah dikembalikan."
+            : "Permohonan {$cutiRequest->nama} berhasil dibatalkan.";
 
         return response()->json([
             'message' => $msg,
@@ -1129,6 +1251,10 @@ class CutiController extends Controller
             });
         } elseif ($statusFilter === 'REJECTED') {
             $reqQuery->where('status', 'REJECTED');
+        } elseif ($statusFilter === 'CANCELLED') {
+            $reqQuery->where('status', 'CANCELLED');
+        } else {
+            $reqQuery->whereNotIn('status', ['REJECTED', 'CANCELLED']);
         }
 
         if (!empty($layananFilter)) {
@@ -1460,7 +1586,8 @@ class CutiController extends Controller
         $normB = $this->normalizeName($canonicalNama);
 
         foreach (array_values(array_unique($dates)) as $d) {
-            $overlaps = CutiRequest::where(function ($q) use ($normA, $normB) {
+            $overlaps = CutiRequest::whereIn('status', ['PENDING', 'APPROVED_SESUAI', 'APPROVED_SWITCH'])
+                ->where(function ($q) use ($normA, $normB) {
                     $q->whereRaw('LOWER(TRIM(nama)) = ?', [$normA]);
                     if ($normB !== '' && $normB !== $normA) {
                         $q->orWhereRaw('LOWER(TRIM(nama)) = ?', [$normB]);
@@ -1485,6 +1612,10 @@ class CutiController extends Controller
                 $oldAppDates = !empty($reqRecord->dates_approved)
                     ? array_map('strval', (array)$reqRecord->dates_approved)
                     : [];
+
+                if (!in_array($d, $oldReqDates, true) && !in_array($d, $oldAppDates, true)) {
+                    continue;
+                }
 
                 if ($wasApproved && $isCutiType) {
                     $effectiveBefore = !empty($oldAppDates) ? $oldAppDates : $oldReqDates;
@@ -2394,7 +2525,7 @@ class CutiController extends Controller
         }
 
         $allMonthReqsRaw = CutiRequest::query()
-            ->where('status', '!=', 'REJECTED')
+            ->whereIn('status', ['PENDING', 'APPROVED_SESUAI', 'APPROVED_SWITCH'])
             ->where(function ($q) use ($dtStart, $dtEnd) {
                 $q->whereBetween('start_date', [$dtStart->format('Y-m-d'), $dtEnd->format('Y-m-d')])
                   ->orWhereBetween('end_date', [$dtStart->format('Y-m-d'), $dtEnd->format('Y-m-d')])
@@ -2602,7 +2733,7 @@ class CutiController extends Controller
         $trendEnd = Carbon::createFromDate($trendYear, 12, 31)->endOfYear();
 
         $trendReqQuery = CutiRequest::query()
-            ->where('status', '!=', 'REJECTED')
+            ->whereIn('status', ['PENDING', 'APPROVED_SESUAI', 'APPROVED_SWITCH'])
             ->where(function ($q) use ($trendStart, $trendEnd) {
                 $q->whereBetween('start_date', [$trendStart->format('Y-m-d'), $trendEnd->format('Y-m-d')])
                   ->orWhereBetween('end_date', [$trendStart->format('Y-m-d'), $trendEnd->format('Y-m-d')])
