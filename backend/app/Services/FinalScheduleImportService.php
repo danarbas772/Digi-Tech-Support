@@ -996,26 +996,51 @@ class FinalScheduleImportService
     }
 
     /**
-     * Reader .xlsx native berbasis ZipArchive + SimpleXML tanpa ketergantungan PhpSpreadsheet.
+     * Reader .xlsx native berbasis ZipArchive + SimpleXML, dengan fallback Pure-PHP ZIP (PKZIP + gzinflate) bila ekstensi php-zip tidak terpasang.
      *
      * @return array<int, array{name: string, rows: array<int, array<int, mixed>>}>
      */
-    public function readXlsxSheetsNative(string $filePath): array
+    public function readXlsxSheetsNative(string $filePath, bool $forcePurePhpZip = false): array
     {
-        if (!class_exists(\ZipArchive::class)) {
-            throw new \RuntimeException('Ekstensi PHP zip tidak tersedia di server untuk membaca file .xlsx.');
-        }
+        $zip = null;
+        $closer = null;
 
-        $zip = new \ZipArchive();
-        if ($zip->open($filePath) !== true) {
-            throw new \RuntimeException('File .xlsx tidak dapat dibuka sebagai arsip ZIP yang valid.');
+        if (!$forcePurePhpZip && class_exists(\ZipArchive::class)) {
+            $za = new \ZipArchive();
+            if ($za->open($filePath) !== true) {
+                throw new \RuntimeException('File .xlsx tidak dapat dibuka sebagai arsip ZIP yang valid.');
+            }
+            $getEntry = function (string $name) use ($za): ?string {
+                $content = $za->getFromName($name);
+                if ($content !== false) {
+                    return $content;
+                }
+                $idx = $za->locateName($name, \ZipArchive::FL_NOCASE);
+                if ($idx !== false) {
+                    $c2 = $za->getFromIndex($idx);
+                    return $c2 !== false ? $c2 : null;
+                }
+                return null;
+            };
+            $listNames = function () use ($za): array {
+                $names = [];
+                for ($i = 0; $i < $za->numFiles; $i++) {
+                    $names[] = (string)$za->getNameIndex($i);
+                }
+                return $names;
+            };
+            $closer = fn() => $za->close();
+        } else {
+            $pure = $this->openPurePhpZipArchive($filePath);
+            $getEntry = $pure['get'];
+            $listNames = $pure['list'];
         }
 
         try {
             // 1. Baca Shared Strings
             $sharedStrings = [];
-            $sstContent = $zip->getFromName('xl/sharedStrings.xml');
-            if ($sstContent !== false) {
+            $sstContent = $getEntry('xl/sharedStrings.xml');
+            if ($sstContent !== null) {
                 $sstXml = @simplexml_load_string($sstContent, 'SimpleXMLElement', LIBXML_NOCDATA);
                 if ($sstXml !== false) {
                     foreach ($sstXml->si as $si) {
@@ -1036,9 +1061,9 @@ class FinalScheduleImportService
 
             // 2. Peta nama & lokasi sheet dari workbook.xml + workbook.xml.rels
             $sheetEntries = [];
-            $wbContent = $zip->getFromName('xl/workbook.xml');
-            $relsContent = $zip->getFromName('xl/_rels/workbook.xml.rels');
-            if ($wbContent !== false && $relsContent !== false) {
+            $wbContent = $getEntry('xl/workbook.xml');
+            $relsContent = $getEntry('xl/_rels/workbook.xml.rels');
+            if ($wbContent !== null && $relsContent !== null) {
                 $wbXml = @simplexml_load_string($wbContent, 'SimpleXMLElement', LIBXML_NOCDATA);
                 $relsXml = @simplexml_load_string($relsContent, 'SimpleXMLElement', LIBXML_NOCDATA);
                 if ($wbXml !== false && $relsXml !== false) {
@@ -1069,8 +1094,7 @@ class FinalScheduleImportService
 
             if (empty($sheetEntries)) {
                 $paths = [];
-                for ($i = 0; $i < $zip->numFiles; $i++) {
-                    $name = $zip->getNameIndex($i);
+                foreach ($listNames() as $name) {
                     if (preg_match('#^xl/worksheets/sheet\d+\.xml$#i', $name)) {
                         $paths[] = $name;
                     }
@@ -1096,8 +1120,8 @@ class FinalScheduleImportService
             // 3. Parse worksheet target (maks 2500 baris & 80 kolom)
             $result = [];
             foreach ($sheetEntries as $entry) {
-                $wsContent = $zip->getFromName($entry['path']);
-                if ($wsContent === false) {
+                $wsContent = $getEntry($entry['path']);
+                if ($wsContent === null) {
                     continue;
                 }
                 $wsXml = @simplexml_load_string($wsContent, 'SimpleXMLElement', LIBXML_NOCDATA);
@@ -1180,8 +1204,105 @@ class FinalScheduleImportService
 
             return $result;
         } finally {
-            $zip->close();
+            if ($closer !== null) {
+                $closer();
+            }
         }
+    }
+
+    /**
+     * Pembaca arsip ZIP murni berbasis Central Directory + gzinflate tanpa memerlukan ekstensi php-zip.
+     *
+     * @return array{get: \Closure(string): ?string, list: \Closure(): array<int, string>}
+     */
+    private function openPurePhpZipArchive(string $filePath): array
+    {
+        if (!function_exists('gzinflate')) {
+            throw new \RuntimeException('Ekstensi PHP zip dan zlib tidak tersedia di server untuk membaca file .xlsx.');
+        }
+
+        $bin = @file_get_contents($filePath);
+        if ($bin === false || strlen($bin) < 22) {
+            throw new \RuntimeException('File .xlsx tidak dapat dibaca.');
+        }
+
+        $len = strlen($bin);
+        $minSearch = max(0, $len - 65557);
+        $eocdPos = strrpos($bin, "\x50\x4b\x05\x06", $minSearch);
+        if ($eocdPos === false) {
+            throw new \RuntimeException('File .xlsx bukan arsip PKZIP yang valid (EOCD tidak ditemukan).');
+        }
+
+        $eocd = unpack('vtotalEntries/VcdSize/VcdOffset', substr($bin, $eocdPos + 10, 10));
+        $totalEntries = (int)($eocd['totalEntries'] ?? 0);
+        $cdOffset = (int)($eocd['cdOffset'] ?? 0);
+
+        $index = [];
+        $indexLower = [];
+        $pos = $cdOffset;
+
+        for ($i = 0; $i < $totalEntries && ($pos + 46) <= $eocdPos; $i++) {
+            if (substr($bin, $pos, 4) !== "\x50\x4b\x01\x02") {
+                break;
+            }
+            // Offset header Central Directory: method at +10, compSize at +20, nameLen at +28, extraLen at +30, commentLen at +32, localHeaderOffset at +42
+            $methodHdr = unpack('vmethod', substr($bin, $pos + 10, 2));
+            $sizesHdr = unpack('VcompSize/VuncompSize/vnameLen/vextraLen/vcommentLen', substr($bin, $pos + 20, 14));
+            $localHdr = unpack('VlocalOffset', substr($bin, $pos + 42, 4));
+
+            $nameLen = (int)$sizesHdr['nameLen'];
+            $extraLen = (int)$sizesHdr['extraLen'];
+            $commentLen = (int)$sizesHdr['commentLen'];
+            $entryName = str_replace('\\', '/', substr($bin, $pos + 46, $nameLen));
+
+            $meta = [
+                'method'      => (int)$methodHdr['method'],
+                'compSize'    => (int)$sizesHdr['compSize'],
+                'localOffset' => (int)$localHdr['localOffset'],
+            ];
+            $index[$entryName] = $meta;
+            $indexLower[strtolower($entryName)] = $meta;
+
+            $pos += 46 + $nameLen + $extraLen + $commentLen;
+        }
+
+        if (empty($index)) {
+            throw new \RuntimeException('Struktur arsip file .xlsx kosong atau tidak valid.');
+        }
+
+        $getEntry = function (string $name) use (&$bin, $index, $indexLower, $len): ?string {
+            $norm = ltrim(str_replace('\\', '/', $name), '/');
+            $meta = $index[$norm] ?? ($indexLower[strtolower($norm)] ?? null);
+            if ($meta === null) {
+                return null;
+            }
+            $lo = $meta['localOffset'];
+            if ($lo + 30 > $len || substr($bin, $lo, 4) !== "\x50\x4b\x03\x04") {
+                return null;
+            }
+            $lSizes = unpack('vnameLen/vextraLen', substr($bin, $lo + 26, 4));
+            $dataOffset = $lo + 30 + (int)$lSizes['nameLen'] + (int)$lSizes['extraLen'];
+            $compSize = $meta['compSize'];
+            if ($dataOffset + $compSize > $len) {
+                return null;
+            }
+            $raw = substr($bin, $dataOffset, $compSize);
+            if ($meta['method'] === 0) {
+                return $raw;
+            }
+            if ($meta['method'] === 8) {
+                $inflated = @gzinflate($raw);
+                return $inflated !== false ? $inflated : null;
+            }
+            return null;
+        };
+
+        $listNames = fn(): array => array_keys($index);
+
+        return [
+            'get'  => $getEntry,
+            'list' => $listNames,
+        ];
     }
 
     private function excelColLettersToIndex(string $letters): int

@@ -2441,12 +2441,14 @@ class CutiMonitoringTest extends TestCase
         ]);
 
         try {
-            // Verifikasi native ZIP+XML reader memprioritaskan sheet GABUNGAN tanpa ketergantungan PhpSpreadsheet
+            // Verifikasi native ZIP+XML & Pure-PHP PKZIP reader (tanpa PhpSpreadsheet maupun php-zip) memprioritaskan sheet GABUNGAN
             $importSvc = app(\App\Services\FinalScheduleImportService::class);
             $nativeSheets = $importSvc->readXlsxSheetsNative($tmpXlsx);
+            $purePhpSheets = $importSvc->readXlsxSheetsNative($tmpXlsx, true);
             $this->assertCount(1, $nativeSheets);
             $this->assertEquals('GABUNGAN', $nativeSheets[0]['name']);
             $this->assertGreaterThanOrEqual(7, count($nativeSheets[0]['rows']));
+            $this->assertEquals($nativeSheets, $purePhpSheets);
 
             $uploadFile = new UploadedFile($tmpXlsx, 'JADWAL ALL LAYANAN DESEMBER 2026 REVISI SECURITY.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', null, true);
 
