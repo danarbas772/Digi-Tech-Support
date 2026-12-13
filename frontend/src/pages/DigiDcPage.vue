@@ -7,6 +7,7 @@ import { useBmkgTime } from '../composables/useBmkgTime';
 import CutiSettingsRulesPanel from '../components/CutiSettingsRulesPanel.vue';
 import UploadJadwalFinalPanel from '../components/UploadJadwalFinalPanel.vue';
 import SearchableCombobox from '../components/SearchableCombobox.vue';
+import ActionDialogModal from '../components/ActionDialogModal.vue';
 import { exportDigiDcMatrixExcel, exportRekapCutiExcel } from '../utils/digiDcExcelExport';
 
 const route = useRoute();
@@ -851,11 +852,11 @@ async function submitCutiRequest() {
     reqForm.value.layanan = myKuota.value?.layanan || reqForm.value.layanan || '';
   }
   if (!reqForm.value.nama) {
-    alert('Harap pilih nama tenaga kerja (naker).');
+    showPopupAlert('Data Belum Lengkap', 'Harap pilih nama tenaga kerja (naker) terlebih dahulu.', 'warning');
     return;
   }
   if (!reqForm.value.alasan) {
-    alert('Harap isi alasan permohonan.');
+    showPopupAlert('Data Belum Lengkap', 'Harap isi alasan permohonan terlebih dahulu.', 'warning');
     return;
   }
 
@@ -980,48 +981,162 @@ async function submitCutiRequest() {
   }
 }
 
+// ─── CUSTOM ACTION DIALOG MODAL ───────────────────────────────────
+const actionDialog = ref({
+  open: false,
+  mode: 'confirm',
+  variant: 'primary',
+  title: '',
+  message: '',
+  details: [],
+  inputLabel: '',
+  inputPlaceholder: '',
+  inputRequired: false,
+  initialInput: '',
+  confirmText: 'Konfirmasi',
+  cancelText: 'Batal',
+  loading: false,
+  handler: null,
+});
+
+function openActionDialog(opts) {
+  actionDialog.value = {
+    open: true,
+    mode: opts.mode || 'confirm',
+    variant: opts.variant || 'primary',
+    title: opts.title || 'Konfirmasi',
+    message: opts.message || '',
+    details: opts.details || [],
+    inputLabel: opts.inputLabel || '',
+    inputPlaceholder: opts.inputPlaceholder || '',
+    inputRequired: Boolean(opts.inputRequired),
+    initialInput: opts.initialInput || '',
+    confirmText: opts.confirmText || 'Konfirmasi',
+    cancelText: opts.cancelText || 'Batal',
+    loading: false,
+    handler: opts.onConfirm || null,
+  };
+}
+
+function showPopupAlert(title, message, variant = 'warning') {
+  openActionDialog({
+    mode: 'alert',
+    variant,
+    title,
+    message,
+    confirmText: 'OK',
+  });
+}
+
+function showPopupErrorInDialog(err, fallbackMsg) {
+  const msg = err?.response?.data?.message || fallbackMsg;
+  errorMsg.value = msg;
+  actionDialog.value.mode = 'alert';
+  actionDialog.value.variant = 'danger';
+  actionDialog.value.title = 'Gagal Memproses';
+  actionDialog.value.message = msg;
+  actionDialog.value.details = [];
+  actionDialog.value.confirmText = 'Tutup';
+  actionDialog.value.handler = null;
+}
+
+async function handleActionDialogConfirm(inputVal) {
+  const fn = actionDialog.value.handler;
+  if (!fn) {
+    actionDialog.value.open = false;
+    return;
+  }
+  actionDialog.value.loading = true;
+  try {
+    const keepOpen = await fn(inputVal);
+    if (!keepOpen) {
+      actionDialog.value.open = false;
+    }
+  } finally {
+    actionDialog.value.loading = false;
+  }
+}
+
 // ─── METHODS: INPUT CTD (CUTI MENDADAK) ───────────────────────────
 
-async function submitCtd() {
+function submitCtd() {
   if (!ctdForm.value.nama) {
-    alert('Harap pilih nama tenaga kerja yang mengambil CTD.');
+    showPopupAlert('Data Belum Lengkap', 'Harap pilih nama tenaga kerja yang mengambil CTD.', 'warning');
     return;
   }
-  if (!confirm(`Konfirmasi CTD untuk ${ctdForm.value.nama} pada tanggal ${ctdForm.value.tanggal}? Kuota cuti tahunan akan langsung dipotong 1 hari.`)) {
-    return;
-  }
-
-  submittingCtd.value = true;
-  errorMsg.value = '';
-  successMsg.value = '';
-  try {
-    const { data } = await api.post('/cuti/ctd', ctdForm.value);
-    successMsg.value = data.message || 'Cuti Mendadak (CTD) berhasil dicatat dan memotong jatah cuti.';
-    ctdForm.value.alasan = '';
-    refreshAfterMutation();
-  } catch (err) {
-    errorMsg.value = err.response?.data?.message || 'Gagal mencatat CTD.';
-  } finally {
-    submittingCtd.value = false;
-  }
+  openActionDialog({
+    mode: 'confirm',
+    variant: 'danger',
+    title: 'Konfirmasi Pencatatan CTD',
+    message: 'Pencatatan Cuti Mendadak (CTD) akan langsung memotong kuota cuti tahunan naker.',
+    details: [
+      { label: 'Nama Naker', value: ctdForm.value.nama },
+      { label: 'Tanggal CTD', value: ctdForm.value.tanggal },
+      { label: 'Dampak Kuota', value: 'Mengurangi sisa kuota cuti -1 hari', highlight: 'red' },
+    ],
+    confirmText: 'Catat CTD',
+    cancelText: 'Batal',
+    onConfirm: async () => {
+      submittingCtd.value = true;
+      errorMsg.value = '';
+      successMsg.value = '';
+      try {
+        const { data } = await api.post('/cuti/ctd', ctdForm.value);
+        successMsg.value = data.message || 'Cuti Mendadak (CTD) berhasil dicatat dan memotong jatah cuti.';
+        ctdForm.value.alasan = '';
+        refreshAfterMutation();
+        return false;
+      } catch (err) {
+        showPopupErrorInDialog(err, 'Gagal mencatat CTD.');
+        return true;
+      } finally {
+        submittingCtd.value = false;
+      }
+    },
+  });
 }
 
 // ─── METHODS: APPROVAL & SWITCH JADWAL OLEH DESK CONTROL (DC) ────
 
-async function approveSesuai(reqItem) {
-  if (!confirm(`Setujui permohonan ${getRequestTypeLabel(reqItem.request_type, true)} untuk ${reqItem.nama} SESUAI tanggal yang diajukan?`)) return;
-  submittingApproval.value = true;
-  try {
-    const { data } = await api.post(`/cuti/requests/${reqItem.id}/approve`, {
-      action: 'APPROVE_SESUAI',
-    });
-    alert(data.message);
-    refreshAfterMutation();
-  } catch (err) {
-    alert(err.response?.data?.message || 'Gagal memproses approval.');
-  } finally {
-    submittingApproval.value = false;
-  }
+function approveSesuai(reqItem) {
+  const isQuota = isQuotaCutiType(reqItem.request_type);
+  const datesStr = (reqItem.dates_requested?.length ? reqItem.dates_requested : [reqItem.start_date]).join(', ');
+  openActionDialog({
+    mode: 'confirm',
+    variant: 'success',
+    title: 'Setujui Permohonan Sesuai Tanggal',
+    message: 'Pastikan parameter kehadiran dan jadwal operasional sudah sesuai sebelum menyetujui.',
+    details: [
+      { label: 'Nama Naker', value: reqItem.nama },
+      { label: 'Jenis', value: getRequestTypeLabel(reqItem.request_type, true) },
+      { label: 'Tanggal', value: `${datesStr} (${reqItem.total_days} hari)` },
+      {
+        label: 'Dampak Kuota',
+        value: isQuota ? `Memotong jatah cuti -${reqItem.total_days} hari` : 'Tidak memotong kuota cuti',
+        highlight: isQuota ? 'blue' : 'green',
+      },
+    ],
+    confirmText: 'Ya, Setujui',
+    cancelText: 'Batal',
+    onConfirm: async () => {
+      submittingApproval.value = true;
+      errorMsg.value = '';
+      successMsg.value = '';
+      try {
+        const { data } = await api.post(`/cuti/requests/${reqItem.id}/approve`, {
+          action: 'APPROVE_SESUAI',
+        });
+        successMsg.value = data.message || 'Permohonan berhasil disetujui.';
+        refreshAfterMutation();
+        return false;
+      } catch (err) {
+        showPopupErrorInDialog(err, 'Gagal memproses approval.');
+        return true;
+      } finally {
+        submittingApproval.value = false;
+      }
+    },
+  });
 }
 
 function openSwitchModal(reqItem) {
@@ -1041,22 +1156,24 @@ async function confirmSwitchApproval() {
     .map(s => s.trim())
     .filter(s => s.length > 0);
   if (datesArr.length === 0) {
-    alert('Harap masukkan minimal 1 tanggal format YYYY-MM-DD.');
+    showPopupAlert('Tanggal Belum Diisi', 'Harap masukkan minimal 1 tanggal dengan format YYYY-MM-DD.', 'warning');
     return;
   }
 
   submittingApproval.value = true;
+  errorMsg.value = '';
+  successMsg.value = '';
   try {
     const { data } = await api.post(`/cuti/requests/${switchTarget.value.id}/approve`, {
       action: 'APPROVE_SWITCH',
       dates_approved: datesArr,
       switch_notes: switchNotes.value,
     });
-    alert(data.message);
+    successMsg.value = data.message || 'Jadwal switch berhasil ditetapkan.';
     showSwitchModal.value = false;
     refreshAfterMutation();
   } catch (err) {
-    alert(err.response?.data?.message || 'Gagal menetapkan jadwal switch.');
+    showPopupAlert('Gagal Menetapkan Switch', err.response?.data?.message || 'Gagal menetapkan jadwal switch.', 'danger');
   } finally {
     submittingApproval.value = false;
   }
@@ -1073,44 +1190,95 @@ function getReqStatusLabel(status) {
   }
 }
 
-async function rejectRequest(reqItem) {
-  const reason = prompt(`Masukkan alasan penolakan permohonan ${reqItem.nama}:`);
-  if (reason === null) return;
-  submittingApproval.value = true;
-  try {
-    const { data } = await api.post(`/cuti/requests/${reqItem.id}/approve`, {
-      action: 'REJECT',
-      switch_notes: reason || 'Tidak disetujui oleh Desk Control.',
-    });
-    alert(data.message);
-    refreshAfterMutation();
-  } catch (err) {
-    alert(err.response?.data?.message || 'Gagal menolak permohonan.');
-  } finally {
-    submittingApproval.value = false;
-  }
+function rejectRequest(reqItem) {
+  const datesStr = (reqItem.dates_requested?.length ? reqItem.dates_requested : [reqItem.start_date]).join(', ');
+  openActionDialog({
+    mode: 'prompt',
+    variant: 'danger',
+    title: 'Tolak Permohonan',
+    message: 'Permohonan akan ditandai sebagai ditolak dan tidak memotong kuota cuti.',
+    details: [
+      { label: 'Nama Naker', value: reqItem.nama },
+      { label: 'Jenis', value: getRequestTypeLabel(reqItem.request_type, true) },
+      { label: 'Tanggal', value: `${datesStr} (${reqItem.total_days} hari)` },
+    ],
+    inputLabel: 'Alasan Penolakan (Opsional)',
+    inputPlaceholder: 'Misal: Kuota libur layanan sudah penuh...',
+    confirmText: 'Tolak Permohonan',
+    cancelText: 'Batal',
+    onConfirm: async (reason) => {
+      submittingApproval.value = true;
+      errorMsg.value = '';
+      successMsg.value = '';
+      try {
+        const { data } = await api.post(`/cuti/requests/${reqItem.id}/approve`, {
+          action: 'REJECT',
+          switch_notes: reason || 'Tidak disetujui oleh Desk Control.',
+        });
+        successMsg.value = data.message || 'Permohonan ditolak.';
+        refreshAfterMutation();
+        return false;
+      } catch (err) {
+        showPopupErrorInDialog(err, 'Gagal menolak permohonan.');
+        return true;
+      } finally {
+        submittingApproval.value = false;
+      }
+    },
+  });
 }
 
-async function cancelCutiRequest(reqItem) {
+function cancelCutiRequest(reqItem) {
   const isApproved = reqItem.status === 'APPROVED_SESUAI' || reqItem.status === 'APPROVED_SWITCH';
-  const msg = isApproved
-    ? `Batalkan jadwal ${getRequestTypeLabel(reqItem.request_type, true)} milik ${reqItem.nama} (${reqItem.total_days} hari)? Jatah kuota cuti terkait akan otomatis dikembalikan.`
-    : `Batalkan permohonan ${getRequestTypeLabel(reqItem.request_type, true)} #${reqItem.id}?`;
-  if (!confirm(msg)) return;
+  const isQuota = isQuotaCutiType(reqItem.request_type);
+  const datesStr = (reqItem.dates_approved?.length ? reqItem.dates_approved : (reqItem.dates_requested?.length ? reqItem.dates_requested : [reqItem.start_date])).join(', ');
 
-  submittingApproval.value = true;
-  errorMsg.value = '';
-  successMsg.value = '';
-  try {
-    const { data } = await api.post(`/cuti/requests/${reqItem.id}/cancel`);
-    successMsg.value = data.message || 'Permohonan berhasil dibatalkan.';
-    refreshAfterMutation();
-  } catch (err) {
-    errorMsg.value = err.response?.data?.message || 'Gagal membatalkan permohonan.';
-    alert(errorMsg.value);
-  } finally {
-    submittingApproval.value = false;
+  let impactText = 'Tidak mengubah saldo kuota cuti tahunan';
+  let impactHighlight = '';
+  if (isApproved && isQuota) {
+    impactText = `Mengembalikan +${reqItem.total_days} hari ke sisa kuota cuti`;
+    impactHighlight = 'green';
+  } else if (!isApproved && isQuota) {
+    impactText = 'Membebaskan slot pengajuan menunggu validasi';
+    impactHighlight = 'blue';
   }
+
+  openActionDialog({
+    mode: 'prompt',
+    variant: 'danger',
+    title: isApproved ? 'Batalkan Jadwal Cuti / OFF' : 'Batalkan Permohonan',
+    message: isApproved
+      ? 'Jadwal yang sudah disetujui akan dibatalkan dan dihapus dari kalender aktif.'
+      : 'Permohonan yang belum divalidasi ini akan dibatalkan.',
+    details: [
+      { label: 'Nama Naker', value: reqItem.nama },
+      { label: 'Jenis', value: getRequestTypeLabel(reqItem.request_type, true) },
+      { label: 'Tanggal', value: `${datesStr} (${reqItem.total_days} hari)` },
+      { label: 'Dampak Kuota', value: impactText, highlight: impactHighlight },
+    ],
+    inputLabel: 'Catatan Pembatalan (Opsional)',
+    inputPlaceholder: 'Tulis alasan pembatalan singkat...',
+    confirmText: 'Ya, Batalkan',
+    cancelText: 'Kembali',
+    onConfirm: async (reason) => {
+      submittingApproval.value = true;
+      errorMsg.value = '';
+      successMsg.value = '';
+      try {
+        const { data } = await api.post(`/cuti/requests/${reqItem.id}/cancel`, {
+          reason: reason || undefined,
+        });
+        successMsg.value = data.message || 'Permohonan berhasil dibatalkan.';
+        refreshAfterMutation();
+        return false;
+      } catch (err) {
+        showPopupErrorInDialog(err, 'Gagal membatalkan permohonan.');
+        return true;
+      } finally {
+        submittingApproval.value = false;
+      }
+    },
+  });
 }
 
 // ─── METHODS: EDIT & CUSTOM JADWAL PER SEL / KOLOM (EASY-USE) ─────
@@ -1273,7 +1441,7 @@ async function submitCellEditor() {
     }
   } catch (err) {
     console.error('Failed to update schedule cell:', err);
-    alert(err.response?.data?.message || 'Gagal memperbarui jadwal.');
+    showPopupAlert('Gagal Memperbarui Jadwal', err.response?.data?.message || 'Gagal memperbarui jadwal.', 'danger');
   } finally {
     savingCell.value = false;
   }
@@ -1337,35 +1505,46 @@ function onModalKeyDown(e) {
   }
 }
 
-async function confirmBatchApproveCompany() {
-  if (!confirm(`Sahkan seluruh jadwal Forecast pada periode ${matrixData.value.month_name} menjadi Jadwal Actual (ACC Perusahaan)?`)) {
-    return;
-  }
-  try {
-    const { data } = await api.post('/cuti/batch-approve-company', {
-      month: matrixMonth.value,
-      year: matrixYear.value,
-      notes: 'Disetujui Resmi oleh Manajemen Perusahaan',
-    });
-    alert(data.message);
-    await fetchScheduleMatrix();
-    fetchMyRequests();
-    if (isDcOrAdmin.value) {
-      fetchRequests();
-      fetchCtdHistory();
-    }
-  } catch (err) {
-    alert(err.response?.data?.message || 'Gagal mengesahkan jadwal ke Actual.');
-  }
+function confirmBatchApproveCompany() {
+  openActionDialog({
+    mode: 'confirm',
+    variant: 'primary',
+    title: 'Sahkan Jadwal Actual Perusahaan',
+    message: `Seluruh jadwal Forecast pada periode ${matrixData.value.month_name} akan disahkan menjadi Jadwal Actual Perusahaan.`,
+    confirmText: 'Sahkan Sekarang',
+    cancelText: 'Batal',
+    onConfirm: async () => {
+      try {
+        const { data } = await api.post('/cuti/batch-approve-company', {
+          month: matrixMonth.value,
+          year: matrixYear.value,
+          notes: 'Disetujui Resmi oleh Manajemen Perusahaan',
+        });
+        successMsg.value = data.message || 'Jadwal Forecast berhasil disahkan ke Actual.';
+        await fetchScheduleMatrix();
+        fetchMyRequests();
+        if (isDcOrAdmin.value) {
+          fetchRequests();
+          fetchCtdHistory();
+        }
+        return false;
+      } catch (err) {
+        showPopupErrorInDialog(err, 'Gagal mengesahkan jadwal ke Actual.');
+        return true;
+      }
+    },
+  });
 }
 
 async function approveCompanySingle(reqItem) {
+  errorMsg.value = '';
+  successMsg.value = '';
   try {
     const { data } = await api.post('/cuti/batch-approve-company', {
       request_ids: [reqItem.id],
       notes: 'Disetujui Resmi oleh Perusahaan',
     });
-    alert(data.message);
+    successMsg.value = data.message || 'Jadwal berhasil disahkan menjadi Actual.';
     if (showCellEditorModal.value) showCellEditorModal.value = false;
     await fetchScheduleMatrix();
     fetchMyRequests();
@@ -1374,7 +1553,7 @@ async function approveCompanySingle(reqItem) {
       fetchCtdHistory();
     }
   } catch (err) {
-    alert(err.response?.data?.message || 'Gagal mengesahkan jadwal.');
+    showPopupAlert('Gagal Mengesahkan Jadwal', err.response?.data?.message || 'Gagal mengesahkan jadwal.', 'danger');
   }
 }
 
@@ -4428,6 +4607,23 @@ onUnmounted(() => {
         </form>
       </div>
     </div>
+
+    <ActionDialogModal
+      v-model:open="actionDialog.open"
+      :mode="actionDialog.mode"
+      :variant="actionDialog.variant"
+      :title="actionDialog.title"
+      :message="actionDialog.message"
+      :details="actionDialog.details"
+      :input-label="actionDialog.inputLabel"
+      :input-placeholder="actionDialog.inputPlaceholder"
+      :input-required="actionDialog.inputRequired"
+      :initial-input="actionDialog.initialInput"
+      :confirm-text="actionDialog.confirmText"
+      :cancel-text="actionDialog.cancelText"
+      :loading="actionDialog.loading"
+      @confirm="handleActionDialogConfirm"
+    />
 
   </div>
 </template>

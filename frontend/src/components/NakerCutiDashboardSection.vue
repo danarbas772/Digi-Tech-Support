@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue';
 import api from '../services/api';
 import { useAuthStore } from '../stores/auth';
+import ActionDialogModal from './ActionDialogModal.vue';
 
 const auth = useAuthStore();
 
@@ -78,18 +79,67 @@ const myRequestsList = ref([]);
 const loadingRequests = ref(false);
 const cancellingReqId = ref(null);
 
-async function cancelPendingRequest(reqItem) {
+const dialogState = ref({
+  open: false,
+  mode: 'confirm',
+  variant: 'danger',
+  title: '',
+  message: '',
+  details: [],
+  confirmText: 'Ya, Batalkan',
+  cancelText: 'Kembali',
+  loading: false,
+  targetReq: null,
+});
+
+function cancelPendingRequest(reqItem) {
   if (!reqItem || reqItem.status !== 'PENDING') return;
-  if (!confirm(`Batalkan permohonan ${getRequestTypeLabel(reqItem.request_type)} (${reqItem.total_days} hari)?`)) {
+  const datesStr = (reqItem.dates_requested?.length ? reqItem.dates_requested : [reqItem.start_date]).join(', ');
+  const isQuota = reqItem.request_type !== 'REQ_OFF';
+  dialogState.value = {
+    open: true,
+    mode: 'confirm',
+    variant: 'danger',
+    title: 'Batalkan Pengajuan',
+    message: 'Permohonan yang belum divalidasi Desk Control akan dibatalkan.',
+    details: [
+      { label: 'Jenis', value: getRequestTypeLabel(reqItem.request_type) },
+      { label: 'Tanggal', value: `${datesStr} (${reqItem.total_days} hari)` },
+      {
+        label: 'Keterangan',
+        value: isQuota ? 'Slot pengajuan cuti pending akan dilepas' : 'Request OFF (tidak memotong kuota)',
+        highlight: isQuota ? 'blue' : '',
+      },
+    ],
+    confirmText: 'Ya, Batalkan',
+    cancelText: 'Kembali',
+    loading: false,
+    targetReq: reqItem,
+  };
+}
+
+async function confirmDialogCancelRequest() {
+  const reqItem = dialogState.value.targetReq;
+  if (!reqItem) {
+    dialogState.value.open = false;
     return;
   }
+  dialogState.value.loading = true;
   cancellingReqId.value = reqItem.id;
   try {
     await api.post(`/cuti/requests/${reqItem.id}/cancel`);
+    dialogState.value.open = false;
     refreshAll();
   } catch (err) {
-    alert(err.response?.data?.message || 'Gagal membatalkan permohonan.');
+    dialogState.value.mode = 'alert';
+    dialogState.value.variant = 'danger';
+    dialogState.value.title = 'Gagal Membatalkan';
+    dialogState.value.message = err.response?.data?.message || 'Gagal membatalkan permohonan.';
+    dialogState.value.details = [];
+    dialogState.value.confirmText = 'Tutup';
+    dialogState.value.targetReq = null;
   } finally {
+    dialogState.value.loading = false;
     cancellingReqId.value = null;
   }
 }
@@ -799,6 +849,19 @@ onMounted(() => {
         </div>
       </div>
     </div>
+
+    <ActionDialogModal
+      v-model:open="dialogState.open"
+      :mode="dialogState.mode"
+      :variant="dialogState.variant"
+      :title="dialogState.title"
+      :message="dialogState.message"
+      :details="dialogState.details"
+      :confirm-text="dialogState.confirmText"
+      :cancel-text="dialogState.cancelText"
+      :loading="dialogState.loading"
+      @confirm="confirmDialogCancelRequest"
+    />
   </section>
 </template>
 

@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue';
 import api from '../services/api';
+import ActionDialogModal from './ActionDialogModal.vue';
 
 const props = defineProps({
   layanans: {
@@ -181,19 +182,38 @@ async function downloadFile(item) {
   }
 }
 
-async function deleteSchedule(item) {
-  if (!window.confirm(`Hapus dokumen Jadwal Final "${item.title}"?`)) return;
+const deleteDialog = ref({
+  open: false,
+  target: null,
+  loading: false,
+});
+
+function deleteSchedule(item) {
+  deleteDialog.value = {
+    open: true,
+    target: item,
+    loading: false,
+  };
+}
+
+async function confirmDeleteSchedule() {
+  const item = deleteDialog.value.target;
+  if (!item) return;
+  deleteDialog.value.loading = true;
   deletingId.value = item.id;
   errorMsg.value = '';
   successMsg.value = '';
   try {
     const { data } = await api.delete(`/cuti/final-schedules/${item.id}`);
     successMsg.value = data?.message || 'Dokumen Jadwal Final berhasil dihapus.';
+    deleteDialog.value.open = false;
     await fetchSchedules();
   } catch (err) {
     console.error('Delete final schedule failed:', err);
     errorMsg.value = err.response?.data?.message || 'Gagal menghapus dokumen Jadwal Final.';
+    deleteDialog.value.open = false;
   } finally {
+    deleteDialog.value.loading = false;
     deletingId.value = null;
   }
 }
@@ -407,6 +427,21 @@ onMounted(() => {
         </table>
       </div>
     </div>
+    <ActionDialogModal
+      v-model:open="deleteDialog.open"
+      mode="confirm"
+      variant="danger"
+      title="Hapus Dokumen Jadwal Final"
+      message="File dan arsip dokumen jadwal final berikut akan dihapus permanen."
+      :details="deleteDialog.target ? [
+        { label: 'Judul', value: deleteDialog.target.title },
+        { label: 'Periode', value: `${monthNamesFullId[(deleteDialog.target.bulan || 1) - 1] || ''} ${deleteDialog.target.tahun || ''}` }
+      ] : []"
+      confirm-text="Hapus Dokumen"
+      cancel-text="Batal"
+      :loading="deleteDialog.loading"
+      @confirm="confirmDeleteSchedule"
+    />
   </div>
 </template>
 
