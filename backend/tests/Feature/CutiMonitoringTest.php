@@ -2441,6 +2441,13 @@ class CutiMonitoringTest extends TestCase
         ]);
 
         try {
+            // Verifikasi native ZIP+XML reader memprioritaskan sheet GABUNGAN tanpa ketergantungan PhpSpreadsheet
+            $importSvc = app(\App\Services\FinalScheduleImportService::class);
+            $nativeSheets = $importSvc->readXlsxSheetsNative($tmpXlsx);
+            $this->assertCount(1, $nativeSheets);
+            $this->assertEquals('GABUNGAN', $nativeSheets[0]['name']);
+            $this->assertGreaterThanOrEqual(7, count($nativeSheets[0]['rows']));
+
             $uploadFile = new UploadedFile($tmpXlsx, 'JADWAL ALL LAYANAN DESEMBER 2026 REVISI SECURITY.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', null, true);
 
             // 1. Agent dilarang preview / upload jadwal final

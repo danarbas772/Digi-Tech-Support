@@ -119,7 +119,7 @@ class FinalScheduleImportService
         if ($ext === 'csv' || $ext === 'txt') {
             $sheets = [['name' => 'CSV', 'rows' => $this->readCsvSheet($filePath)]];
         } else {
-            $sheets = $this->readSpreadsheetSheets($filePath);
+            $sheets = $this->readSpreadsheetSheets($filePath, $ext);
         }
 
         if (empty($sheets)) {
@@ -873,44 +873,38 @@ class FinalScheduleImportService
     }
 
     /**
-     * Baca workbook Excel dengan memprioritaskan sheet GABUNGAN bila ada dan membatasi kolom/baris agar aman dari sheet berformat 16.384 kolom.
+     * Baca workbook Excel dengan memprioritaskan sheet GABUNGAN bila ada dan membatasi kolom/baris.
+     * Jika PhpOffice\PhpSpreadsheet tidak tersedia di server, gunakan native reader ZIP+XML untuk .xlsx.
      *
      * @return array<int, array{name: string, rows: array<int, array<int, mixed>>}>
      */
-    private function readSpreadsheetSheets(string $filePath): array
+    private function readSpreadsheetSheets(string $filePath, string $ext = 'xlsx'): array
     {
-        $reader = IOFactory::createReaderForFile($filePath);
+        if (!class_exists(IOFactory::class)) {
+            if ($ext === 'xls') {
+                throw new \InvalidArgumentException(
+                    'Format .xls lawas membutuhkan pustaka PhpSpreadsheet di server. Silakan simpan ulang sebagai .xlsx atau .csv.'
+                );
+            }
+            return $this->readXlsxSheetsNative($filePath);
+        }
+
+        if ($ext === 'xlsx' && class_exists(\ZipArchive::class)) {
+            try {
+                $reader = IOFactory::createReaderForFile($filePath);
+            } catch (\Throwable) {
+                return $this->readXlsxSheetsNative($filePath);
+            }
+        } else {
+            $reader = IOFactory::createReaderForFile($filePath);
+        }
+
         $reader->setReadDataOnly(true);
 
         $targetSheetNames = [];
         if (method_exists($reader, 'listWorksheetNames')) {
             $allNames = $reader->listWorksheetNames($filePath);
-            $combinedSheet = null;
-
-            foreach ($allNames as $name) {
-                $upper = strtoupper(trim($name));
-                if ($upper === 'GABUNGAN' || preg_match('/^JADWAL\s*GABUNGAN|ALL\s*LAYANAN/i', $upper)) {
-                    $combinedSheet = $name;
-                    break;
-                }
-            }
-
-            if ($combinedSheet !== null) {
-                $targetSheetNames = [$combinedSheet];
-            } else {
-                foreach ($allNames as $name) {
-                    $skip = false;
-                    foreach (self::SKIP_SHEET_PATTERNS as $pat) {
-                        if (preg_match($pat, trim($name))) {
-                            $skip = true;
-                            break;
-                        }
-                    }
-                    if (!$skip) {
-                        $targetSheetNames[] = $name;
-                    }
-                }
-            }
+            $targetSheetNames = $this->selectPrioritySheetNames($allNames);
 
             if (!empty($targetSheetNames) && method_exists($reader, 'setLoadSheetsOnly')) {
                 $reader->setLoadSheetsOnly($targetSheetNames);
@@ -918,7 +912,7 @@ class FinalScheduleImportService
         }
 
         // Batasi pembacaan hingga 80 kolom dan 2500 baris untuk mencegah bottleneck memori akibat format sel kosong hingga kolom XFD
-        if (method_exists($reader, 'setReadFilter')) {
+        if (method_exists($reader, 'setReadFilter') && interface_exists(IReadFilter::class)) {
             $reader->setReadFilter(new class implements IReadFilter {
                 public function readCell(string $columnAddress, int $row, string $worksheetName = ''): bool
                 {
@@ -967,6 +961,238 @@ class FinalScheduleImportService
         unset($spreadsheet);
 
         return $result;
+    }
+
+    /**
+     * Tentukan daftar nama sheet prioritas (dahulukan sheet GABUNGAN bila ada).
+     *
+     * @param string[] $allNames
+     * @return string[]
+     */
+    private function selectPrioritySheetNames(array $allNames): array
+    {
+        foreach ($allNames as $name) {
+            $upper = strtoupper(trim($name));
+            if ($upper === 'GABUNGAN' || preg_match('/^JADWAL\s*GABUNGAN|ALL\s*LAYANAN/i', $upper)) {
+                return [$name];
+            }
+        }
+
+        $targets = [];
+        foreach ($allNames as $name) {
+            $skip = false;
+            foreach (self::SKIP_SHEET_PATTERNS as $pat) {
+                if (preg_match($pat, trim($name))) {
+                    $skip = true;
+                    break;
+                }
+            }
+            if (!$skip) {
+                $targets[] = $name;
+            }
+        }
+
+        return $targets;
+    }
+
+    /**
+     * Reader .xlsx native berbasis ZipArchive + SimpleXML tanpa ketergantungan PhpSpreadsheet.
+     *
+     * @return array<int, array{name: string, rows: array<int, array<int, mixed>>}>
+     */
+    public function readXlsxSheetsNative(string $filePath): array
+    {
+        if (!class_exists(\ZipArchive::class)) {
+            throw new \RuntimeException('Ekstensi PHP zip tidak tersedia di server untuk membaca file .xlsx.');
+        }
+
+        $zip = new \ZipArchive();
+        if ($zip->open($filePath) !== true) {
+            throw new \RuntimeException('File .xlsx tidak dapat dibuka sebagai arsip ZIP yang valid.');
+        }
+
+        try {
+            // 1. Baca Shared Strings
+            $sharedStrings = [];
+            $sstContent = $zip->getFromName('xl/sharedStrings.xml');
+            if ($sstContent !== false) {
+                $sstXml = @simplexml_load_string($sstContent, 'SimpleXMLElement', LIBXML_NOCDATA);
+                if ($sstXml !== false) {
+                    foreach ($sstXml->si as $si) {
+                        if (isset($si->t)) {
+                            $sharedStrings[] = (string)$si->t;
+                        } elseif (isset($si->r)) {
+                            $buf = '';
+                            foreach ($si->r as $run) {
+                                $buf .= (string)($run->t ?? '');
+                            }
+                            $sharedStrings[] = $buf;
+                        } else {
+                            $sharedStrings[] = '';
+                        }
+                    }
+                }
+            }
+
+            // 2. Peta nama & lokasi sheet dari workbook.xml + workbook.xml.rels
+            $sheetEntries = [];
+            $wbContent = $zip->getFromName('xl/workbook.xml');
+            $relsContent = $zip->getFromName('xl/_rels/workbook.xml.rels');
+            if ($wbContent !== false && $relsContent !== false) {
+                $wbXml = @simplexml_load_string($wbContent, 'SimpleXMLElement', LIBXML_NOCDATA);
+                $relsXml = @simplexml_load_string($relsContent, 'SimpleXMLElement', LIBXML_NOCDATA);
+                if ($wbXml !== false && $relsXml !== false) {
+                    $relTargets = [];
+                    foreach ($relsXml->Relationship as $rel) {
+                        $id = (string)($rel['Id'] ?? '');
+                        $target = ltrim(str_replace('\\', '/', (string)($rel['Target'] ?? '')), '/');
+                        $target = preg_replace('#^(\.\./|\./)+#', '', $target);
+                        if ($id !== '' && $target !== '') {
+                            $relTargets[$id] = str_starts_with($target, 'xl/') ? $target : ('xl/' . $target);
+                        }
+                    }
+                    if (isset($wbXml->sheets->sheet)) {
+                        foreach ($wbXml->sheets->sheet as $sheetNode) {
+                            $sheetTitle = (string)($sheetNode['name'] ?? '');
+                            $rAttrs = $sheetNode->attributes('http://schemas.openxmlformats.org/officeDocument/2006/relationships');
+                            $rId = (string)($rAttrs['id'] ?? '');
+                            if ($rId !== '' && isset($relTargets[$rId])) {
+                                $sheetEntries[] = [
+                                    'name' => $sheetTitle ?: basename($relTargets[$rId]),
+                                    'path' => $relTargets[$rId],
+                                ];
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (empty($sheetEntries)) {
+                $paths = [];
+                for ($i = 0; $i < $zip->numFiles; $i++) {
+                    $name = $zip->getNameIndex($i);
+                    if (preg_match('#^xl/worksheets/sheet\d+\.xml$#i', $name)) {
+                        $paths[] = $name;
+                    }
+                }
+                natsort($paths);
+                foreach ($paths as $idx => $p) {
+                    $sheetEntries[] = ['name' => 'Sheet ' . ($idx + 1), 'path' => $p];
+                }
+            } else {
+                $priorityNames = $this->selectPrioritySheetNames(array_column($sheetEntries, 'name'));
+                if (!empty($priorityNames)) {
+                    $allowed = array_flip($priorityNames);
+                    $filtered = array_values(array_filter(
+                        $sheetEntries,
+                        fn($e) => isset($allowed[$e['name']])
+                    ));
+                    if (!empty($filtered)) {
+                        $sheetEntries = $filtered;
+                    }
+                }
+            }
+
+            // 3. Parse worksheet target (maks 2500 baris & 80 kolom)
+            $result = [];
+            foreach ($sheetEntries as $entry) {
+                $wsContent = $zip->getFromName($entry['path']);
+                if ($wsContent === false) {
+                    continue;
+                }
+                $wsXml = @simplexml_load_string($wsContent, 'SimpleXMLElement', LIBXML_NOCDATA);
+                if ($wsXml === false || !isset($wsXml->sheetData->row)) {
+                    continue;
+                }
+
+                $rows = [];
+                foreach ($wsXml->sheetData->row as $rowNode) {
+                    $rIdx = isset($rowNode['r']) ? max(0, ((int)$rowNode['r']) - 1) : count($rows);
+                    if ($rIdx >= 2500) {
+                        break;
+                    }
+                    while (count($rows) < $rIdx) {
+                        $rows[] = [];
+                    }
+
+                    $rowArr = [];
+                    $cursor = 0;
+                    foreach ($rowNode->c as $cellNode) {
+                        $ref = (string)($cellNode['r'] ?? '');
+                        if ($ref !== '' && preg_match('/^([A-Z]+)\d+$/i', $ref, $m)) {
+                            $cIdx = $this->excelColLettersToIndex($m[1]);
+                        } else {
+                            $cIdx = $cursor;
+                        }
+                        $cursor = $cIdx + 1;
+                        if ($cIdx >= 80) {
+                            continue;
+                        }
+
+                        $type = (string)($cellNode['t'] ?? '');
+                        if ($type === 's') {
+                            $val = $sharedStrings[(int)$cellNode->v] ?? '';
+                        } elseif ($type === 'inlineStr') {
+                            if (isset($cellNode->is->t)) {
+                                $val = (string)$cellNode->is->t;
+                            } elseif (isset($cellNode->is->r)) {
+                                $val = '';
+                                foreach ($cellNode->is->r as $run) {
+                                    $val .= (string)($run->t ?? '');
+                                }
+                            } else {
+                                $val = '';
+                            }
+                        } elseif ($type === 'b') {
+                            $val = ((string)($cellNode->v ?? '') === '1') ? 'TRUE' : 'FALSE';
+                        } elseif ($type === 'e') {
+                            $val = '';
+                        } elseif (isset($cellNode->v) && (string)$cellNode->v !== '') {
+                            $val = (string)$cellNode->v;
+                        } elseif (isset($cellNode->f)) {
+                            $val = '=' . (string)$cellNode->f;
+                        } else {
+                            $val = '';
+                        }
+
+                        $rowArr[$cIdx] = $val;
+                    }
+
+                    if (!empty($rowArr)) {
+                        $lastKey = max(array_keys($rowArr));
+                        $dense = [];
+                        for ($k = 0; $k <= $lastKey; $k++) {
+                            $dense[] = $rowArr[$k] ?? '';
+                        }
+                        $rows[$rIdx] = $dense;
+                    } else {
+                        $rows[$rIdx] = [];
+                    }
+                }
+
+                if (count($rows) >= 2) {
+                    $result[] = [
+                        'name' => $entry['name'],
+                        'rows' => array_values($rows),
+                    ];
+                }
+            }
+
+            return $result;
+        } finally {
+            $zip->close();
+        }
+    }
+
+    private function excelColLettersToIndex(string $letters): int
+    {
+        $letters = strtoupper($letters);
+        $num = 0;
+        $len = strlen($letters);
+        for ($i = 0; $i < $len; $i++) {
+            $num = $num * 26 + (ord($letters[$i]) - ord('A') + 1);
+        }
+        return max(0, $num - 1);
     }
 
     /**
@@ -1260,7 +1486,12 @@ class FinalScheduleImportService
             $num = (float)$val;
             if ($num >= 35000 && $num <= 80000) {
                 try {
-                    return Carbon::instance(ExcelDate::excelToDateTimeObject($num));
+                    if (class_exists(ExcelDate::class)) {
+                        return Carbon::instance(ExcelDate::excelToDateTimeObject($num));
+                    }
+                    // Fallback tanpa PhpSpreadsheet (Excel 1900 date system: serial 25569 = 1970-01-01)
+                    $unixTs = (int)round(($num - 25569) * 86400);
+                    return Carbon::createFromTimestampUTC($unixTs);
                 } catch (\Throwable) {
                     return null;
                 }
