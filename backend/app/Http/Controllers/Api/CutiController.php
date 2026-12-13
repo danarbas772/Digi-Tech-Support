@@ -7,6 +7,7 @@ use App\Models\CutiKuota;
 use App\Models\CutiRequest;
 use App\Models\User;
 use App\Services\CutiRuleService;
+use App\Services\FinalScheduleImportService;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -19,8 +20,10 @@ class CutiController extends Controller
     private const AGENT_SUBMISSION_TYPES = ['CUTI_TAHUNAN', 'REQ_OFF', 'CTSK_MELAHIRKAN', 'CTSK_MENIKAH'];
     private const ALL_REQUEST_TYPES = ['REQ_OFF', 'CUTI_TAHUNAN', 'CTD', 'CTSK_MELAHIRKAN', 'CTSK_MENIKAH'];
 
-    public function __construct(private CutiRuleService $ruleService)
-    {
+    public function __construct(
+        private CutiRuleService $ruleService,
+        private FinalScheduleImportService $finalScheduleImportService
+    ) {
     }
 
     private function isQuotaCutiType(?string $requestType): bool
@@ -241,6 +244,177 @@ class CutiController extends Controller
         $kuota->save();
     }
 
+    private function getDailyCutiQuotaForLayanan(string $layanan, int $tahun, array $dates = [], ?string $excludeNormNama = null): array
+    {
+        $layananLabel = trim($layanan);
+        $normLayanan = $this->normalizeName($layananLabel);
+
+        // Hitung jumlah unik naker pada layanan target (gabungan CutiKuota tahun target & User aktif)
+        $uniqueNakers = [];
+        if ($normLayanan !== '') {
+            $kuotaNames = CutiKuota::where('tahun', $tahun)
+                ->whereRaw('LOWER(TRIM(layanan)) = ?', [$normLayanan])
+                ->pluck('nama');
+            foreach ($kuotaNames as $nm) {
+                $n = $this->normalizeName($nm);
+                if ($n !== '') {
+                    $uniqueNakers[$n] = true;
+                }
+            }
+
+            $userNames = User::whereRaw('LOWER(TRIM(jabatan)) = ?', [$normLayanan])
+                ->pluck('name');
+            foreach ($userNames as $nm) {
+                $n = $this->normalizeName($nm);
+                if ($n !== '') {
+                    $uniqueNakers[$n] = true;
+                }
+            }
+        }
+
+        $totalNaker = max(1, count($uniqueNakers));
+        // Hitung batas kuota cuti harian per layanan berdasarkan setting aktif (AUTO_RATIO / FIXED / UNLIMITED / override layanan)
+        $limitInfo = $this->ruleService->resolveDailyQuotaLimit($layananLabel, $totalNaker);
+        $isUnlimited = !empty($limitInfo['is_unlimited']);
+        $maxDaily = $limitInfo['max_daily'];
+
+        $dates = array_values(array_unique(array_filter(array_map('strval', $dates))));
+        sort($dates);
+
+        $byDate = [];
+        foreach ($dates as $d) {
+            $byDate[$d] = [
+                'used'         => 0,
+                'max'          => $maxDaily,
+                'remaining'    => $isUnlimited ? null : $maxDaily,
+                'is_full'      => false,
+                'is_unlimited' => $isUnlimited,
+            ];
+        }
+
+        if (empty($dates) || $normLayanan === '') {
+            return [
+                'layanan'        => $layananLabel,
+                'total_naker'    => $totalNaker,
+                'max_daily_cuti' => $maxDaily,
+                'mode'           => $limitInfo['mode'],
+                'is_unlimited'   => $isUnlimited,
+                'has_override'   => $limitInfo['has_override'],
+                'rule_label'     => $limitInfo['rule_label'],
+                'by_date'        => $byDate,
+            ];
+        }
+
+        $minDate = $dates[0];
+        $maxDate = end($dates);
+
+        $activeCutiReqs = CutiRequest::whereIn('status', ['PENDING', 'APPROVED_SESUAI', 'APPROVED_SWITCH'])
+            ->whereIn('request_type', self::QUOTA_CUTI_TYPES)
+            ->whereDate('start_date', '<=', $maxDate)
+            ->whereDate('end_date', '>=', $minDate)
+            ->get();
+
+        $dateLookup = array_flip($dates);
+        $occupiedNakersByDate = [];
+
+        foreach ($activeCutiReqs as $req) {
+            $reqNorm = $this->normalizeName($req->nama);
+            if ($reqNorm === '' || ($excludeNormNama !== null && $reqNorm === $excludeNormNama)) {
+                continue;
+            }
+            $reqNormLay = $this->normalizeName($req->layanan);
+            $belongsToLayanan = ($reqNormLay === $normLayanan) || isset($uniqueNakers[$reqNorm]);
+            if (!$belongsToLayanan) {
+                continue;
+            }
+
+            $preferApp = ($req->status !== 'PENDING');
+            foreach ($this->extractRequestDates($req, $preferApp) as $dStr) {
+                if (isset($dateLookup[$dStr])) {
+                    $occupiedNakersByDate[$dStr][$reqNorm] = true;
+                }
+            }
+        }
+
+        foreach ($dates as $d) {
+            $used = isset($occupiedNakersByDate[$d]) ? count($occupiedNakersByDate[$d]) : 0;
+            $remaining = $isUnlimited ? null : max(0, $maxDaily - $used);
+            $byDate[$d] = [
+                'used'         => $used,
+                'max'          => $maxDaily,
+                'remaining'    => $remaining,
+                'is_full'      => $isUnlimited ? false : ($used >= $maxDaily),
+                'is_unlimited' => $isUnlimited,
+            ];
+        }
+
+        return [
+            'layanan'        => $layananLabel,
+            'total_naker'    => $totalNaker,
+            'max_daily_cuti' => $maxDaily,
+            'mode'           => $limitInfo['mode'],
+            'is_unlimited'   => $isUnlimited,
+            'has_override'   => $limitInfo['has_override'],
+            'rule_label'     => $limitInfo['rule_label'],
+            'by_date'        => $byDate,
+        ];
+    }
+
+    /**
+     * Endpoint cek kuota cuti harian (1/10 per layanan) untuk tanggal-tanggal di bulan target.
+     */
+    public function dailyQuota(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        $isManager = $this->isCutiManager($user);
+        $period = $this->getSubmissionPeriodWib();
+
+        $month = max(1, min(12, (int)$request->input('month', $period['month'])));
+        $year = max(2020, min(2050, (int)$request->input('year', $period['year'])));
+
+        $targetLayanan = '';
+        $excludeNormNama = null;
+        if ($isManager) {
+            $targetLayanan = trim((string)$request->input('layanan', ''));
+            $reqNama = trim((string)$request->input('nama', ''));
+            if ($targetLayanan === '' && $reqNama !== '') {
+                $targetUser = $this->ruleService->resolveMatchedUser($reqNama);
+                $kuotaRow = $this->ensureKuotaForNaker($reqNama, $targetUser, null, $year);
+                $targetLayanan = trim((string)$kuotaRow->layanan);
+            }
+            if ($reqNama !== '') {
+                $excludeNormNama = $this->normalizeName($reqNama);
+            }
+        }
+
+        if ($targetLayanan === '') {
+            $selfKuota = $this->ensureKuotaForNaker($user->name, $user, null, $year);
+            $targetLayanan = trim((string)($selfKuota->layanan ?: $this->ruleService->resolveUserLayanan($user)));
+            $excludeNormNama = $excludeNormNama ?? $this->normalizeName($user->name);
+        }
+
+        $daysInMonth = Carbon::createFromDate($year, $month, 1)->daysInMonth;
+        $dates = [];
+        for ($d = 1; $d <= $daysInMonth; $d++) {
+            $dates[] = sprintf('%04d-%02d-%02d', $year, $month, $d);
+        }
+
+        $result = $this->getDailyCutiQuotaForLayanan($targetLayanan, $year, $dates, $excludeNormNama);
+
+        return response()->json([
+            'layanan'        => $result['layanan'],
+            'total_naker'    => $result['total_naker'],
+            'max_daily_cuti' => $result['max_daily_cuti'],
+            'mode'           => $result['mode'],
+            'is_unlimited'   => $result['is_unlimited'],
+            'has_override'   => $result['has_override'],
+            'rule_label'     => $result['rule_label'],
+            'year'           => $year,
+            'month'          => $month,
+            'dates'          => $result['by_date'],
+        ]);
+    }
+
     private function getTeamLeaderOptions(?int $tahun = null): array
     {
         $fromUsers = User::query()
@@ -314,6 +488,11 @@ class CutiController extends Controller
 
         if ($request->filled('layanan')) {
             $query->where('layanan', $request->input('layanan'));
+        }
+
+        $excludeCtd = $request->boolean('exclude_ctd', false) && !$request->filled('request_type');
+        if ($excludeCtd) {
+            $query->where('request_type', '!=', 'CTD');
         }
 
         if ($request->filled('status')) {
@@ -429,6 +608,11 @@ class CutiController extends Controller
             });
         }
 
+        $excludeCtd = $request->boolean('exclude_ctd', false) && !$request->filled('request_type');
+        if ($excludeCtd) {
+            $query->where('request_type', '!=', 'CTD');
+        }
+
         if ($request->filled('status')) {
             $st = $request->input('status');
             if ($st === 'APPROVED') {
@@ -467,6 +651,9 @@ class CutiController extends Controller
 
         // Status counts for badge counters
         $countsQuery = CutiRequest::query();
+        if ($excludeCtd) {
+            $countsQuery->where('request_type', '!=', 'CTD');
+        }
         if (!$isManager || $mineOnly) {
             $countsQuery->where(function ($q) use ($user, $norm) {
                 $q->where('user_id', $user->id);
@@ -719,6 +906,29 @@ class CutiController extends Controller
                 }
 
                 $newCutiDaysByYear[$targetYear] = $cumulativeNewCuti;
+
+                // Validasi batas kuota cuti harian per layanan berdasarkan aturan setting aktif (berlaku semua role naker)
+                $effectiveLayanan = trim((string)($kuota->layanan ?: $layananInput));
+                if ($effectiveLayanan !== '') {
+                    foreach ($this->groupDatesByYear($dates) as $yrKey => $yrDates) {
+                        $dailyInfo = $this->getDailyCutiQuotaForLayanan($effectiveLayanan, (int)$yrKey, $yrDates, $normNama);
+                        $fullDates = [];
+                        foreach ($dailyInfo['by_date'] as $dStr => $slotStat) {
+                            if (!empty($slotStat['is_full'])) {
+                                $fullDates[] = $dStr;
+                            }
+                        }
+                        if (!empty($fullDates)) {
+                            $firstFull = $fullDates[0];
+                            $stat = $dailyInfo['by_date'][$firstFull];
+                            return response()->json([
+                                'message'     => "Kuota CUTI tgl tsb Penuh ({$firstFull}: {$stat['used']}/{$stat['max']} naker untuk layanan {$dailyInfo['layanan']}). Batas maksimal cuti harian sudah terlampaui, silakan pilih tanggal lain.",
+                                'full_dates'  => $fullDates,
+                                'daily_quota' => $dailyInfo,
+                            ], 422);
+                        }
+                    }
+                }
             }
 
             $preparedItems[] = [
@@ -990,6 +1200,11 @@ class CutiController extends Controller
         try {
             $wasApproved = in_array($cutiRequest->status, ['APPROVED_SESUAI', 'APPROVED_SWITCH'], true);
             $prevDates = $wasApproved ? $this->extractRequestDates($cutiRequest, true) : [];
+            $existingCompanyNotes = (string)($cutiRequest->company_notes ?? '');
+            $prevFinalCode = null;
+            if ($cutiRequest->request_type === 'CTD' && preg_match('/\[FINAL_PREV_SHIFT:([^\]]*)\]/', $existingCompanyNotes, $mPrev)) {
+                $prevFinalCode = trim((string)$mPrev[1]);
+            }
 
             $cutiRequest->status = 'CANCELLED';
             $cutiRequest->dates_approved = null;
@@ -1014,6 +1229,17 @@ class CutiController extends Controller
             if ($transitionError !== null) {
                 DB::rollBack();
                 return response()->json(['message' => $transitionError], 422);
+            }
+
+            if ($cutiRequest->request_type === 'CTD' && $wasApproved) {
+                foreach ($prevDates as $ctdDate) {
+                    $this->finalScheduleImportService->revertCtdOnFinalScheduleEntries(
+                        (string)$cutiRequest->nama,
+                        $cutiRequest->user_id,
+                        (string)$ctdDate,
+                        $prevFinalCode
+                    );
+                }
             }
 
             DB::commit();
@@ -1095,7 +1321,15 @@ class CutiController extends Controller
             $monthDiff = $this->buildMonthCountMap([$tanggal]);
             $this->applyKuotaDelta($kuota, 1, 1, $monthDiff);
 
-            // Catat ke cuti_requests sebagai CTD tercatat
+            // Terapkan CTD langsung ke Jadwal Bulanan (Jadwal Final) yang sudah diunggah DC
+            $finalSync = $this->finalScheduleImportService->applyShiftCodeOverrideForNaker(
+                $kuota->nama,
+                $kuota->user_id,
+                $tanggal,
+                'CTD'
+            );
+
+            // Catat audit CTD ke cuti_requests (insidental hari-H, bukan untuk Jadwal Matriks & Request)
             CutiRequest::create([
                 'user_id'             => $kuota->user_id ?: $currentUser->id,
                 'nama'                => $kuota->nama,
@@ -1111,7 +1345,10 @@ class CutiController extends Controller
                 'ketepatan_hadir_pct' => $kuota->ketepatan_hadir_pct,
                 'late_minutes'        => $kuota->total_late_minutes,
                 'status'              => 'APPROVED_SESUAI',
-                'switch_notes'        => 'CTD langsung memotong jatah cuti tahunan.',
+                'switch_notes'        => 'CTD insidental hari-H: memotong kuota tahunan & memperbarui Jadwal Bulanan.',
+                'company_notes'       => !empty($finalSync['updated'])
+                    ? '[FINAL_PREV_SHIFT:' . ($finalSync['previous_code'] ?? '') . ']'
+                    : null,
                 'approved_by'         => $currentUser->id,
                 'approved_at'         => now(),
             ]);
@@ -1122,9 +1359,16 @@ class CutiController extends Controller
             return response()->json(['message' => 'Gagal mencatat CTD: ' . $e->getMessage()], 422);
         }
 
+        $msg = !empty($finalSync['updated'])
+            ? "CTD untuk {$kuota->nama} pada tanggal {$tanggal} berhasil dicatat dan otomatis mengubah Jadwal Bulanan menjadi CTD (Sisa cuti sekarang: {$kuota->sisa_cuti} hari)."
+            : "CTD untuk {$kuota->nama} pada tanggal {$tanggal} berhasil dicatat. Sisa cuti tahunan terpotong 1 hari (Sisa sekarang: {$kuota->sisa_cuti} hari) dan akan otomatis tampil di Jadwal Bulanan saat Jadwal Final periode terkait tersedia.";
+
         return response()->json([
-            'message' => "CTD untuk {$kuota->nama} pada tanggal {$tanggal} berhasil dicatat. Sisa cuti tahunan terpotong 1 hari (Sisa sekarang: {$kuota->sisa_cuti} hari).",
-            'data'    => $kuota,
+            'message'                => $msg,
+            'data'                   => $kuota,
+            'final_schedule_updated' => !empty($finalSync['updated']),
+            'previous_shift'         => $finalSync['previous_code'] ?? null,
+            'final_schedule_title'   => $finalSync['schedule_title'] ?? null,
         ], 201);
     }
 
@@ -1229,8 +1473,9 @@ class CutiController extends Controller
             ];
         }
 
-        // Query CutiRequest overlapping with this month
+        // Query CutiRequest overlapping with this month (exclude CTD insidental karena output CTD masuk ke Jadwal Bulanan)
         $reqQuery = CutiRequest::query()
+            ->where('request_type', '!=', 'CTD')
             ->where(function ($q) use ($dtStart, $dtEnd) {
                 $q->whereBetween('start_date', [$dtStart->format('Y-m-d'), $dtEnd->format('Y-m-d')])
                   ->orWhereBetween('end_date', [$dtStart->format('Y-m-d'), $dtEnd->format('Y-m-d')])
@@ -2008,11 +2253,20 @@ class CutiController extends Controller
         $ineligible = $ineligibleRows->count();
         $customCount = $all->filter(fn($c) => $c->custom_hak_cuti !== null && (int)$c->hak_cuti > 0 && (int)$c->custom_hak_cuti !== (int)$rules['annual_quota'])->count();
         $missingTmt = $all->filter(fn($c) => empty($c->join_date))->count();
+        $layanans = $all->pluck('layanan')
+            ->merge(User::query()->pluck('jabatan'))
+            ->map(fn($l) => $this->ruleService->normalizeLayananKey((string)$l))
+            ->filter(fn($l) => $l !== '')
+            ->unique()
+            ->sort()
+            ->values()
+            ->all();
 
         return response()->json([
             'tahun'             => $tahun,
             'submission_period' => $period,
             'rules'             => $rules,
+            'layanans'          => $layanans,
             'summary'           => [
                 'total_naker'       => $total,
                 'eligible_count'    => $total - $ineligible,
@@ -2042,6 +2296,11 @@ class CutiController extends Controller
             'submission_window_start_day' => ['sometimes', 'integer', 'min:1', 'max:31'],
             'submission_window_end_day'   => ['sometimes', 'integer', 'min:1', 'max:31'],
             'submission_window_mode'      => ['sometimes', 'string', 'in:SCHEDULED,OPEN,CLOSED'],
+            'daily_quota_mode'            => ['sometimes', 'string', 'in:AUTO_RATIO,FIXED,UNLIMITED'],
+            'daily_quota_fixed_max'       => ['sometimes', 'integer', 'min:1', 'max:100'],
+            'daily_quota_ratio_divisor'   => ['sometimes', 'integer', 'min:1', 'max:100'],
+            'daily_quota_by_layanan'      => ['nullable', 'array'],
+            'daily_quota_by_layanan.*'    => ['nullable', 'integer', 'min:0', 'max:100'],
         ]);
 
         if (empty($validated)) {

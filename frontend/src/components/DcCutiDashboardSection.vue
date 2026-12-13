@@ -480,11 +480,11 @@ function renderTrendLineChart() {
     datasets.push({
       label: 'Request OFF / Libur (Hari)',
       data: offDays,
-      borderColor: '#0284c7',
-      backgroundColor: 'rgba(14, 165, 233, 0.06)',
+      borderColor: '#0f172a',
+      backgroundColor: 'rgba(15, 23, 42, 0.06)',
       borderWidth: 2,
       borderDash: [3, 3],
-      pointBackgroundColor: '#0284c7',
+      pointBackgroundColor: '#0f172a',
       pointRadius: 3,
       fill: false,
       tension: 0.28,
@@ -1512,7 +1512,7 @@ onBeforeUnmount(() => {
   font-size: 0.7rem;
   font-weight: 800;
 }
-.tag-l { background: #e0f2fe; color: #0369a1; }
+.tag-l { background: #000000; color: #ffffff; }
 .tag-cuti { background: #ede9fe; color: #6d28d9; }
 .tag-ctd { background: #ffe4e6; color: #be123c; }
 .tag-ctsk { background: #d1fae5; color: #047857; }

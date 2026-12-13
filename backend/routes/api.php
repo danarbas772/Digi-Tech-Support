@@ -33,10 +33,12 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::middleware('role:Agent|TS|Admin|SPV|DC,sanctum')->group(function () {
         // Monitoring Cuti: Rekap, List Requests, & Input Permohonan Cuti/Req OFF
         Route::get('/cuti/settings', [\App\Http\Controllers\Api\CutiController::class, 'getSettings']);
+        Route::get('/cuti/daily-quota', [\App\Http\Controllers\Api\CutiController::class, 'dailyQuota']);
         Route::get('/cuti/rekap', [\App\Http\Controllers\Api\CutiController::class, 'rekap']);
         Route::get('/cuti/requests', [\App\Http\Controllers\Api\CutiController::class, 'listRequests']);
         Route::get('/cuti/schedule-matrix', [\App\Http\Controllers\Api\CutiController::class, 'scheduleMatrix']);
         Route::get('/cuti/final-schedules', [\App\Http\Controllers\Api\CutiFinalScheduleController::class, 'index']);
+        Route::get('/cuti/final-schedules/matrix', [\App\Http\Controllers\Api\CutiFinalScheduleController::class, 'matrix']);
         Route::post('/cuti/requests', [\App\Http\Controllers\Api\CutiController::class, 'storeRequest']);
         Route::post('/cuti/requests/{cutiRequest}/cancel', [\App\Http\Controllers\Api\CutiController::class, 'cancelRequest']);
 
@@ -51,6 +53,7 @@ Route::middleware('auth:sanctum')->group(function () {
         // Dashboard Statistik Digi DC (khusus DC / SPV / Admin)
         Route::get('/cuti/dc-dashboard', [\App\Http\Controllers\Api\CutiController::class, 'dcDashboard']);
         // Upload & Hapus Jadwal Final (khusus DC / SPV / Admin)
+        Route::post('/cuti/final-schedules/preview', [\App\Http\Controllers\Api\CutiFinalScheduleController::class, 'preview']);
         Route::post('/cuti/final-schedules', [\App\Http\Controllers\Api\CutiFinalScheduleController::class, 'store']);
         Route::delete('/cuti/final-schedules/{finalSchedule}', [\App\Http\Controllers\Api\CutiFinalScheduleController::class, 'destroy']);
         // Setting Kuota & Rules Kelayakan Cuti + TMT Naker & Profil Operasional

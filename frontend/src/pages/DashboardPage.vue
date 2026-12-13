@@ -89,7 +89,11 @@ watch(summary, async (newVal) => {
   }
 });
 
-onMounted(fetchSummary);
+onMounted(() => {
+  if (!isDcPrimary.value) {
+    fetchSummary();
+  }
+});
 </script>
 
 <template>
@@ -119,10 +123,22 @@ onMounted(fetchSummary);
     </div>
 
     <!-- Dashboard Digi DC: tampil di paling atas untuk akun DC -->
-    <DcCutiDashboardSection v-if="isDcPrimary" />
+    <template v-if="isDcPrimary">
+      <div class="dash-section-divider">
+        <span class="dash-sec-pill">📊 MODUL DIGI DC &bull; ANALITIK CUTI</span>
+        <span class="dash-sec-line"></span>
+      </div>
+      <DcCutiDashboardSection />
+    </template>
 
-    <!-- Status Stats -->
-    <div class="dash-stats-grid">
+    <template v-if="!isDcPrimary">
+      <div class="dash-section-divider">
+        <span class="dash-sec-pill">📋 LAPORAN GANGGUAN &amp; INSIDEN</span>
+        <span class="dash-sec-line"></span>
+      </div>
+
+      <!-- Status Stats -->
+      <div class="dash-stats-grid">
       <template v-if="loading">
         <div v-for="i in 6" :key="i" class="dash-stat-skeleton"></div>
       </template>
@@ -230,12 +246,25 @@ onMounted(fetchSummary);
       </div>
 
     </div>
+    </template>
 
     <!-- Cuti, Saldo & Jadwal untuk TS (karena menu Cuti & OFF hanya menampilkan form) -->
-    <NakerCutiDashboardSection v-if="auth.hasRole('TS')" />
+    <template v-if="auth.hasRole('TS')">
+      <div class="dash-section-divider">
+        <span class="dash-sec-pill">🗓️ CUTI &amp; JADWAL TS</span>
+        <span class="dash-sec-line"></span>
+      </div>
+      <NakerCutiDashboardSection />
+    </template>
 
     <!-- Dashboard Digi DC untuk Admin / SPV -->
-    <DcCutiDashboardSection v-if="canSeeDcDashboard && !isDcPrimary" />
+    <template v-if="canSeeDcDashboard && !isDcPrimary">
+      <div class="dash-section-divider">
+        <span class="dash-sec-pill">📊 ANALITIK CUTI &amp; REQUEST OFF (DIGI DC)</span>
+        <span class="dash-sec-line"></span>
+      </div>
+      <DcCutiDashboardSection />
+    </template>
 
   </section>
 </template>
@@ -421,6 +450,28 @@ onMounted(fetchSummary);
   margin: 0;
   font-size: 0.95rem;
   color: #64748b;
+}
+
+.dash-section-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 4px 0 -2px;
+}
+.dash-sec-pill {
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: #1e293b;
+  background: #e2e8f0;
+  padding: 4px 12px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.dash-sec-line {
+  flex: 1;
+  height: 1.5px;
+  background: linear-gradient(90deg, #cbd5e1 0%, transparent 100%);
 }
 
 @media (max-width: 768px) {

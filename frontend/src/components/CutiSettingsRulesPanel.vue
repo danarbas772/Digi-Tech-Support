@@ -19,9 +19,18 @@ const rulesForm = ref({
   submission_window_start_day: 5,
   submission_window_end_day: 10,
   submission_window_mode: 'SCHEDULED',
+  daily_quota_mode: 'AUTO_RATIO',
+  daily_quota_fixed_max: 5,
+  daily_quota_ratio_divisor: 10,
+  daily_quota_by_layanan: {},
 });
 const submissionPeriodInfo = ref(null);
 const savingWindow = ref(false);
+const savingDailyQuota = ref(false);
+const settingsLayanans = ref([]);
+const newOverrideLayanan = ref('');
+const newOverrideMax = ref(5);
+const showPerLayananOverrides = ref(false);
 
 const settingsSummary = ref({
   total_naker: 0,
@@ -69,6 +78,55 @@ const tenureLabelShort = computed(() => {
   return `${rem} Bln`;
 });
 
+const allLayananOptions = computed(() => {
+  const merged = new Set([
+    ...(settingsLayanans.value || []),
+    ...(layanansList.value || []),
+    ...Object.keys(rulesForm.value.daily_quota_by_layanan || {}),
+  ].map(v => String(v || '').trim().toUpperCase()).filter(Boolean));
+  return Array.from(merged).sort();
+});
+
+const dailyQuotaOverridesEntries = computed(() =>
+  Object.entries(rulesForm.value.daily_quota_by_layanan || {}).sort(([a], [b]) => a.localeCompare(b))
+);
+
+const dailyQuotaStatusPill = computed(() => {
+  const mode = rulesForm.value.daily_quota_mode || 'AUTO_RATIO';
+  if (mode === 'UNLIMITED') return '🟢 Tanpa Batas Harian';
+  if (mode === 'FIXED') return `🛑 Maks ${rulesForm.value.daily_quota_fixed_max || 5} Org / Hari / Layanan`;
+  return `📐 Rasio 1/${rulesForm.value.daily_quota_ratio_divisor || 10} Naker / Layanan`;
+});
+
+const dailyQuotaHelperText = computed(() => {
+  const mode = rulesForm.value.daily_quota_mode || 'AUTO_RATIO';
+  if (mode === 'UNLIMITED') {
+    return 'Tidak ada pembatasan jumlah orang per hari per layanan. Agent bebas memilih tanggal selama saldo cuti mencukupi.';
+  }
+  if (mode === 'FIXED') {
+    const maks = Math.max(1, Number(rulesForm.value.daily_quota_fixed_max || 5));
+    return `Maksimal ${maks} orang per layanan per tanggal. Contoh: jika sudah ada ${maks} orang mengajukan cuti di 1 layanan pada tgl 5, pengajuan berikutnya di tanggal tersebut otomatis ditolak dengan alert batas terlampaui.`;
+  }
+  const div = Math.max(1, Number(rulesForm.value.daily_quota_ratio_divisor || 10));
+  return `Batas maksimal cuti harian dihitung otomatis 1/${div} dari total naker di setiap layanan (minimal 1 orang/hari). Jika sudah penuh, tanggal otomatis diblokir.`;
+});
+
+function hydrateDailyRules(rules) {
+  if (!rules) return;
+  rulesForm.value.daily_quota_mode = rules.daily_quota_mode || 'AUTO_RATIO';
+  rulesForm.value.daily_quota_fixed_max = rules.daily_quota_fixed_max ?? 5;
+  rulesForm.value.daily_quota_ratio_divisor = rules.daily_quota_ratio_divisor ?? 10;
+  const rawOverrides = rules.daily_quota_by_layanan;
+  const cleanOverrides =
+    rawOverrides && typeof rawOverrides === 'object' && !Array.isArray(rawOverrides)
+      ? { ...rawOverrides }
+      : {};
+  rulesForm.value.daily_quota_by_layanan = cleanOverrides;
+  if (Object.keys(cleanOverrides).length > 0) {
+    showPerLayananOverrides.value = true;
+  }
+}
+
 async function fetchData() {
   loading.value = true;
   errorMsg.value = '';
@@ -94,6 +152,10 @@ async function fetchData() {
       rulesForm.value.submission_window_start_day = settingsRes.data.rules.submission_window_start_day ?? 5;
       rulesForm.value.submission_window_end_day = settingsRes.data.rules.submission_window_end_day ?? 10;
       rulesForm.value.submission_window_mode = settingsRes.data.rules.submission_window_mode || 'SCHEDULED';
+      hydrateDailyRules(settingsRes.data.rules);
+    }
+    if (Array.isArray(settingsRes.data?.layanans)) {
+      settingsLayanans.value = settingsRes.data.layanans;
     }
     if (settingsRes.data?.submission_period) {
       submissionPeriodInfo.value = settingsRes.data.submission_period;
@@ -179,6 +241,54 @@ async function saveSubmissionWindow(overrideMode = null) {
   } finally {
     savingWindow.value = false;
   }
+}
+
+async function saveDailyQuotaSettings(customSuccessMsg = '') {
+  savingDailyQuota.value = true;
+  errorMsg.value = '';
+  successMsg.value = '';
+  const fixedMax = Math.max(1, Math.min(100, Number(rulesForm.value.daily_quota_fixed_max || 5)));
+  const ratioDiv = Math.max(1, Math.min(100, Number(rulesForm.value.daily_quota_ratio_divisor || 10)));
+  const mode = rulesForm.value.daily_quota_mode || 'AUTO_RATIO';
+  try {
+    const { data } = await api.post('/cuti/settings', {
+      daily_quota_mode: mode,
+      daily_quota_fixed_max: fixedMax,
+      daily_quota_ratio_divisor: ratioDiv,
+      daily_quota_by_layanan: { ...(rulesForm.value.daily_quota_by_layanan || {}) },
+    });
+    if (data?.rules) {
+      hydrateDailyRules(data.rules);
+    }
+    successMsg.value = customSuccessMsg || 'Batas maksimal pengajuan cuti harian berhasil disimpan.';
+    emit('updated');
+  } catch (err) {
+    errorMsg.value = err.response?.data?.message || 'Gagal menyimpan batas maksimal cuti harian.';
+  } finally {
+    savingDailyQuota.value = false;
+  }
+}
+
+async function addLayananDailyOverride() {
+  const layKey = String(newOverrideLayanan.value || '').trim().toUpperCase();
+  const maxVal = Math.max(1, Math.min(100, Number(newOverrideMax.value || 1)));
+  if (!layKey) {
+    errorMsg.value = 'Pilih layanan terlebih dahulu untuk menetapkan batas khusus.';
+    return;
+  }
+  rulesForm.value.daily_quota_by_layanan = {
+    ...(rulesForm.value.daily_quota_by_layanan || {}),
+    [layKey]: maxVal,
+  };
+  newOverrideLayanan.value = '';
+  await saveDailyQuotaSettings(`Batas cuti khusus layanan ${layKey} (${maxVal} orang/hari) berhasil disimpan.`);
+}
+
+async function removeLayananDailyOverride(layKey) {
+  const next = { ...(rulesForm.value.daily_quota_by_layanan || {}) };
+  delete next[layKey];
+  rulesForm.value.daily_quota_by_layanan = next;
+  await saveDailyQuotaSettings(`Batas khusus layanan ${layKey} dihapus (kembali mengikuti aturan global).`);
 }
 
 async function markQuickBelowOneYear() {
@@ -466,6 +576,108 @@ defineExpose({ fetchData });
           </button>
         </div>
       </form>
+    </section>
+
+    <!-- 1C. Pengaturan Batas Maksimal Pengajuan Cuti Harian Per Layanan -->
+    <section class="sq-window-card sq-daily-limit-card">
+      <div class="sq-window-head">
+        <div>
+          <h3 class="sq-window-title">
+            🚦 Batas Maksimal Pengajuan Cuti Harian Per Layanan
+          </h3>
+          <p class="sq-window-sub">
+            {{ dailyQuotaHelperText }}
+          </p>
+        </div>
+        <span
+          class="sq-win-status-pill"
+          :class="rulesForm.daily_quota_mode === 'UNLIMITED' ? 'is-open' : 'is-limit-active'"
+        >
+          {{ dailyQuotaStatusPill }}
+        </span>
+      </div>
+
+      <form @submit.prevent="saveDailyQuotaSettings()" class="sq-window-controls">
+        <div class="sq-rule-item">
+          <label class="sq-inline-label">Aturan Batas Harian:</label>
+          <select v-model="rulesForm.daily_quota_mode" class="sq-mode-select">
+            <option value="FIXED">Batas Maksimal Tetap (Orang/Hari/Layanan)</option>
+            <option value="AUTO_RATIO">Rasio Otomatis (1 / N dari Total Naker)</option>
+            <option value="UNLIMITED">Tanpa Batas Harian</option>
+          </select>
+        </div>
+
+        <div v-if="rulesForm.daily_quota_mode === 'FIXED'" class="sq-rule-item">
+          <label class="sq-inline-label">Maksimal Cuti / Hari:</label>
+          <div class="sq-inline-input-group">
+            <input v-model.number="rulesForm.daily_quota_fixed_max" type="number" min="1" max="100" class="sq-num-input" required />
+            <span class="sq-unit">Org / Layanan</span>
+          </div>
+        </div>
+
+        <div v-else-if="rulesForm.daily_quota_mode === 'AUTO_RATIO'" class="sq-rule-item">
+          <label class="sq-inline-label">Pembagi Rasio (1 / N):</label>
+          <div class="sq-inline-input-group">
+            <input v-model.number="rulesForm.daily_quota_ratio_divisor" type="number" min="1" max="100" class="sq-num-input" required />
+            <span class="sq-unit">Naker (min 1)</span>
+          </div>
+        </div>
+
+        <button type="submit" class="sq-btn-primary" :disabled="savingDailyQuota">
+          {{ savingDailyQuota ? 'Menyimpan...' : 'Simpan Batas Cuti' }}
+        </button>
+
+        <button
+          type="button"
+          class="sq-quick-sched-btn"
+          @click="showPerLayananOverrides = !showPerLayananOverrides"
+        >
+          {{ showPerLayananOverrides ? '▲ Tutup Batas Per Layanan' : `⚙️ Atur Per Layanan (${dailyQuotaOverridesEntries.length})` }}
+        </button>
+      </form>
+
+      <div v-if="showPerLayananOverrides" class="sq-layanan-override-box">
+        <div class="sq-override-head">
+          <span class="sq-override-title">Aturan Khusus Per Layanan (Opsional — menimpa aturan global di atas)</span>
+        </div>
+
+        <div class="sq-override-add-row">
+          <select v-model="newOverrideLayanan" class="sq-mode-select sq-override-select">
+            <option value="">-- Pilih Layanan --</option>
+            <option v-for="lay in allLayananOptions" :key="lay" :value="lay">{{ lay }}</option>
+          </select>
+          <div class="sq-inline-input-group">
+            <input v-model.number="newOverrideMax" type="number" min="1" max="100" class="sq-num-input" />
+            <span class="sq-unit">Org / Hari</span>
+          </div>
+          <button
+            type="button"
+            class="sq-quick-open-btn"
+            :disabled="savingDailyQuota || !newOverrideLayanan"
+            @click="addLayananDailyOverride"
+          >
+            + Terapkan Layanan
+          </button>
+        </div>
+
+        <div v-if="dailyQuotaOverridesEntries.length" class="sq-override-chips">
+          <div v-for="[layName, maxVal] in dailyQuotaOverridesEntries" :key="layName" class="sq-override-chip">
+            <span><strong>{{ layName }}</strong>: Maks {{ maxVal }} Org/Hari</span>
+            <button
+              type="button"
+              class="sq-override-remove"
+              :disabled="savingDailyQuota"
+              @click="removeLayananDailyOverride(layName)"
+              title="Hapus aturan khusus layanan ini"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+        <p v-else class="sq-override-empty">
+          Belum ada batas khusus per layanan. Semua layanan mengikuti aturan global di atas.
+        </p>
+      </div>
     </section>
 
     <!-- 2. Sorotan Utama: Naker Belum 1 Tahun / Belum Dapat Cuti -->
@@ -1028,6 +1240,82 @@ defineExpose({ fetchData });
   color: #1d4ed8;
 }
 .sq-quick-sched-btn:hover:not(:disabled) { background: #dbeafe; }
+
+.sq-daily-limit-card {
+  border-color: #fde68a;
+  background: linear-gradient(135deg, #ffffff 0%, #fffbeb 100%);
+}
+.sq-win-status-pill.is-limit-active {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fcd34d;
+}
+.sq-layanan-override-box {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.sq-override-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.sq-override-title {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #334155;
+}
+.sq-override-add-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+.sq-override-select {
+  min-width: 220px;
+}
+.sq-override-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.sq-override-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1e40af;
+  font-size: 0.76rem;
+}
+.sq-override-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: 50%;
+  background: #dbeafe;
+  color: #1e3a8a;
+  font-size: 0.7rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+.sq-override-remove:hover:not(:disabled) {
+  background: #fecaca;
+  color: #991b1b;
+}
+.sq-override-empty {
+  margin: 0;
+  font-size: 0.76rem;
+  color: #64748b;
+}
 
 /* 2. Spotlight Card */
 .sq-spotlight-card {

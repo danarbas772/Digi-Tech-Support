@@ -3,6 +3,13 @@ import { computed, onMounted, ref } from 'vue';
 import api from '../services/api';
 import { useAuthStore } from '../stores/auth';
 import ActionDialogModal from './ActionDialogModal.vue';
+import {
+  buildMonthWeeksFallback,
+  computeWeeklyDailySummary,
+  computeWeeklyRowCounts,
+  getFinalShiftBadgeClass,
+  getFinalShiftLabel,
+} from '../utils/finalScheduleHelper';
 
 const auth = useAuthStore();
 
@@ -73,6 +80,37 @@ const matrixData = ref({
     total_days_off: 0,
   },
   layanans: [],
+});
+
+// State khusus Tab "Matriks Tim" (Jadwal Final resmi yang diupload DC, ditampilkan per minggu)
+const finalMonth = ref(currentMonthDefault);
+const finalYear = ref(currentYearDefault);
+const finalWeekIndex = ref(1);
+const finalSearch = ref('');
+const finalTlFilter = ref('');
+const finalLoading = ref(false);
+const finalLoadedOnce = ref(false);
+const finalPendingWeekSelect = ref(null); // null | 'current' | 'first' | 'last'
+const initialFinalFallback = buildMonthWeeksFallback(currentYearDefault, currentMonthDefault);
+const finalData = ref({
+  has_schedule: false,
+  schedule: null,
+  available_periods: [],
+  month: currentMonthDefault,
+  year: currentYearDefault,
+  month_name: `${monthNamesFullId[currentMonthDefault - 1]} ${currentYearDefault}`,
+  days_in_month: initialFinalFallback.dates.length,
+  dates: initialFinalFallback.dates,
+  weeks: initialFinalFallback.weeks,
+  default_week_index: initialFinalFallback.defaultWeekIndex,
+  user_layanan: auth.userLayanan || '',
+  total_in_layanan: 0,
+  is_layanan_locked: true,
+  my_entry: null,
+  layanans: [],
+  team_leaders: [],
+  shift_codes: [],
+  nakers: [],
 });
 
 const myRequestsList = ref([]);
@@ -148,6 +186,49 @@ const monthOptions = monthNamesFullId.map((label, idx) => ({ value: idx + 1, lab
 
 const isMatrixCurrentMonth = computed(() => Number(matrixMonth.value) === currentMonthDefault && Number(matrixYear.value) === currentYearDefault);
 const isMatrixNextMonth = computed(() => Number(matrixMonth.value) === Number(submissionPeriod.value.month) && Number(matrixYear.value) === Number(submissionPeriod.value.year));
+
+const isFinalCurrentMonth = computed(() => Number(finalMonth.value) === currentMonthDefault && Number(finalYear.value) === currentYearDefault);
+const isFinalNextMonth = computed(() => Number(finalMonth.value) === Number(submissionPeriod.value.month) && Number(finalYear.value) === Number(submissionPeriod.value.year));
+
+const activeFinalWeek = computed(() => {
+  const weeks = finalData.value?.weeks || [];
+  return weeks.find(w => w.week_index === finalWeekIndex.value) || weeks[0] || null;
+});
+
+const activeFinalWeekDates = computed(() => {
+  const dates = finalData.value?.dates || [];
+  const days = activeFinalWeek.value?.days || [];
+  if (!days.length) return [];
+  const daySet = new Set(days);
+  return dates.filter(d => daySet.has(d.day));
+});
+
+const filteredFinalNakers = computed(() => {
+  let list = finalData.value?.nakers || [];
+  if (finalTlFilter.value) {
+    const tlTarget = finalTlFilter.value.trim().toLowerCase();
+    list = list.filter(nk => (nk.team_leader || '').trim().toLowerCase() === tlTarget);
+  }
+  const q = finalSearch.value.trim().toLowerCase();
+  if (q) {
+    list = list.filter(nk =>
+      (nk.nama || '').toLowerCase().includes(q)
+      || (nk.username_sip || '').toLowerCase().includes(q)
+      || (nk.team_leader || '').toLowerCase().includes(q)
+    );
+  }
+  return list;
+});
+
+const finalWeeklyDailySummary = computed(() => {
+  return computeWeeklyDailySummary(filteredFinalNakers.value, activeFinalWeekDates.value);
+});
+
+const myFinalWeekSummary = computed(() => {
+  const me = finalData.value?.my_entry;
+  if (!me || !activeFinalWeek.value) return null;
+  return computeWeeklyRowCounts(me.days || {}, activeFinalWeek.value.days || []);
+});
 
 const myMatrixRow = computed(() => {
   const nakers = matrixData.value?.nakers || [];
@@ -386,9 +467,117 @@ function jumpToNextMonth() {
   fetchScheduleMatrix();
 }
 
+async function fetchFinalTeamMatrix({ auto = false, weekMode = 'default' } = {}) {
+  finalLoading.value = true;
+  try {
+    const params = {
+      month: finalMonth.value,
+      year: finalYear.value,
+      auto: auto ? 1 : 0,
+    };
+    const { data } = await api.get('/cuti/final-schedules/matrix', { params });
+    if (data) {
+      finalData.value = data;
+      finalLoadedOnce.value = true;
+      if (data.month) finalMonth.value = Number(data.month);
+      if (data.year) finalYear.value = Number(data.year);
+
+      const weeks = data.weeks || [];
+      if (weekMode === 'last' && weeks.length > 0) {
+        finalWeekIndex.value = weeks[weeks.length - 1].week_index;
+      } else if (weekMode === 'first') {
+        finalWeekIndex.value = 1;
+      } else {
+        finalWeekIndex.value = Number(data.default_week_index) || 1;
+      }
+      finalTlFilter.value = '';
+    }
+  } catch (err) {
+    console.error('Failed to load final team schedule matrix:', err);
+  } finally {
+    finalLoading.value = false;
+    finalPendingWeekSelect.value = null;
+  }
+}
+
+function openTeamMatrixTab() {
+  scheduleViewTab.value = 'matrix';
+  if (!finalLoadedOnce.value) {
+    fetchFinalTeamMatrix({ auto: true });
+  }
+}
+
+function onFinalPeriodChanged() {
+  fetchFinalTeamMatrix({ auto: false, weekMode: 'default' });
+}
+
+function prevFinalMonth(weekMode = 'default') {
+  if (finalMonth.value <= 1) {
+    finalMonth.value = 12;
+    finalYear.value -= 1;
+  } else {
+    finalMonth.value -= 1;
+  }
+  fetchFinalTeamMatrix({ auto: false, weekMode });
+}
+
+function nextFinalMonth(weekMode = 'default') {
+  if (finalMonth.value >= 12) {
+    finalMonth.value = 1;
+    finalYear.value += 1;
+  } else {
+    finalMonth.value += 1;
+  }
+  fetchFinalTeamMatrix({ auto: false, weekMode });
+}
+
+function jumpToFinalCurrentMonth() {
+  finalMonth.value = currentMonthDefault;
+  finalYear.value = currentYearDefault;
+  fetchFinalTeamMatrix({ auto: false, weekMode: 'default' });
+}
+
+function jumpToFinalNextMonth() {
+  finalMonth.value = Number(submissionPeriod.value.month);
+  finalYear.value = Number(submissionPeriod.value.year);
+  fetchFinalTeamMatrix({ auto: false, weekMode: 'first' });
+}
+
+function jumpToUploadedPeriod(period) {
+  if (!period) return;
+  finalMonth.value = Number(period.bulan);
+  finalYear.value = Number(period.tahun);
+  fetchFinalTeamMatrix({ auto: false, weekMode: 'default' });
+}
+
+function selectPrevWeek() {
+  const weeks = finalData.value?.weeks || [];
+  if (finalWeekIndex.value > 1) {
+    finalWeekIndex.value -= 1;
+    return;
+  }
+  if (weeks.length > 0) {
+    prevFinalMonth('last');
+  }
+}
+
+function selectNextWeek() {
+  const weeks = finalData.value?.weeks || [];
+  if (finalWeekIndex.value < weeks.length) {
+    finalWeekIndex.value += 1;
+    return;
+  }
+  nextFinalMonth('first');
+}
+
+function jumpToCurrentWeek() {
+  jumpToFinalCurrentMonth();
+}
+
 function refreshAll() {
   fetchMyCutiRekap();
   fetchScheduleMatrix();
+  fetchFinalTeamMatrix({ auto: !finalLoadedOnce.value });
   fetchMyRequests();
 }
 
@@ -519,7 +708,7 @@ onMounted(() => {
             type="button"
             class="ncd-view-btn"
             :class="{ active: scheduleViewTab === 'matrix' }"
-            @click="scheduleViewTab = 'matrix'"
+            @click="openTeamMatrixTab"
           >
             📊 Matriks Tim
           </button>
@@ -533,8 +722,8 @@ onMounted(() => {
           </button>
         </div>
 
-        <!-- Navigasi Bulan & Status Filter (untuk Jadwal & Matriks) -->
-        <div v-if="scheduleViewTab !== 'requests'" class="ncd-month-controls">
+        <!-- Navigasi Bulan untuk Jadwal Saya (Pengajuan / ACC DC) -->
+        <div v-if="scheduleViewTab === 'calendar'" class="ncd-month-controls">
           <button type="button" class="ncd-nav-btn" @click="prevMonth" title="Bulan Sebelumnya">&larr;</button>
           <select v-model="matrixMonth" @change="onPeriodChanged" class="ncd-select-sm">
             <option v-for="m in monthOptions" :key="m.value" :value="m.value">{{ m.label }}</option>
@@ -565,10 +754,43 @@ onMounted(() => {
             Bulan Depan
           </button>
         </div>
+
+        <!-- Navigasi Bulan untuk Matriks Tim (Jadwal Final DC) -->
+        <div v-else-if="scheduleViewTab === 'matrix'" class="ncd-month-controls">
+          <button type="button" class="ncd-nav-btn" @click="prevFinalMonth('default')" title="Bulan Sebelumnya">&larr;</button>
+          <select v-model="finalMonth" @change="onFinalPeriodChanged" class="ncd-select-sm">
+            <option v-for="m in monthOptions" :key="'fm-' + m.value" :value="m.value">{{ m.label }}</option>
+          </select>
+          <input
+            v-model.number="finalYear"
+            @change="onFinalPeriodChanged"
+            type="number"
+            min="2020"
+            max="2050"
+            class="ncd-year-input"
+          />
+          <button type="button" class="ncd-nav-btn" @click="nextFinalMonth('default')" title="Bulan Berikutnya">&rarr;</button>
+          <button
+            type="button"
+            class="ncd-quick-btn"
+            :class="{ active: isFinalCurrentMonth }"
+            @click="jumpToFinalCurrentMonth"
+          >
+            Bulan Ini
+          </button>
+          <button
+            type="button"
+            class="ncd-quick-btn"
+            :class="{ active: isFinalNextMonth }"
+            @click="jumpToFinalNextMonth"
+          >
+            Bulan Depan
+          </button>
+        </div>
       </div>
 
-      <!-- Filter Status Jadwal (Hanya 1 baris ringkas: Status + Legenda/Rekap Bulan Ini) -->
-      <div v-if="scheduleViewTab !== 'requests'" class="ncd-status-bar">
+      <!-- Filter Status Jadwal (Khusus tab Jadwal Saya) -->
+      <div v-if="scheduleViewTab === 'calendar'" class="ncd-status-bar">
         <div class="ncd-status-pills">
           <button
             type="button"
@@ -588,13 +810,30 @@ onMounted(() => {
           </button>
         </div>
 
-        <div v-if="scheduleViewTab === 'calendar'" class="ncd-self-totals">
+        <div class="ncd-self-totals">
           <span class="st-pill st-l">OFF (L): <strong>{{ myMatrixRow?.total_l || 0 }}</strong></span>
           <span class="st-pill st-cuti">CUTI: <strong>{{ myMatrixRow?.total_cuti || 0 }}</strong></span>
           <span class="st-pill st-ctd">CTD: <strong>{{ myMatrixRow?.total_ctd || 0 }}</strong></span>
           <span class="st-pill st-ctsk">CTSK: <strong>{{ myMatrixRow?.total_ctsk || 0 }}</strong></span>
         </div>
-        <div v-else class="ncd-legend-mini">
+      </div>
+
+      <!-- Info Bar Jadwal Final (Khusus tab Matriks Tim) -->
+      <div v-else-if="scheduleViewTab === 'matrix'" class="ncd-status-bar">
+        <div class="ncd-final-meta-group">
+          <span class="ncd-final-badge">📅 Jadwal Final DC</span>
+          <span class="ncd-layanan-chip">
+            Layanan: <strong>{{ finalData.user_layanan || auth.userLayanan || '-' }}</strong>
+            <template v-if="finalData.has_schedule"> ({{ finalData.total_in_layanan || 0 }} Naker)</template>
+          </span>
+          <span v-if="finalData.schedule" class="ncd-final-doc-note" :title="finalData.schedule.original_filename">
+            {{ finalData.schedule.title }}
+          </span>
+        </div>
+
+        <div class="ncd-legend-mini">
+          <span class="leg-chip leg-shift">A–P / X: Shift</span>
+          <span class="leg-chip leg-tr">TR: Training</span>
           <span class="leg-chip leg-l">L: OFF</span>
           <span class="leg-chip leg-cuti">CUTI</span>
           <span class="leg-chip leg-ctd">CTD</span>
@@ -729,87 +968,227 @@ onMounted(() => {
         </div>
       </div>
 
-      <!-- TAB 3B: MATRIKS JADWAL TIM & LAYANAN -->
+      <!-- TAB 3B: MATRIKS JADWAL FINAL TIM (TAMPILAN PER MINGGU & ALL NAKER LAYANAN AGENT) -->
       <div v-else-if="scheduleViewTab === 'matrix'" class="ncd-matrix-wrap">
-        <div class="ncd-matrix-filters">
-          <select v-model="matrixLayanan" @change="onMatrixLayananChange" class="ncd-select-sm ncd-select-layanan">
-            <option value="">Semua Layanan</option>
-            <option v-for="lay in matrixData.layanans" :key="lay" :value="lay">{{ lay }}</option>
-          </select>
-          <input
-            v-model="matrixSearch"
-            @input="onMatrixSearchInput"
-            type="text"
-            placeholder="Cari nama naker..."
-            class="ncd-search-input"
-          />
-          <label class="ncd-only-req-chk">
-            <input type="checkbox" v-model="matrixOnlyRequested" @change="fetchScheduleMatrix" />
-            <span>Hanya yang mengajukan ({{ matrixData.summary?.total_naker_requesting || 0 }})</span>
-          </label>
+        <div v-if="finalLoading" class="ncd-loading-box">
+          Memuat jadwal final layanan {{ finalData.user_layanan || auth.userLayanan || '' }}...
         </div>
 
-        <div v-if="matrixLoading" class="ncd-loading-box">Memuat matriks jadwal tim...</div>
-        <div v-else-if="!matrixData.nakers || matrixData.nakers.length === 0" class="ncd-empty-hint">
-          Tidak ada data jadwal pada periode dan filter ini.
+        <div v-else-if="!finalData.has_schedule" class="ncd-empty-hint ncd-empty-final">
+          <div>
+            <strong>Belum ada Jadwal Final yang diunggah Desk Control untuk {{ finalData.month_name || `${monthNamesFullId[finalMonth - 1]} ${finalYear}` }}.</strong>
+            <p class="ncd-empty-sub">
+              Setelah DC mengunggah Jadwal Final pada menu Upload Jadwal Final, jadwal seluruh rekan satu layanan Anda akan tampil per minggu di sini untuk memudahkan tukar shift atau OFF.
+            </p>
+          </div>
+          <div v-if="finalData.available_periods?.length" class="ncd-period-jump-row">
+            <span>Periode jadwal final tersedia:</span>
+            <button
+              v-for="ap in finalData.available_periods"
+              :key="'ap-' + ap.tahun + '-' + ap.bulan"
+              type="button"
+              class="ncd-jump-period-btn"
+              @click="jumpToUploadedPeriod(ap)"
+            >
+              📅 Buka {{ ap.label }}
+            </button>
+          </div>
         </div>
-        <div v-else class="ncd-table-scroll">
-          <table class="ncd-matrix-table">
-            <thead>
-              <tr>
-                <th class="sticky-no">NO</th>
-                <th class="sticky-nama">NAMA &amp; LAYANAN</th>
-                <th
-                  v-for="d in matrixData.dates"
-                  :key="'mh-' + d.day"
-                  class="th-day"
-                  :class="{ 'is-wknd': d.is_weekend }"
-                >
-                  <div class="th-d-num">{{ d.day }}</div>
-                  <div class="th-d-name">{{ d.day_name }}</div>
-                </th>
-                <th class="th-sum sum-l">L</th>
-                <th class="th-sum sum-cuti">CUTI</th>
-                <th class="th-sum sum-ctd">CTD</th>
-                <th class="th-sum sum-ctsk">CTSK</th>
-                <th class="th-sum sum-tot">TOT</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="nk in matrixData.nakers"
-                :key="'mr-' + nk.nama"
-                :class="{ 'is-me': (nk.nama || '').trim().toLowerCase() === (myKuota?.nama || auth.user?.name || '').trim().toLowerCase() }"
+
+        <template v-else>
+          <!-- Ringkasan Jadwal Pribadi Minggu Aktif (Agar mudah membandingkan saat tukar shift / OFF) -->
+          <div v-if="finalData.my_entry && activeFinalWeek" class="ncd-my-week-strip">
+            <div class="mws-head">
+              <span class="mws-title">👤 Jadwal Anda — {{ activeFinalWeek.label }} ({{ activeFinalWeek.range_label }})</span>
+              <span v-if="myFinalWeekSummary" class="mws-stats">
+                Shift: <strong>{{ myFinalWeekSummary.shift }}</strong> &bull;
+                OFF (L): <strong>{{ myFinalWeekSummary.off }}</strong>
+                <template v-if="myFinalWeekSummary.cuti > 0"> &bull; Cuti: <strong>{{ myFinalWeekSummary.cuti }}</strong></template>
+              </span>
+            </div>
+            <div class="mws-days">
+              <div
+                v-for="d in activeFinalWeekDates"
+                :key="'mws-' + d.day"
+                class="mws-day-chip"
+                :class="{ 'is-today': d.is_today, 'is-wknd': d.is_weekend }"
               >
-                <td class="sticky-no">{{ nk.no }}</td>
-                <td class="sticky-nama">
-                  <div class="mn-name">{{ nk.nama }}</div>
-                  <div class="mn-lay">{{ nk.layanan || '-' }}</div>
-                </td>
-                <td
-                  v-for="d in matrixData.dates"
-                  :key="'mc-' + nk.nama + '-' + d.day"
-                  class="td-day"
-                  :class="{ 'is-wknd': d.is_weekend }"
-                  :title="nk.days?.[d.day] ? `${nk.nama} • ${d.date} • ${getRequestTypeLabel(nk.days[d.day].request_type)} (${getCellStatusText(nk.days[d.day])})` : ''"
+                <span class="mws-d-lbl">{{ d.day_name }} {{ d.day }}</span>
+                <span
+                  v-if="finalData.my_entry.days?.[d.day] || finalData.my_entry.days?.[String(d.day)]"
+                  class="fs-badge"
+                  :class="getFinalShiftBadgeClass(finalData.my_entry.days?.[d.day] || finalData.my_entry.days?.[String(d.day)])"
                 >
-                  <span
-                    v-if="nk.days?.[d.day]"
-                    class="m-pill"
-                    :class="[getPillClass(nk.days[d.day].request_type, nk.days[d.day].type), nk.days[d.day].company_approved ? 'is-actual' : '']"
+                  {{ finalData.my_entry.days?.[d.day] || finalData.my_entry.days?.[String(d.day)] }}
+                </span>
+                <span v-else class="mws-dash">-</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Navigasi Mingguan (Tampilan khusus per minggu) -->
+          <div class="ncd-week-bar">
+            <div class="ncd-week-pills">
+              <button
+                type="button"
+                class="ncd-week-arrow"
+                @click="selectPrevWeek"
+                title="Minggu Sebelumnya"
+              >
+                &larr;
+              </button>
+              <button
+                v-for="wk in finalData.weeks"
+                :key="'wk-' + wk.week_index"
+                type="button"
+                class="ncd-week-btn"
+                :class="{
+                  active: activeFinalWeek?.week_index === wk.week_index,
+                  'is-current': wk.is_current_week
+                }"
+                @click="finalWeekIndex = wk.week_index"
+              >
+                <span v-if="wk.is_current_week" class="wk-now-dot" title="Minggu Ini"></span>
+                <span>{{ wk.label }}</span>
+                <small>({{ wk.range_label }})</small>
+              </button>
+              <button
+                type="button"
+                class="ncd-week-arrow"
+                @click="selectNextWeek"
+                title="Minggu Berikutnya"
+              >
+                &rarr;
+              </button>
+            </div>
+
+            <button
+              type="button"
+              class="ncd-quick-btn"
+              :class="{ active: isFinalCurrentMonth && activeFinalWeek?.is_current_week }"
+              @click="jumpToCurrentWeek"
+            >
+              Minggu Ini
+            </button>
+          </div>
+
+          <!-- Filter Pencarian & Team Leader (All Naker pada Layanan Agent) -->
+          <div class="ncd-matrix-filters">
+            <input
+              v-model="finalSearch"
+              type="text"
+              placeholder="Cari nama rekan satu layanan / TL..."
+              class="ncd-search-input"
+            />
+            <select
+              v-if="finalData.team_leaders && finalData.team_leaders.length > 1"
+              v-model="finalTlFilter"
+              class="ncd-select-sm ncd-select-layanan"
+            >
+              <option value="">Semua Team Leader ({{ finalData.total_in_layanan || 0 }})</option>
+              <option v-for="tl in finalData.team_leaders" :key="'ftl-' + tl" :value="tl">TL: {{ tl }}</option>
+            </select>
+            <span class="ncd-team-counter">
+              Menampilkan <strong>{{ filteredFinalNakers.length }}</strong> dari <strong>{{ finalData.total_in_layanan || filteredFinalNakers.length }}</strong> naker ({{ finalData.user_layanan || '-' }})
+            </span>
+          </div>
+
+          <div v-if="filteredFinalNakers.length === 0" class="ncd-empty-hint">
+            <template v-if="!finalData.user_layanan">
+              Layanan akun Anda belum terhubung dengan data Jadwal Final ini. Hubungi Desk Control untuk sinkronisasi profil layanan.
+            </template>
+            <template v-else>
+              Tidak ada rekan kerja di layanan <strong>{{ finalData.user_layanan }}</strong> yang cocok dengan pencarian Anda.
+            </template>
+          </div>
+
+          <div v-else class="ncd-table-scroll">
+            <table class="ncd-matrix-table ncd-weekly-table">
+              <thead>
+                <tr>
+                  <th class="sticky-no">NO</th>
+                  <th class="sticky-nama">NAMA &amp; TEAM LEADER</th>
+                  <th
+                    v-for="d in activeFinalWeekDates"
+                    :key="'mh-' + d.day"
+                    class="th-day th-week-day"
+                    :class="{ 'is-wknd': d.is_weekend, 'is-today-col': d.is_today }"
                   >
-                    {{ getMatrixSymbol(nk.days[d.day]) }}
-                  </span>
-                </td>
-                <td class="td-sum text-sky">{{ nk.total_l || 0 }}</td>
-                <td class="td-sum text-purple">{{ nk.total_cuti || 0 }}</td>
-                <td class="td-sum text-rose">{{ nk.total_ctd || 0 }}</td>
-                <td class="td-sum text-ctsk">{{ nk.total_ctsk || 0 }}</td>
-                <td class="td-sum font-bold">{{ nk.total_off || 0 }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+                    <div class="th-d-num">
+                      {{ d.day }}
+                      <span v-if="d.is_today" class="th-today-tag">HARI INI</span>
+                    </div>
+                    <div class="th-d-name">{{ d.day_name }}</div>
+                  </th>
+                  <th class="th-sum sum-shift">SHIFT</th>
+                  <th class="th-sum sum-l">L</th>
+                  <th class="th-sum sum-cuti">CUTI</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="(nk, idx) in filteredFinalNakers"
+                  :key="'mr-' + nk.id"
+                  :class="{ 'is-me': nk.is_me }"
+                >
+                  <td class="sticky-no">{{ idx + 1 }}</td>
+                  <td class="sticky-nama">
+                    <div class="mn-name-row">
+                      <span class="mn-name">{{ nk.nama }}</span>
+                      <span v-if="nk.is_me" class="mn-me-badge">SAYA</span>
+                    </div>
+                    <div class="mn-lay">
+                      {{ nk.layanan || '-' }}
+                      <span v-if="nk.team_leader"> &bull; TL: {{ nk.team_leader }}</span>
+                    </div>
+                  </td>
+                  <td
+                    v-for="d in activeFinalWeekDates"
+                    :key="'mc-' + nk.id + '-' + d.day"
+                    class="td-day td-week-day"
+                    :class="{ 'is-wknd': d.is_weekend, 'is-today-col': d.is_today }"
+                    :title="`${nk.nama} • ${d.date} • ${getFinalShiftLabel(nk.days?.[d.day] || nk.days?.[String(d.day)])}`"
+                  >
+                    <span
+                      v-if="nk.days?.[d.day] || nk.days?.[String(d.day)]"
+                      class="fs-badge"
+                      :class="getFinalShiftBadgeClass(nk.days?.[d.day] || nk.days?.[String(d.day)])"
+                    >
+                      {{ nk.days?.[d.day] || nk.days?.[String(d.day)] }}
+                    </span>
+                    <span v-else class="td-dash">-</span>
+                  </td>
+                  <td class="td-sum text-emerald">
+                    {{ computeWeeklyRowCounts(nk.days, activeFinalWeek?.days || []).shift }}
+                  </td>
+                  <td class="td-sum text-off-dark">
+                    {{ computeWeeklyRowCounts(nk.days, activeFinalWeek?.days || []).off }}
+                  </td>
+                  <td class="td-sum text-purple">
+                    {{ computeWeeklyRowCounts(nk.days, activeFinalWeek?.days || []).cuti }}
+                  </td>
+                </tr>
+              </tbody>
+              <tfoot>
+                <tr class="ncd-wk-foot">
+                  <td class="sticky-no"></td>
+                  <td class="sticky-nama"><strong>ON DUTY / OFF (L) / CUTI</strong></td>
+                  <td
+                    v-for="d in activeFinalWeekDates"
+                    :key="'wf-' + d.day"
+                    class="td-wk-foot"
+                    :class="{ 'is-wknd': d.is_weekend, 'is-today-col': d.is_today }"
+                  >
+                    <span class="text-emerald">{{ finalWeeklyDailySummary[d.day]?.onDuty || 0 }}</span> /
+                    <span class="text-off-dark">{{ finalWeeklyDailySummary[d.day]?.off || 0 }}</span> /
+                    <span class="text-purple">{{ finalWeeklyDailySummary[d.day]?.leave || 0 }}</span>
+                  </td>
+                  <td colspan="3" class="td-wk-foot">Total: {{ filteredFinalNakers.length }} Org</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        </template>
       </div>
 
       <!-- TAB 3C: RIWAYAT PENGAJUAN SAYA -->
@@ -1050,6 +1429,7 @@ onMounted(() => {
 .text-purple { color: #7030a0; }
 .text-rose { color: #e11d48; }
 .text-sky { color: #0284c7; }
+.text-off-dark { color: #0f172a; }
 .text-ctsk { color: #4d7c0f; }
 
 .ncd-monthly-block {
@@ -1256,7 +1636,7 @@ onMounted(() => {
   padding: 2px 7px;
   border-radius: 6px;
 }
-.leg-l { background: #e0f2fe; color: #0369a1; }
+.leg-l { background: #000000; color: #ffffff; }
 .leg-cuti { background: #f3e8ff; color: #7030a0; }
 .leg-ctd { background: #ffe4e6; color: #be123c; }
 .leg-ctsk { background: #ecfccb; color: #3f6212; }
@@ -1282,7 +1662,7 @@ onMounted(() => {
   background: #f1f5f9;
   color: #334155;
 }
-.st-l { background: #e0f2fe; color: #0369a1; }
+.st-l { background: #0f172a; color: #ffffff; }
 .st-cuti { background: #f3e8ff; color: #7030a0; }
 .st-ctd { background: #ffe4e6; color: #be123c; }
 .st-ctsk { background: #ecfccb; color: #3f6212; }
@@ -1438,7 +1818,7 @@ onMounted(() => {
   border-radius: 50%;
   display: inline-block;
 }
-.dot-l { background: #0284c7; }
+.dot-l { background: #000000; }
 .dot-cuti { background: #7030a0; }
 .dot-ctd { background: #e11d48; }
 .dot-ctsk { background: #65a30d; }
@@ -1599,7 +1979,7 @@ onMounted(() => {
 }
 
 .m-pill { color: #ffffff; }
-.pill-l { background: #0284c7; }
+.pill-l { background: #000000; color: #ffffff; }
 .pill-cuti { background: #7030a0; }
 .pill-ctd { background: #e11d48; }
 .pill-ctsk { background: #65a30d; }
@@ -1719,11 +2099,316 @@ onMounted(() => {
   font-weight: 800;
 }
 .pill-auto { padding: 3px 8px; font-size: 0.72rem; }
-.th-sum.sum-l { background: #0284c7; }
+.th-sum.sum-shift { background: #047857; }
+.th-sum.sum-l { background: #000000; }
 .th-sum.sum-cuti { background: #7030a0; }
 .th-sum.sum-ctd { background: #e11d48; }
 .th-sum.sum-ctsk { background: #65a30d; }
 .td-sum { font-weight: 800; background: #f8fafc; }
+.text-emerald { color: #047857; }
+
+.ncd-final-meta-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ncd-final-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: #0f766e;
+  color: #ffffff;
+  font-size: 0.72rem;
+  font-weight: 800;
+}
+.ncd-layanan-chip {
+  font-size: 0.76rem;
+  color: #1e293b;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.ncd-final-doc-note {
+  font-size: 0.72rem;
+  color: #64748b;
+  font-weight: 600;
+}
+.leg-shift { background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; }
+.leg-tr { background: #dbeafe; color: #1e40af; border: 1px solid #93c5fd; }
+
+.ncd-empty-final {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 20px 14px;
+}
+.ncd-empty-sub {
+  margin: 4px 0 0;
+  font-size: 0.75rem;
+  color: #64748b;
+  max-width: 560px;
+}
+.ncd-period-jump-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  font-size: 0.74rem;
+}
+.ncd-jump-period-btn {
+  border: 1px solid #93c5fd;
+  background: #eff6ff;
+  color: #1d4ed8;
+  padding: 5px 11px;
+  border-radius: 8px;
+  font-size: 0.74rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+.ncd-jump-period-btn:hover { background: #dbeafe; }
+
+.ncd-my-week-strip {
+  border: 1px solid #bfdbfe;
+  background: #f0f7ff;
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mws-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.76rem;
+}
+.mws-title {
+  font-weight: 800;
+  color: #1e3a8a;
+}
+.mws-stats {
+  color: #334155;
+  font-size: 0.73rem;
+}
+.mws-days {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(76px, 1fr));
+  gap: 6px;
+}
+.mws-day-chip {
+  background: #ffffff;
+  border: 1px solid #dbeafe;
+  border-radius: 8px;
+  padding: 5px 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 3px;
+}
+.mws-day-chip.is-wknd {
+  background: #fff8f8;
+  border-color: #fecdd3;
+}
+.mws-day-chip.is-today {
+  border-color: #2563eb;
+  box-shadow: inset 0 0 0 1px #2563eb;
+}
+.mws-d-lbl {
+  font-size: 0.66rem;
+  font-weight: 700;
+  color: #64748b;
+}
+.mws-dash {
+  color: #94a3b8;
+  font-size: 0.72rem;
+}
+
+.ncd-week-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.ncd-week-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.ncd-week-arrow {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #334155;
+  border-radius: 8px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.ncd-week-arrow:hover {
+  background: #eff6ff;
+  border-color: #93c5fd;
+  color: #1d4ed8;
+}
+.ncd-week-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  padding: 5px 10px;
+  border-radius: 8px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.ncd-week-btn small {
+  font-weight: 600;
+  opacity: 0.8;
+}
+.ncd-week-btn.is-current:not(.active) {
+  border-color: #6ee7b7;
+  background: #ecfdf5;
+  color: #065f46;
+}
+.ncd-week-btn.active {
+  background: #1d4ed8;
+  border-color: #1d4ed8;
+  color: #ffffff;
+}
+.wk-now-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #10b981;
+  display: inline-block;
+}
+.ncd-week-btn.active .wk-now-dot {
+  background: #a7f3d0;
+}
+
+.ncd-team-counter {
+  margin-left: auto;
+  font-size: 0.74rem;
+  color: #64748b;
+}
+
+.ncd-weekly-table th.is-today-col {
+  background: #1d4ed8 !important;
+}
+.ncd-weekly-table td.is-today-col {
+  background: #eff6ff;
+}
+.th-week-day {
+  min-width: 68px;
+}
+.th-today-tag {
+  display: inline-block;
+  margin-left: 3px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: #fef08a;
+  color: #854d0e;
+  font-size: 0.56rem;
+  font-weight: 900;
+  vertical-align: middle;
+}
+.mn-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.mn-me-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 0.58rem;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+.td-dash {
+  color: #cbd5e1;
+}
+.ncd-wk-foot td {
+  background: #f1f5f9 !important;
+  font-size: 0.71rem;
+  font-weight: 800;
+}
+
+.fs-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  min-width: 28px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  line-height: 1.25;
+}
+.fs-badge-shift {
+  background: #ecfdf5;
+  color: #065f46;
+  border: 1px solid #a7f3d0;
+}
+.fs-badge-po {
+  background: #f97316;
+  color: #000000;
+  border: 1px solid #ea580c;
+}
+.fs-badge-fg {
+  background: #fde047;
+  color: #000000;
+  border: 1px solid #eab308;
+}
+.fs-badge-ai {
+  background: #ffffff;
+  color: #0f172a;
+  border: 1px solid #94a3b8;
+}
+.fs-badge-tr {
+  background: #dbeafe;
+  color: #1e40af;
+  border: 1px solid #93c5fd;
+}
+.fs-badge-off {
+  background: #000000;
+  color: #ffffff;
+  border: 1px solid #000000;
+}
+.fs-badge-cuti {
+  background: #7030a0;
+  color: #ffffff;
+}
+.fs-badge-ctd {
+  background: #e11d48;
+  color: #ffffff;
+}
+.fs-badge-ctsk {
+  background: #ecfccb;
+  color: #3f6212;
+  border: 1px solid #bef264;
+}
+.fs-badge-resign {
+  background: #f1f5f9;
+  color: #64748b;
+  text-decoration: line-through;
+}
 
 .ncd-req-cards {
   display: grid;

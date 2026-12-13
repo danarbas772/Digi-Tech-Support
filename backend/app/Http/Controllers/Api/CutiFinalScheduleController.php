@@ -4,7 +4,10 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\CutiFinalSchedule;
+use App\Models\CutiFinalScheduleEntry;
 use App\Models\CutiRequest;
+use App\Services\CutiRuleService;
+use App\Services\FinalScheduleImportService;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -16,11 +19,14 @@ use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 class CutiFinalScheduleController extends Controller
 {
-    private const MONTH_NAMES_ID = [
-        1 => 'Januari', 2 => 'Februari', 3 => 'Maret', 4 => 'April',
-        5 => 'Mei', 6 => 'Juni', 7 => 'Juli', 8 => 'Agustus',
-        9 => 'September', 10 => 'Oktober', 11 => 'November', 12 => 'Desember',
-    ];
+    private const MONTH_NAMES_ID = FinalScheduleImportService::MONTH_NAMES_ID;
+    private const SPREADSHEET_EXTS = ['xlsx', 'xls', 'csv', 'txt'];
+
+    public function __construct(
+        private FinalScheduleImportService $importService,
+        private CutiRuleService $ruleService
+    ) {
+    }
 
     private function isManager($user): bool
     {
@@ -43,6 +49,9 @@ class CutiFinalScheduleController extends Controller
         if ($request->filled('layanan')) {
             $query->where('layanan', trim((string)$request->input('layanan')));
         }
+        if ($request->boolean('only_imported', false)) {
+            $query->where('imported_nakers_count', '>', 0);
+        }
         if ($request->filled('search')) {
             $q = trim((string)$request->input('search'));
             $query->where(function ($sub) use ($q) {
@@ -56,6 +65,7 @@ class CutiFinalScheduleController extends Controller
         $items = $query->orderBy('tahun', 'desc')
             ->orderBy('bulan', 'desc')
             ->orderBy('created_at', 'desc')
+            ->orderBy('id', 'desc')
             ->get()
             ->map(function (CutiFinalSchedule $item) {
                 $item->periode_label = (self::MONTH_NAMES_ID[$item->bulan] ?? $item->bulan) . ' ' . $item->tahun;
@@ -69,7 +79,78 @@ class CutiFinalScheduleController extends Controller
     }
 
     /**
-     * Upload file Jadwal Final (.xlsx/.xls/.csv/.pdf/.jpg/.png) dan opsional mengesahkan jadwal ACC bulan terkait.
+     * Deteksi otomatis & preview isi file Jadwal Final (.xlsx/.xls/.csv) sebelum diunggah/impor.
+     */
+    public function preview(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        if (!$this->isManager($user)) {
+            return response()->json([
+                'message' => 'Hanya Desk Control (DC), SPV, atau Admin yang berhak melakukan preview Jadwal Final.',
+            ], 403);
+        }
+
+        $request->validate([
+            'file'  => ['required', 'file', 'mimes:xlsx,xls,csv,txt,pdf,jpg,jpeg,png', 'max:20480'],
+            'tahun' => ['nullable', 'integer', 'min:2020', 'max:2050'],
+            'bulan' => ['nullable', 'integer', 'min:1', 'max:12'],
+        ]);
+
+        $file = $request->file('file');
+        $ext = strtolower($file->getClientOriginalExtension() ?: 'bin');
+
+        if (!in_array($ext, self::SPREADSHEET_EXTS, true)) {
+            return response()->json([
+                'success'        => true,
+                'is_spreadsheet' => false,
+                'message'        => 'File non-spreadsheet akan disimpan sebagai arsip dokumen Jadwal Final.',
+            ]);
+        }
+
+        try {
+            $prefYear = $request->filled('tahun') ? (int)$request->input('tahun') : null;
+            $prefMonth = $request->filled('bulan') ? (int)$request->input('bulan') : null;
+
+            $parsed = $this->importService->parseSpreadsheet(
+                $file->getRealPath(),
+                $ext,
+                $prefYear,
+                $prefMonth,
+                true
+            );
+        } catch (\Throwable $e) {
+            return response()->json([
+                'success'        => false,
+                'is_spreadsheet' => true,
+                'message'        => 'Gagal mendeteksi isi file jadwal: ' . $e->getMessage(),
+            ], 422);
+        }
+
+        return response()->json([
+            'success'             => true,
+            'is_spreadsheet'      => true,
+            'detected_year'       => $parsed['tahun'],
+            'detected_month'      => $parsed['bulan'],
+            'detected_month_name' => $parsed['month_name'],
+            'detected_layanan'    => $parsed['detected_layanan'],
+            'is_combined'         => $parsed['is_combined'],
+            'source_sheet'        => $parsed['source_sheet'],
+            'days_in_month'       => $parsed['days_in_month'],
+            'dates'               => $parsed['dates'],
+            'weeks'               => $parsed['weeks'],
+            'default_week_index'  => $parsed['default_week_index'],
+            'nakers_count'        => $parsed['nakers_count'],
+            'entries_count'       => $parsed['entries_count'],
+            'layanans_count'      => $parsed['layanans_count'],
+            'layanans'            => $parsed['layanans'],
+            'layanans_breakdown'  => $parsed['layanans_breakdown'],
+            'shift_summary'       => $parsed['shift_summary'],
+            'preview_nakers'      => $parsed['nakers'],
+        ]);
+    }
+
+    /**
+     * Upload & Import file Jadwal Final (.xlsx/.xls/.csv/.pdf/.jpg/.png) dan opsional mengesahkan jadwal ACC bulan terkait.
      */
     public function store(Request $request): JsonResponse
     {
@@ -81,13 +162,14 @@ class CutiFinalScheduleController extends Controller
         }
 
         $validated = $request->validate([
-            'file'                  => ['required', 'file', 'mimes:xlsx,xls,csv,pdf,jpg,jpeg,png', 'max:20480'],
+            'file'                  => ['required', 'file', 'mimes:xlsx,xls,csv,txt,pdf,jpg,jpeg,png', 'max:20480'],
             'tahun'                 => ['required', 'integer', 'min:2020', 'max:2050'],
             'bulan'                 => ['required', 'integer', 'min:1', 'max:12'],
             'layanan'               => ['nullable', 'string', 'max:255'],
             'title'                 => ['nullable', 'string', 'max:255'],
             'notes'                 => ['nullable', 'string', 'max:1000'],
             'mark_company_approved' => ['nullable', 'boolean'],
+            'auto_detect_period'    => ['nullable', 'boolean'],
         ]);
 
         $uploadedFile = $request->file('file');
@@ -98,7 +180,41 @@ class CutiFinalScheduleController extends Controller
 
         $tahun = (int)$validated['tahun'];
         $bulan = (int)$validated['bulan'];
-        $layanan = trim((string)($validated['layanan'] ?? '')) ?: 'ALL LAYANAN';
+        $layananInput = trim((string)($validated['layanan'] ?? ''));
+        $autoDetectPeriod = filter_var($request->input('auto_detect_period', false), FILTER_VALIDATE_BOOLEAN);
+
+        $parsed = null;
+        if (in_array($ext, self::SPREADSHEET_EXTS, true)) {
+            try {
+                $parsed = $this->importService->parseSpreadsheet(
+                    $uploadedFile->getRealPath(),
+                    $ext,
+                    $tahun,
+                    $bulan,
+                    $autoDetectPeriod
+                );
+            } catch (\Throwable $e) {
+                return response()->json([
+                    'message' => 'Gagal mengimpor file Jadwal Final: ' . $e->getMessage(),
+                ], 422);
+            }
+
+            if ($autoDetectPeriod) {
+                $tahun = (int)$parsed['tahun'];
+                $bulan = (int)$parsed['bulan'];
+            }
+        }
+
+        if ($parsed !== null) {
+            if ($layananInput === '' || strtoupper($layananInput) === 'ALL LAYANAN') {
+                $layanan = $parsed['detected_layanan'] ?: 'ALL LAYANAN';
+            } else {
+                $layanan = $parsed['is_combined'] ? 'ALL LAYANAN' : $layananInput;
+            }
+        } else {
+            $layanan = $layananInput ?: 'ALL LAYANAN';
+        }
+
         $monthLabel = self::MONTH_NAMES_ID[$bulan] ?? (string)$bulan;
         $title = trim((string)($validated['title'] ?? '')) ?: "Jadwal Final {$monthLabel} {$tahun} ({$layanan})";
         $notes = trim((string)($validated['notes'] ?? '')) ?: null;
@@ -149,9 +265,18 @@ class CutiFinalScheduleController extends Controller
                 'mime_type'               => $mimeType,
                 'file_size'               => $fileSize,
                 'notes'                   => $notes,
+                'source_sheet'            => $parsed['source_sheet'] ?? null,
+                'imported_nakers_count'   => $parsed['nakers_count'] ?? 0,
+                'imported_entries_count'  => $parsed['entries_count'] ?? 0,
+                'imported_layanans'       => $parsed['layanans'] ?? null,
+                'shift_summary'           => $parsed['shift_summary'] ?? null,
                 'approved_requests_count' => $approvedCount,
                 'uploaded_by'             => $user->id,
             ]);
+
+            if ($parsed !== null) {
+                $this->importService->persistParsedEntries($record, $parsed);
+            }
 
             DB::commit();
         } catch (\Throwable $e) {
@@ -165,13 +290,258 @@ class CutiFinalScheduleController extends Controller
         $record->load('uploader:id,name,email,jabatan');
         $record->periode_label = "{$monthLabel} {$tahun}";
 
-        $extraMsg = $markCompanyApproved ? " ({$approvedCount} pengajuan ACC DC ikut disahkan ke Jadwal Final)." : '.';
+        $parts = [];
+        if ($parsed !== null) {
+            $parts[] = "{$parsed['nakers_count']} naker ({$parsed['layanans_count']} layanan, {$parsed['entries_count']} sel jadwal) berhasil diimpor";
+        }
+        if ($markCompanyApproved && $approvedCount > 0) {
+            $parts[] = "{$approvedCount} pengajuan ACC DC ikut disahkan";
+        }
+        $extraMsg = !empty($parts) ? ' — ' . implode(' & ', $parts) . '.' : '.';
 
         return response()->json([
             'success' => true,
             'message' => "Jadwal Final \"{$record->title}\" berhasil diunggah{$extraMsg}",
             'data'    => $record,
         ], 201);
+    }
+
+    /**
+     * Ambil matriks Jadwal Final terimpor untuk ditampilkan per minggu di Dashboard Agent (terfilter otomatis ke layanan agent tsb) maupun preview DC.
+     */
+    public function matrix(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        $isManager = $this->isManager($user);
+
+        $nowWib = Carbon::now('Asia/Jakarta');
+        $year = (int)($request->input('year') ?? $request->input('tahun') ?? $nowWib->year);
+        if ($year < 2020 || $year > 2050) {
+            $year = (int)$nowWib->year;
+        }
+        $month = (int)($request->input('month') ?? $request->input('bulan') ?? $nowWib->month);
+        if ($month < 1 || $month > 12) {
+            $month = (int)$nowWib->month;
+        }
+
+        $availablePeriods = CutiFinalSchedule::query()
+            ->where('imported_nakers_count', '>', 0)
+            ->select('tahun', 'bulan')
+            ->distinct()
+            ->orderByDesc('tahun')
+            ->orderByDesc('bulan')
+            ->get()
+            ->map(function ($row) {
+                $label = (self::MONTH_NAMES_ID[$row->bulan] ?? $row->bulan) . ' ' . $row->tahun;
+                return [
+                    'tahun' => (int)$row->tahun,
+                    'bulan' => (int)$row->bulan,
+                    'label' => $label,
+                ];
+            })
+            ->values()
+            ->all();
+
+        $specificScheduleId = ($isManager && $request->filled('final_schedule_id'))
+            ? (int)$request->input('final_schedule_id')
+            : null;
+
+        $resolved = $this->importService->resolveActiveScheduleEntries($year, $month, $specificScheduleId);
+        if ($resolved['schedule'] && $specificScheduleId !== null) {
+            $year = (int)$resolved['schedule']->tahun;
+            $month = (int)$resolved['schedule']->bulan;
+        } elseif (
+            $resolved['entries']->isEmpty()
+            && $request->boolean('auto', false)
+            && !empty($availablePeriods)
+        ) {
+            $year = $availablePeriods[0]['tahun'];
+            $month = $availablePeriods[0]['bulan'];
+            $resolved = $this->importService->resolveActiveScheduleEntries($year, $month);
+        }
+
+        $calendar = $this->importService->buildMonthCalendarAndWeeks($year, $month);
+        $monthName = (self::MONTH_NAMES_ID[$month] ?? (string)$month) . ' ' . $year;
+        $entries = $resolved['entries'];
+        $schedule = $resolved['schedule'];
+        if ($schedule && $entries->isNotEmpty()) {
+            $this->importService->overlayActiveCtdOntoEntries($entries, $year, $month);
+        }
+
+        if (!$schedule || $entries->isEmpty()) {
+            $fallbackLay = trim((string)($user->jabatan ?? ''));
+            return response()->json([
+                'has_schedule'       => false,
+                'schedule'           => null,
+                'available_periods'  => $availablePeriods,
+                'month'              => $month,
+                'year'               => $year,
+                'month_name'         => $monthName,
+                'days_in_month'      => count($calendar['dates']),
+                'dates'              => $calendar['dates'],
+                'weeks'              => $calendar['weeks'],
+                'default_week_index' => $calendar['default_week_index'],
+                'user_layanan'       => $fallbackLay,
+                'is_layanan_locked'  => !$isManager,
+                'my_entry'           => null,
+                'layanans'           => [],
+                'team_leaders'       => [],
+                'shift_codes'        => [],
+                'nakers'             => [],
+            ]);
+        }
+
+        // Tentukan cakupan layanan:
+        // - Non-manager (Agent / TS): WAJIB terkunci pada layanan user tersebut ("all naker pada layanan agent tersebut")
+        // - Manager (DC / SPV / Admin): dapat memilih layanan atau melihat semua
+        $userMatch = $this->importService->resolveUserMatchedLayanan($user, $entries);
+        $isLayananLocked = !$isManager;
+
+        $allScheduleLayanans = $entries->pluck('layanan')
+            ->filter(fn($l) => trim((string)$l) !== '')
+            ->unique()
+            ->sort()
+            ->values()
+            ->all();
+
+        $activeLayananLabel = '';
+        if ($isLayananLocked) {
+            $targetNormLay = $userMatch['norm_layanan'];
+            $activeLayananLabel = $userMatch['layanan'];
+            if ($targetNormLay === null || $targetNormLay === '') {
+                $scopedEntries = collect();
+            } else {
+                $scopedEntries = $entries->filter(fn(CutiFinalScheduleEntry $e) => $e->norm_layanan === $targetNormLay);
+                if ($scopedEntries->isEmpty()) {
+                    $targetAlias = $this->importService->canonicalLayananAlias($activeLayananLabel);
+                    $scopedEntries = $entries->filter(
+                        fn(CutiFinalScheduleEntry $e) => $this->importService->canonicalLayananAlias($e->layanan) === $targetAlias
+                    );
+                    if ($scopedEntries->isNotEmpty()) {
+                        $activeLayananLabel = $scopedEntries->first()->layanan;
+                    }
+                }
+            }
+            $availableLayanans = $activeLayananLabel !== '' ? [$activeLayananLabel] : [];
+        } else {
+            $reqLayanan = trim((string)$request->input('layanan', ''));
+            $availableLayanans = $allScheduleLayanans;
+            if ($reqLayanan !== '' && strtoupper($reqLayanan) !== 'ALL LAYANAN') {
+                $reqNormLay = $this->importService->normalizeLayananKey($reqLayanan);
+                $scopedEntries = $entries->filter(fn(CutiFinalScheduleEntry $e) => $e->norm_layanan === $reqNormLay);
+                $activeLayananLabel = $scopedEntries->first()?->layanan ?: $reqLayanan;
+            } else {
+                $scopedEntries = $entries;
+                $activeLayananLabel = count($allScheduleLayanans) === 1 ? $allScheduleLayanans[0] : 'ALL LAYANAN';
+            }
+        }
+
+        $teamLeaders = $scopedEntries->pluck('team_leader')
+            ->map(fn($tl) => trim((string)$tl))
+            ->filter(fn($tl) => $tl !== '' && $tl !== '0')
+            ->unique(fn($tl) => strtolower($tl))
+            ->sort()
+            ->values()
+            ->all();
+
+        $normCaller = $this->ruleService->normalizeName($user->name);
+        $callerEmailLocal = strtolower(trim(explode('@', (string)$user->email)[0] ?? ''));
+
+        $formatEntry = function (CutiFinalScheduleEntry $e, int $no) use ($user, $normCaller, $callerEmailLocal): array {
+            $isMe = ($e->user_id && (int)$e->user_id === (int)$user->id)
+                || ($normCaller !== '' && $e->norm_nama === $normCaller)
+                || ($callerEmailLocal !== '' && strtolower(trim((string)$e->username_sip)) === $callerEmailLocal);
+
+            return [
+                'no'               => $no,
+                'id'               => $e->id,
+                'user_id'          => $e->user_id,
+                'is_me'            => $isMe,
+                'nama'             => $e->nama,
+                'username_sip'     => $e->username_sip,
+                'finger_id'        => $e->finger_id,
+                'gender'           => $e->gender,
+                'level'            => $e->level,
+                'layanan'          => $e->layanan,
+                'team_leader'      => $e->team_leader,
+                'days'             => $e->days ?? [],
+                'shift_summary'    => $e->shift_summary ?? [],
+                'total_hari_kerja' => $e->total_hari_kerja,
+                'total_hari'       => $e->total_hari,
+            ];
+        };
+
+        $myEntryFormatted = null;
+        if ($userMatch['self_entry']) {
+            $myEntryFormatted = $formatEntry($userMatch['self_entry'], 0);
+        }
+
+        // Filter opsional Team Leader & Search
+        $tlFilter = strtolower(trim((string)$request->input('team_leader', '')));
+        $searchFilter = strtolower(trim((string)$request->input('search', '')));
+
+        $filtered = $scopedEntries->filter(function (CutiFinalScheduleEntry $e) use ($tlFilter, $searchFilter) {
+            if ($tlFilter !== '' && strtolower(trim((string)$e->team_leader)) !== $tlFilter) {
+                return false;
+            }
+            if ($searchFilter !== '') {
+                $haystack = strtolower(
+                    $e->nama . ' ' . $e->username_sip . ' ' . ($e->team_leader ?? '') . ' ' . $e->layanan
+                );
+                if (!str_contains($haystack, $searchFilter)) {
+                    return false;
+                }
+            }
+            return true;
+        })->sortBy('nama', SORT_NATURAL | SORT_FLAG_CASE)->values();
+
+        $shiftCodesSeen = [];
+        $nakersList = [];
+        foreach ($filtered as $idx => $entry) {
+            $row = $formatEntry($entry, $idx + 1);
+            if ($row['is_me'] && $myEntryFormatted === null) {
+                $myEntryFormatted = $row;
+            }
+            foreach ($row['days'] as $code) {
+                if ($code !== '') {
+                    $shiftCodesSeen[$code] = true;
+                }
+            }
+            $nakersList[] = $row;
+        }
+
+        return response()->json([
+            'has_schedule'       => true,
+            'schedule'           => [
+                'id'                    => $schedule->id,
+                'title'                 => $schedule->title,
+                'tahun'                 => $schedule->tahun,
+                'bulan'                 => $schedule->bulan,
+                'month_name'            => (self::MONTH_NAMES_ID[$schedule->bulan] ?? $schedule->bulan) . ' ' . $schedule->tahun,
+                'layanan'               => $schedule->layanan,
+                'source_sheet'          => $schedule->source_sheet,
+                'original_filename'     => $schedule->original_filename,
+                'imported_nakers_count' => $schedule->imported_nakers_count,
+                'uploader_name'         => $schedule->uploader?->name ?? 'Desk Control',
+                'uploaded_at'           => $schedule->created_at?->toIso8601String(),
+            ],
+            'available_periods'  => $availablePeriods,
+            'month'              => $month,
+            'year'               => $year,
+            'month_name'         => $monthName,
+            'days_in_month'      => count($calendar['dates']),
+            'dates'              => $calendar['dates'],
+            'weeks'              => $calendar['weeks'],
+            'default_week_index' => $calendar['default_week_index'],
+            'user_layanan'       => $activeLayananLabel,
+            'total_in_layanan'   => $scopedEntries->count(),
+            'is_layanan_locked'  => $isLayananLocked,
+            'my_entry'           => $myEntryFormatted,
+            'layanans'           => $availableLayanans,
+            'team_leaders'       => $teamLeaders,
+            'shift_codes'        => array_keys($shiftCodesSeen),
+            'nakers'             => $nakersList,
+        ]);
     }
 
     /**

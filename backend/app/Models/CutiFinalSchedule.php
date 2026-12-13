@@ -5,6 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class CutiFinalSchedule extends Model
 {
@@ -20,6 +21,11 @@ class CutiFinalSchedule extends Model
         'mime_type',
         'file_size',
         'notes',
+        'source_sheet',
+        'imported_nakers_count',
+        'imported_entries_count',
+        'imported_layanans',
+        'shift_summary',
         'approved_requests_count',
         'uploaded_by',
     ];
@@ -30,6 +36,10 @@ class CutiFinalSchedule extends Model
             'tahun'                   => 'integer',
             'bulan'                   => 'integer',
             'file_size'               => 'integer',
+            'imported_nakers_count'   => 'integer',
+            'imported_entries_count'  => 'integer',
+            'imported_layanans'       => 'array',
+            'shift_summary'           => 'array',
             'approved_requests_count' => 'integer',
         ];
     }
@@ -37,5 +47,10 @@ class CutiFinalSchedule extends Model
     public function uploader(): BelongsTo
     {
         return $this->belongsTo(User::class, 'uploaded_by');
+    }
+
+    public function entries(): HasMany
+    {
+        return $this->hasMany(CutiFinalScheduleEntry::class, 'final_schedule_id');
     }
 }

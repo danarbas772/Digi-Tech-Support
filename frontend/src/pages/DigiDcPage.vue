@@ -282,9 +282,194 @@ function recomputeItemDays(item) {
   }
 }
 
+const dailyQuotaState = ref({
+  layanan: '',
+  total_naker: 0,
+  max_daily_cuti: 1,
+  mode: 'AUTO_RATIO',
+  is_unlimited: false,
+  rule_label: '',
+  year: submissionPeriod.value.year,
+  month: submissionPeriod.value.month,
+  dates: {},
+});
+const loadingDailyQuota = ref(false);
+
+const fullDatesInPeriod = computed(() => {
+  if (dailyQuotaState.value?.is_unlimited) return [];
+  const entries = Object.entries(dailyQuotaState.value?.dates || {});
+  return entries
+    .filter(([, info]) => Boolean(info?.is_full))
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([dateStr, info]) => ({
+      date: dateStr,
+      day: Number(dateStr.slice(8, 10)),
+      used: info.used,
+      max: info.max,
+    }));
+});
+
+async function fetchDailyQuota(yearOverride = null, monthOverride = null) {
+  const yr = Number(yearOverride || submissionPeriod.value.year);
+  const mo = Number(monthOverride || submissionPeriod.value.month);
+  const namaTarget = (reqForm.value.nama || auth.user?.name || '').trim();
+  const layTarget = (activeReqNakerStats.value?.layanan || reqForm.value.layanan || '').trim();
+  loadingDailyQuota.value = true;
+  try {
+    const params = { year: yr, month: mo };
+    if (isDcOrAdmin.value) {
+      if (layTarget) params.layanan = layTarget;
+      if (namaTarget) params.nama = namaTarget;
+    }
+    const { data } = await api.get('/cuti/daily-quota', { params });
+    if (data) {
+      dailyQuotaState.value = data;
+    }
+  } catch (err) {
+    console.error('Failed to fetch daily quota:', err);
+  } finally {
+    loadingDailyQuota.value = false;
+  }
+}
+
+function getDateQuotaInfo(dateStr) {
+  const d = String(dateStr || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return null;
+  return dailyQuotaState.value?.dates?.[d] || null;
+}
+
+function showDailyQuotaFullPopup(dateStr, qInfo) {
+  const layananTxt = dailyQuotaState.value?.layanan || activeReqNakerStats.value?.layanan || reqForm.value.layanan || '-';
+  const ruleTxt = dailyQuotaState.value?.rule_label || '';
+  const statTxt = qInfo
+    ? `${qInfo.used} / ${qInfo.max} Naker (Batas Maksimal Terlampaui)`
+    : 'Batas Maksimal Terlampaui';
+  openActionDialog({
+    mode: 'alert',
+    variant: 'danger',
+    title: 'Batas Pengajuan Cuti Tanggal Tersebut Terlampaui',
+    message: `Pada tanggal ${dateStr}, pengajuan cuti untuk layanan ${layananTxt} sudah mencapai batas maksimal (${qInfo ? `${qInfo.used}/${qInfo.max} orang` : 'penuh'}). Tanggal tersebut otomatis tidak dapat diambil, silakan pilih tanggal lain.`,
+    details: [
+      { label: 'Layanan', value: layananTxt },
+      { label: 'Tanggal Dipilih', value: dateStr },
+      { label: 'Kuota Terpakai', value: statTxt, highlight: 'red' },
+      ...(ruleTxt ? [{ label: 'Aturan Aktif', value: ruleTxt }] : []),
+    ],
+    confirmText: 'Pilih Tanggal Lain',
+  });
+}
+
+function getQuotaChipText(qInfo) {
+  if (!qInfo) return '';
+  if (qInfo.is_unlimited) return 'Tersedia (Tanpa Batas Harian)';
+  if (qInfo.is_full) return `Penuh (${qInfo.used}/${qInfo.max}) — Batas terlampaui`;
+  return `Tersedia (${qInfo.used}/${qInfo.max} terisi)`;
+}
+
+function checkSlotQuotaOnChange(item, slotIdx) {
+  recomputeItemDays(item);
+  if (!item || item.request_type !== 'CUTI_TAHUNAN') return;
+  const picked = String(item.date_slots?.[slotIdx] || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(picked)) return;
+  const qInfo = getDateQuotaInfo(picked);
+  if (qInfo?.is_full) {
+    item.date_slots[slotIdx] = '';
+    recomputeItemDays(item);
+    showDailyQuotaFullPopup(picked, qInfo);
+  }
+}
+
+function enumerateRangeDates(startStr, endStr) {
+  if (!startStr || !endStr || endStr < startStr) return [];
+  const [sy, sm, sd] = startStr.split('-').map(Number);
+  const [ey, em, ed] = endStr.split('-').map(Number);
+  const cur = new Date(sy, sm - 1, sd);
+  const endDt = new Date(ey, em - 1, ed);
+  const res = [];
+  let guard = 0;
+  while (cur <= endDt && guard < 120) {
+    res.push(`${cur.getFullYear()}-${pad2(cur.getMonth() + 1)}-${pad2(cur.getDate())}`);
+    cur.setDate(cur.getDate() + 1);
+    guard++;
+  }
+  return res;
+}
+
+function checkRangeQuotaOnChange(item) {
+  recomputeItemDays(item);
+  if (!item || item.request_type !== 'CUTI_TAHUNAN') return;
+
+  const startQ = getDateQuotaInfo(item.start_date);
+  if (startQ?.is_full) {
+    const fullDt = item.start_date;
+    item.start_date = '';
+    recomputeItemDays(item);
+    showDailyQuotaFullPopup(fullDt, startQ);
+    return;
+  }
+
+  const endQ = getDateQuotaInfo(item.end_date);
+  if (endQ?.is_full) {
+    const fullDt = item.end_date;
+    item.end_date = '';
+    recomputeItemDays(item);
+    showDailyQuotaFullPopup(fullDt, endQ);
+    return;
+  }
+
+  const dates = enumerateRangeDates(item.start_date, item.end_date);
+  for (const d of dates) {
+    const qInfo = getDateQuotaInfo(d);
+    if (qInfo?.is_full) {
+      item.start_date = '';
+      item.end_date = '';
+      item.total_days = 0;
+      showDailyQuotaFullPopup(d, qInfo);
+      return;
+    }
+  }
+}
+
+function validateItemExistingDatesAgainstQuota(item) {
+  if (!item || item.request_type !== 'CUTI_TAHUNAN') return;
+  if (item.date_mode === 'specific') {
+    let firstFullDate = '';
+    let firstFullInfo = null;
+    item.date_slots = item.date_slots.map((val) => {
+      const d = String(val || '').trim();
+      const qInfo = getDateQuotaInfo(d);
+      if (qInfo?.is_full) {
+        if (!firstFullDate) {
+          firstFullDate = d;
+          firstFullInfo = qInfo;
+        }
+        return '';
+      }
+      return val;
+    });
+    recomputeItemDays(item);
+    if (firstFullDate) {
+      showDailyQuotaFullPopup(firstFullDate, firstFullInfo);
+    }
+    return;
+  }
+  checkRangeQuotaOnChange(item);
+}
+
+const hasFullDailyQuotaInForm = computed(() => {
+  return reqForm.value.items.some((it) => {
+    if (it.request_type !== 'CUTI_TAHUNAN') return false;
+    const dates = it.date_mode === 'specific'
+      ? getUniqueSlotDates(it)
+      : enumerateRangeDates(it.start_date, it.end_date);
+    return dates.some(d => getDateQuotaInfo(d)?.is_full);
+  });
+});
+
 function setItemDateMode(item, mode) {
   item.date_mode = mode;
   recomputeItemDays(item);
+  validateItemExistingDatesAgainstQuota(item);
 }
 
 function addDateSlotToItem(item) {
@@ -303,11 +488,13 @@ function clearOrRemoveDateSlot(item, idx) {
     item.date_slots[idx] = '';
   }
   recomputeItemDays(item);
+  validateItemExistingDatesAgainstQuota(item);
 }
 
 function resetItemDateSlots(item) {
   item.date_slots = ['', ''];
   recomputeItemDays(item);
+  validateItemExistingDatesAgainstQuota(item);
 }
 
 function onItemTypeChange(item) {
@@ -329,6 +516,7 @@ function onItemTypeChange(item) {
     }
   }
   recomputeItemDays(item);
+  validateItemExistingDatesAgainstQuota(item);
 }
 
 function addRequestTypeItem() {
@@ -480,6 +668,7 @@ const ctdFormYear = computed(() => {
 });
 const submittingCtd = ref(false);
 const ctdHistoryList = ref([]);
+const finalScheduleRefreshKey = ref(0);
 
 // ─── MONTH OPTIONS ────────────────────────────────────────────────
 const monthOptions = [
@@ -560,6 +749,7 @@ async function fetchRekap() {
       reqForm.value.nama = myKuota.value.nama;
       reqForm.value.layanan = myKuota.value.layanan || reqForm.value.layanan;
     }
+    fetchDailyQuota();
 
     // Simpan semua naker untuk dropdown form pengelola (DC/SPV/Admin)
     if (isDcOrAdmin.value && allNakersForSelect.value.length === 0) {
@@ -681,7 +871,11 @@ async function fetchRequests() {
     };
     if (filterReqStatus.value) params.status = filterReqStatus.value;
     if (filterReqLayanan.value) params.layanan = filterReqLayanan.value;
-    if (filterReqType.value) params.request_type = filterReqType.value;
+    if (filterReqType.value) {
+      params.request_type = filterReqType.value;
+    } else {
+      params.exclude_ctd = 1;
+    }
     if (filterReqSearch.value) params.search = filterReqSearch.value;
 
     const { data } = await api.get('/cuti/requests', { params });
@@ -712,9 +906,6 @@ async function fetchCtdHistory() {
       params: { request_type: 'CTD', per_page: 20 },
     });
     ctdHistoryList.value = Array.isArray(data?.data) ? data.data : [];
-    if (data?.counts) {
-      reqStatusCounts.value = data.counts;
-    }
   } catch (err) {
     console.error('Failed to fetch CTD history:', err);
   }
@@ -723,11 +914,13 @@ async function fetchCtdHistory() {
 function refreshAfterMutation() {
   fetchRekap();
   fetchMyRequests();
+  fetchDailyQuota();
   if (isDcOrAdmin.value) {
     fetchScheduleMatrix();
     fetchRequests();
     fetchCtdHistory();
     fetchAllNakersList();
+    finalScheduleRefreshKey.value++;
   }
 }
 
@@ -768,6 +961,7 @@ function handleTabChange(tab, syncRoute = true) {
   } else if (tab === 'input_request') {
     fetchMyRequests();
     fetchRekap();
+    fetchDailyQuota();
     if (isDcOrAdmin.value) {
       fetchAllNakersList();
     }
@@ -783,6 +977,7 @@ function handleTabChange(tab, syncRoute = true) {
 
 function onCutiSettingsUpdated() {
   fetchRekap();
+  fetchDailyQuota();
   if (isDcOrAdmin.value) {
     fetchAllNakersList();
     fetchRequests();
@@ -808,9 +1003,11 @@ watch(
 
 // ─── METHODS: FORM PENGAJUAN CUTI & REQ OFF ───────────────────────
 
-function onNakerSelectForReq() {
+async function onNakerSelectForReq() {
   const selected = submissionNakerOptions.value.find(n => n.nama === reqForm.value.nama);
   reqForm.value.layanan = selected ? (selected.layanan || '') : '';
+  await fetchDailyQuota();
+  reqForm.value.items.forEach(it => validateItemExistingDatesAgainstQuota(it));
 }
 
 function onNakerSelectForCtd() {
@@ -932,6 +1129,16 @@ async function submitCutiRequest() {
       seenDatesAcrossItems.add(d);
     }
 
+    if (item.request_type === 'CUTI_TAHUNAN') {
+      const fullDate = datesArr.find(d => getDateQuotaInfo(d)?.is_full);
+      if (fullDate) {
+        const qInfo = getDateQuotaInfo(fullDate);
+        errorMsg.value = `Batas maksimal cuti harian untuk tanggal ${fullDate} sudah terlampaui (${qInfo.used}/${qInfo.max} orang).`;
+        showDailyQuotaFullPopup(fullDate, qInfo);
+        return;
+      }
+    }
+
     if (!firstSubmittedDate && (datesArr[0] || pStart)) {
       firstSubmittedDate = datesArr[0] || pStart;
     }
@@ -975,7 +1182,16 @@ async function submitCutiRequest() {
       activeTab.value = 'jadwal_matriks';
     }
   } catch (err) {
-    errorMsg.value = err.response?.data?.message || 'Gagal mengajukan permohonan.';
+    const msg = err.response?.data?.message || 'Gagal mengajukan permohonan.';
+    errorMsg.value = msg;
+    if (msg.includes('Kuota CUTI') || err.response?.status === 422) {
+      fetchDailyQuota();
+      showPopupAlert(
+        msg.includes('Kuota CUTI') ? 'Kuota CUTI tgl tsb Penuh' : 'Pengajuan Tidak Dapat Diproses',
+        msg,
+        'danger'
+      );
+    }
   } finally {
     submittingReq.value = false;
   }
@@ -1068,10 +1284,11 @@ function submitCtd() {
     mode: 'confirm',
     variant: 'danger',
     title: 'Konfirmasi Pencatatan CTD',
-    message: 'Pencatatan Cuti Mendadak (CTD) akan langsung memotong kuota cuti tahunan naker.',
+    message: 'CTD bersifat insidental saat hari-H duty: langsung memotong kuota cuti tahunan dan otomatis mengubah jadwal pada Jadwal Bulanan (Jadwal Final), bukan pada Jadwal Matriks & Request.',
     details: [
       { label: 'Nama Naker', value: ctdForm.value.nama },
       { label: 'Tanggal CTD', value: ctdForm.value.tanggal },
+      { label: 'Output Jadwal', value: 'Mengubah sel Jadwal Bulanan menjadi CTD', highlight: 'blue' },
       { label: 'Dampak Kuota', value: 'Mengurangi sisa kuota cuti -1 hari', highlight: 'red' },
     ],
     confirmText: 'Catat CTD',
@@ -1868,7 +2085,7 @@ onUnmounted(() => {
           <span class="pillar-icon">✅</span>
           <span class="pillar-text">
             <strong>Approval &amp; Validasi DC</strong>
-            <small>Validasi DC &bull; Jadwal Matriks &bull; Input CTD &bull; Upload Jadwal Final</small>
+            <small>Validasi DC &bull; Jadwal Matriks &bull; Input CTD &bull; Jadwal Final</small>
           </span>
           <span v-if="reqStatusCounts.pending > 0" class="pillar-badge" title="Permohonan menunggu ACC DC">
             {{ reqStatusCounts.pending }}
@@ -1957,14 +2174,14 @@ onUnmounted(() => {
             <span>Input CTD</span>
           </button>
 
-          <!-- b4: Upload Jadwal Final -->
+          <!-- b4: Jadwal Final (Upload Jadwal & Jadwal Bulanan All Layanan) -->
           <button
             type="button"
             class="seg-tab-btn"
             :class="{ active: activeTab === 'upload_final' }"
             @click="handleTabChange('upload_final')"
           >
-            <span>Upload Jadwal Final</span>
+            <span>Jadwal Final</span>
           </button>
         </template>
       </div>
@@ -2372,7 +2589,7 @@ onUnmounted(() => {
                 </td>
 
                 <!-- Row Summaries -->
-                <td class="td-summary-val text-sky"><strong>{{ naker.total_l || 0 }}</strong></td>
+                <td class="td-summary-val text-off-black"><strong>{{ naker.total_l || 0 }}</strong></td>
                 <td
                   class="td-summary-val"
                   :class="(naker.total_cuti || 0) > 2 ? 'cell-over-limit' : 'text-purple'"
@@ -2651,12 +2868,9 @@ onUnmounted(() => {
                   <td v-if="isDcOrAdmin" style="text-align: right;">
                     <div v-if="req.status === 'PENDING'" class="dc-inline-actions">
                       <button class="btn-action-sm btn-approve" @click="approveSesuai({ ...req, nama: req.nama || naker.nama })" title="Setujui Sesuai">✓</button>
-                      <button class="btn-action-sm btn-switch" @click="openSwitchModal({ ...req, nama: req.nama || naker.nama })" title="Switch Tanggal">🔄</button>
-                      <button class="btn-action-sm btn-reject" @click="rejectRequest({ ...req, nama: req.nama || naker.nama })" title="Tolak">✕</button>
                     </div>
                     <div v-else-if="!req.company_approved && (req.status === 'APPROVED_SESUAI' || req.status === 'APPROVED_SWITCH')" class="dc-inline-actions">
                       <button class="btn-action-sm btn-actual" @click="approveCompanySingle(req)" title="Sahkan Actual Perusahaan">🏢</button>
-                      <button class="btn-action-sm btn-switch" @click="openSwitchModal({ ...req, nama: req.nama || naker.nama })" title="Ubah Switch">🔄</button>
                     </div>
                     <span v-else class="text-xs text-muted">Final</span>
                   </td>
@@ -3160,6 +3374,15 @@ onUnmounted(() => {
               <span class="ns-lbl">Ketepatan</span>
               <span class="ns-val text-green">{{ activeReqNakerStats.ketepatan_hadir_pct ?? 100 }}%</span>
             </div>
+            <div
+              class="ns-col"
+              :title="dailyQuotaState.rule_label || `Batas maksimal cuti harian layanan ${dailyQuotaState.layanan || 'ini'}`"
+            >
+              <span class="ns-lbl">Batas Cuti Harian</span>
+              <span class="ns-val text-blue">
+                {{ dailyQuotaState.is_unlimited ? 'Tanpa Batas' : `${dailyQuotaState.max_daily_cuti || 1} Orang/Hari` }}
+              </span>
+            </div>
           </div>
 
           <div v-if="!isReqNakerEligibleForCuti" class="rule-ineligible-alert span-2">
@@ -3243,6 +3466,24 @@ onUnmounted(() => {
                   </div>
                 </div>
 
+                <div
+                  v-if="item.request_type === 'CUTI_TAHUNAN' && fullDatesInPeriod.length > 0"
+                  class="full-dates-quota-hint"
+                >
+                  <span class="full-dates-title">
+                    ⛔ Tanggal Penuh di {{ dailyQuotaState.layanan || 'Layanan Ini' }} (Batas maksimal terlampaui — tidak dapat diambil):
+                  </span>
+                  <div class="full-dates-pills">
+                    <span
+                      v-for="fd in fullDatesInPeriod"
+                      :key="item.id + '-full-' + fd.date"
+                      class="full-date-pill"
+                    >
+                      Tgl {{ fd.day }} ({{ fd.used }}/{{ fd.max }})
+                    </span>
+                  </div>
+                </div>
+
                 <!-- Mode 1: Slot Tanggal Satuan Dinamis -->
                 <div v-if="item.date_mode === 'specific'" class="gform-item-dates-area">
                   <div class="gform-slots-grid">
@@ -3268,12 +3509,19 @@ onUnmounted(() => {
                       </div>
                       <input
                         v-model="item.date_slots[sIdx]"
-                        @change="recomputeItemDays(item)"
+                        @change="checkSlotQuotaOnChange(item, sIdx)"
                         type="date"
                         :min="isCtskType(item.request_type) ? null : submissionPeriod.start_date"
                         :max="isCtskType(item.request_type) ? null : submissionPeriod.end_date"
                         class="theme-form-input"
                       />
+                      <div
+                        v-if="item.request_type === 'CUTI_TAHUNAN' && getDateQuotaInfo(item.date_slots[sIdx])"
+                        class="slot-quota-chip"
+                        :class="getDateQuotaInfo(item.date_slots[sIdx]).is_full ? 'is-full' : 'is-avail'"
+                      >
+                        {{ getQuotaChipText(getDateQuotaInfo(item.date_slots[sIdx])) }}
+                      </div>
                     </div>
                   </div>
 
@@ -3305,25 +3553,39 @@ onUnmounted(() => {
                     <label class="theme-form-label">Tanggal Mulai <span class="text-red">*</span></label>
                     <input
                       v-model="item.start_date"
-                      @change="recomputeItemDays(item)"
+                      @change="checkRangeQuotaOnChange(item)"
                       type="date"
                       :min="isCtskType(item.request_type) ? null : submissionPeriod.start_date"
                       :max="isCtskType(item.request_type) ? null : submissionPeriod.end_date"
                       class="theme-form-input"
                       required
                     />
+                    <div
+                      v-if="item.request_type === 'CUTI_TAHUNAN' && getDateQuotaInfo(item.start_date)"
+                      class="slot-quota-chip"
+                      :class="getDateQuotaInfo(item.start_date).is_full ? 'is-full' : 'is-avail'"
+                    >
+                      {{ getQuotaChipText(getDateQuotaInfo(item.start_date)) }}
+                    </div>
                   </div>
                   <div class="form-group">
                     <label class="theme-form-label">Tanggal Selesai <span class="text-red">*</span></label>
                     <input
                       v-model="item.end_date"
-                      @change="recomputeItemDays(item)"
+                      @change="checkRangeQuotaOnChange(item)"
                       type="date"
                       :min="item.start_date || (isCtskType(item.request_type) ? null : submissionPeriod.start_date)"
                       :max="isCtskType(item.request_type) ? null : submissionPeriod.end_date"
                       class="theme-form-input"
                       required
                     />
+                    <div
+                      v-if="item.request_type === 'CUTI_TAHUNAN' && getDateQuotaInfo(item.end_date)"
+                      class="slot-quota-chip"
+                      :class="getDateQuotaInfo(item.end_date).is_full ? 'is-full' : 'is-avail'"
+                    >
+                      {{ getQuotaChipText(getDateQuotaInfo(item.end_date)) }}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -3370,7 +3632,7 @@ onUnmounted(() => {
             <button
               type="submit"
               class="btn-primary-theme btn-submit-req"
-              :disabled="submittingReq || hasBlockedTypeInForm || submissionPeriod.window_is_open === false"
+              :disabled="submittingReq || hasBlockedTypeInForm || hasFullDailyQuotaInForm || submissionPeriod.window_is_open === false"
             >
               <span v-if="submissionPeriod.window_is_open === false">
                 Pengajuan Ditutup (Tgl {{ submissionPeriod.window_start_day || 5 }}–{{ submissionPeriod.window_end_day || 10 }})
@@ -3524,26 +3786,6 @@ onUnmounted(() => {
 
           <button
             class="approval-status-pill"
-            :class="{ active: filterReqStatus === 'APPROVED_SWITCH' }"
-            @click="filterReqStatus = 'APPROVED_SWITCH'; reqPage = 1; fetchRequests();"
-          >
-            <span class="status-indicator-dot dot-switch"></span>
-            <span>Jadwal di-Switch DC</span>
-            <span class="status-pill-badge badge-switch-count">{{ reqStatusCounts.approved_switch }}</span>
-          </button>
-
-          <button
-            class="approval-status-pill"
-            :class="{ active: filterReqStatus === 'REJECTED' }"
-            @click="filterReqStatus = 'REJECTED'; reqPage = 1; fetchRequests();"
-          >
-            <span class="status-indicator-dot dot-rejected"></span>
-            <span>Ditolak</span>
-            <span class="status-pill-badge badge-rejected">{{ reqStatusCounts.rejected }}</span>
-          </button>
-
-          <button
-            class="approval-status-pill"
             :class="{ active: filterReqStatus === 'CANCELLED' }"
             @click="filterReqStatus = 'CANCELLED'; reqPage = 1; fetchRequests();"
           >
@@ -3601,7 +3843,6 @@ onUnmounted(() => {
               <option value="">Semua Tipe</option>
               <option value="REQ_OFF">🏖️ Request OFF</option>
               <option value="CUTI_TAHUNAN">🌴 Cuti Tahunan</option>
-              <option value="CTD">🚨 CTD</option>
               <option value="CTSK">🌿 Semua CTSK</option>
               <option value="CTSK_MELAHIRKAN">🤱 CTSK Melahirkan</option>
               <option value="CTSK_MENIKAH">💍 CTSK Menikah</option>
@@ -3744,22 +3985,6 @@ onUnmounted(() => {
                     >
                       ✓ Sesuai
                     </button>
-                    <button
-                      class="btn-table-action btn-act-switch"
-                      @click="openSwitchModal(req)"
-                      :disabled="submittingApproval"
-                      title="Switch / Geser Tanggal Lain"
-                    >
-                      🔄 Switch
-                    </button>
-                    <button
-                      class="btn-table-action btn-act-reject"
-                      @click="rejectRequest(req)"
-                      :disabled="submittingApproval"
-                      title="Tolak Permohonan"
-                    >
-                      ✕ Tolak
-                    </button>
                   </div>
                   <div v-else-if="req.status === 'APPROVED_SESUAI' || req.status === 'APPROVED_SWITCH'" class="dc-table-action-done">
                     <button
@@ -3772,14 +3997,6 @@ onUnmounted(() => {
                       🏢 Actual
                     </button>
                     <button
-                      class="btn-table-action btn-act-re-switch"
-                      @click="openSwitchModal(req)"
-                      :disabled="submittingApproval"
-                      title="Ubah Jadwal Switch"
-                    >
-                      🔄 Ubah
-                    </button>
-                    <button
                       class="btn-table-action btn-act-reject"
                       @click="cancelCutiRequest(req)"
                       :disabled="submittingApproval"
@@ -3788,16 +4005,7 @@ onUnmounted(() => {
                       ✕ Batalkan
                     </button>
                   </div>
-                  <div v-else class="dc-table-action-done">
-                    <button
-                      class="btn-table-action btn-act-re-switch"
-                      @click="openSwitchModal(req)"
-                      :disabled="submittingApproval"
-                      title="Tetapkan Ulang Jadwal"
-                    >
-                      🔄 Aktifkan Ulang
-                    </button>
-                  </div>
+                  <span v-else class="text-xs text-muted">-</span>
                 </td>
               </tr>
             </tbody>
@@ -3891,31 +4099,20 @@ onUnmounted(() => {
               >
                 ✓ Setujui Sesuai
               </button>
-              <button
-                class="btn-dc-action btn-switch-date"
-                @click="openSwitchModal(req)"
-                :disabled="submittingApproval"
-              >
-                🔄 Switch / Geser Jadwal
-              </button>
-              <button
-                class="btn-dc-action btn-reject-req"
-                @click="rejectRequest(req)"
-                :disabled="submittingApproval"
-              >
-                ✕ Tolak
-              </button>
             </div>
-            <div v-else-if="isDcOrAdmin" class="approval-action-bar">
+            <div
+              v-else-if="isDcOrAdmin && (req.status === 'APPROVED_SESUAI' || req.status === 'APPROVED_SWITCH')"
+              class="approval-action-bar"
+            >
               <button
-                class="btn-dc-action btn-act-re-switch"
-                @click="openSwitchModal(req)"
+                v-if="!req.company_approved"
+                class="btn-dc-action btn-approve-sesuai"
+                @click="approveCompanySingle(req)"
                 :disabled="submittingApproval"
               >
-                🔄 {{ req.status === 'APPROVED_SESUAI' || req.status === 'APPROVED_SWITCH' ? 'Ubah Jadwal Switch' : 'Aktifkan Ulang' }}
+                🏢 Sahkan Actual
               </button>
               <button
-                v-if="req.status === 'APPROVED_SESUAI' || req.status === 'APPROVED_SWITCH'"
                 class="btn-dc-action btn-reject-req"
                 @click="cancelCutiRequest(req)"
                 :disabled="submittingApproval"
@@ -3954,14 +4151,23 @@ onUnmounted(() => {
     ════════════════════════════════════════════════════ -->
     <section v-if="isDcOrAdmin && activeTab === 'input_ctd'" class="dc-tab-body">
       <div class="section-card card form-card-wrap">
-        <div class="form-header-box ctd-header-box">
-          <span class="form-icon-circle ctd-icon">🚨</span>
-          <div>
-            <h3 class="section-heading text-red">Pencatatan CTD (Cuti Mendadak)</h3>
-            <p class="section-subheading">
-              Sesuai ketentuan, <strong>CTD (cuti mendadak) langsung memotong jatah cuti tahunan</strong> naker bersangkutan sebesar 1 hari kerja secara otomatis.
-            </p>
+        <div class="form-header-box ctd-header-box flex-between flex-wrap gap-12">
+          <div style="display: flex; align-items: flex-start; gap: 14px;">
+            <span class="form-icon-circle ctd-icon">🚨</span>
+            <div>
+              <h3 class="section-heading text-red">Pencatatan CTD (Cuti Mendadak)</h3>
+              <p class="section-subheading">
+                CTD bersifat insidental saat hari-H duty (bukan pengajuan). Pencatatan ini langsung memotong kuota cuti tahunan <strong>1 hari kerja</strong> dan otomatis memperbarui tanggal terkait menjadi <strong>CTD</strong> pada <strong>Jadwal Bulanan</strong> yang telah diunggah Desk Control (bukan ke Jadwal Matriks &amp; Request).
+              </p>
+            </div>
           </div>
+          <button
+            type="button"
+            class="btn-outline-theme"
+            @click="handleTabChange('upload_final')"
+          >
+            📅 Lihat Jadwal Bulanan &rarr;
+          </button>
         </div>
 
         <form @submit.prevent="submitCtd" class="dc-form-grid">
@@ -4100,6 +4306,7 @@ onUnmounted(() => {
       <UploadJadwalFinalPanel
         :layanans="layanansList"
         :submission-period="submissionPeriod"
+        :refresh-key="finalScheduleRefreshKey"
         @uploaded="onFinalScheduleUploaded"
       />
     </section>
@@ -4277,7 +4484,7 @@ onUnmounted(() => {
                 :disabled="savingCell"
                 title="Tetapkan langsung sebagai Request OFF (Libur Mingguan / Shifting)"
               >
-                <div class="preset-icon-box bg-sky">L</div>
+                <div class="preset-icon-box bg-black-off">L</div>
                 <div class="preset-text-wrap">
                   <div class="preset-name">Request OFF (Libur)</div>
                   <div class="preset-sub">
@@ -4380,7 +4587,7 @@ onUnmounted(() => {
                   :class="{ active: cellEditorForm.request_type === 'REQ_OFF' }"
                   @click="cellEditorForm.request_type = 'REQ_OFF'"
                 >
-                  <span class="pill-dot bg-sky"></span>
+                  <span class="pill-dot bg-black-off"></span>
                   Request OFF (L)
                 </button>
                 <button
@@ -4766,7 +4973,8 @@ onUnmounted(() => {
 /* ─── 2. SEGMENTED NAVIGATION TABS ──────────────────────────────── */
 .dc-nav-tab-container {
   max-width: 100%;
-  padding-bottom: 2px;
+  padding-bottom: 6px;
+  border-bottom: 1.5px solid #e2e8f0;
 }
 .dc-segmented-nav {
   display: flex;
@@ -4775,7 +4983,7 @@ onUnmounted(() => {
   background: #f1f5f9;
   padding: 5px;
   border-radius: 12px;
-  border: 1px solid #e2e8f0;
+  border: 1px solid #cbd5e1;
   width: fit-content;
   max-width: 100%;
 }
@@ -5567,7 +5775,7 @@ onUnmounted(() => {
   user-select: none;
 }
 .pill-l, .badge-l {
-  background: #0284c7;
+  background: #000000;
   color: #ffffff;
 }
 .pill-cuti, .badge-cuti {
@@ -5603,8 +5811,8 @@ onUnmounted(() => {
   font-size: 0.65rem;
   margin-left: 2px;
 }
-.cell-sum-l {
-  color: #0284c7 !important;
+.cell-sum-l, .text-off-black {
+  color: #0f172a !important;
   font-weight: 800;
 }
 .cell-sum-cuti {
@@ -5876,8 +6084,8 @@ onUnmounted(() => {
   box-shadow: 0 3px 6px rgba(0, 0, 0, 0.06);
 }
 .btn-preset-off:hover {
-  border-color: #0284c7;
-  background: #f0f9ff;
+  border-color: #0f172a;
+  background: #f1f5f9;
 }
 .btn-preset-cuti:hover {
   border-color: #d97706;
@@ -5907,6 +6115,7 @@ onUnmounted(() => {
   color: #ffffff;
   flex-shrink: 0;
 }
+.preset-icon-box.bg-black-off { background: #000000; }
 .preset-icon-box.bg-sky { background: #0284c7; }
 .preset-icon-box.bg-amber { background: #d97706; }
 .preset-icon-box.bg-rose { background: #e11d48; }
@@ -6014,6 +6223,7 @@ onUnmounted(() => {
   height: 7px;
   border-radius: 50%;
 }
+.pill-dot.bg-black-off { background: #000000; }
 .pill-dot.bg-sky { background: #0284c7; }
 .pill-dot.bg-amber { background: #d97706; }
 .pill-dot.bg-rose { background: #e11d48; }
@@ -6113,8 +6323,8 @@ onUnmounted(() => {
   font-weight: 800;
 }
 .sum-head-l {
-  background: #ffffff !important;
-  color: #0f172a !important;
+  background: #000000 !important;
+  color: #ffffff !important;
 }
 .sum-head-cuti {
   background: #7030a0 !important;
@@ -6167,7 +6377,7 @@ onUnmounted(() => {
 .footer-row-onduty td { bottom: 0; background: #e0f2fe !important; border-top: 1.5px solid #0284c7; border-bottom: 2px solid #0284c7; }
 
 .footer-row-l .footer-label-cell,
-.footer-row-l .td-sticky-col { background: #ffffff !important; color: #0284c7; }
+.footer-row-l .td-sticky-col { background: #f1f5f9 !important; color: #0f172a; }
 .footer-row-cuti .footer-label-cell,
 .footer-row-cuti .td-sticky-col { background: #f3e8ff !important; color: #7030a0; }
 .footer-row-ctd .footer-label-cell,
@@ -7708,6 +7918,51 @@ select.theme-form-input {
   font-size: 0.76rem;
   font-weight: 700;
   color: #b45309;
+}
+.slot-quota-chip {
+  font-size: 0.71rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  width: fit-content;
+}
+.slot-quota-chip.is-avail {
+  background: #ecfdf5;
+  color: #047857;
+}
+.slot-quota-chip.is-full {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+.full-dates-quota-hint {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+}
+.full-dates-title {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: #991b1b;
+}
+.full-dates-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.full-date-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid #fca5a5;
+  color: #b91c1c;
+  font-size: 0.72rem;
+  font-weight: 800;
 }
 .req-items-stack {
   display: flex;

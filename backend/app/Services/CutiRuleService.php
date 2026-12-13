@@ -15,6 +15,10 @@ class CutiRuleService
     public const DEFAULT_SUBMISSION_START_DAY = 5;
     public const DEFAULT_SUBMISSION_END_DAY = 10;
     public const SUBMISSION_MODES = ['SCHEDULED', 'OPEN', 'CLOSED'];
+    public const DAILY_QUOTA_MODES = ['AUTO_RATIO', 'FIXED', 'UNLIMITED'];
+    public const DEFAULT_DAILY_QUOTA_MODE = 'AUTO_RATIO';
+    public const DEFAULT_DAILY_QUOTA_FIXED_MAX = 5;
+    public const DEFAULT_DAILY_QUOTA_RATIO_DIVISOR = 10;
 
     private const SETTING_KEYS = [
         'cuti_annual_quota',
@@ -25,6 +29,10 @@ class CutiRuleService
         'cuti_submission_window_start_day',
         'cuti_submission_window_end_day',
         'cuti_submission_window_mode',
+        'cuti_daily_quota_mode',
+        'cuti_daily_quota_fixed_max',
+        'cuti_daily_quota_ratio_divisor',
+        'cuti_daily_quota_by_layanan',
     ];
 
     /**
@@ -53,6 +61,21 @@ class CutiRuleService
         $rawMode = strtoupper(trim((string)($rows['cuti_submission_window_mode'] ?? 'SCHEDULED')));
         $windowMode = in_array($rawMode, self::SUBMISSION_MODES, true) ? $rawMode : 'SCHEDULED';
 
+        $rawDailyMode = strtoupper(trim((string)($rows['cuti_daily_quota_mode'] ?? self::DEFAULT_DAILY_QUOTA_MODE)));
+        $dailyQuotaMode = in_array($rawDailyMode, self::DAILY_QUOTA_MODES, true)
+            ? $rawDailyMode
+            : self::DEFAULT_DAILY_QUOTA_MODE;
+
+        $dailyQuotaFixedMax = isset($rows['cuti_daily_quota_fixed_max']) && is_numeric($rows['cuti_daily_quota_fixed_max'])
+            ? max(1, min(100, (int)$rows['cuti_daily_quota_fixed_max']))
+            : self::DEFAULT_DAILY_QUOTA_FIXED_MAX;
+
+        $dailyQuotaRatioDivisor = isset($rows['cuti_daily_quota_ratio_divisor']) && is_numeric($rows['cuti_daily_quota_ratio_divisor'])
+            ? max(1, min(100, (int)$rows['cuti_daily_quota_ratio_divisor']))
+            : self::DEFAULT_DAILY_QUOTA_RATIO_DIVISOR;
+
+        $dailyQuotaByLayanan = $this->parseDailyQuotaByLayanan($rows['cuti_daily_quota_by_layanan'] ?? null);
+
         return [
             'annual_quota'                => $annualQuota,
             'min_tenure_enabled'          => $this->toBool($rows['cuti_min_tenure_enabled'] ?? 'true'),
@@ -62,7 +85,106 @@ class CutiRuleService
             'submission_window_start_day' => $windowStartDay,
             'submission_window_end_day'   => $windowEndDay,
             'submission_window_mode'      => $windowMode,
+            'daily_quota_mode'            => $dailyQuotaMode,
+            'daily_quota_fixed_max'       => $dailyQuotaFixedMax,
+            'daily_quota_ratio_divisor'   => $dailyQuotaRatioDivisor,
+            'daily_quota_by_layanan'      => $dailyQuotaByLayanan,
         ];
+    }
+
+    /**
+     * Hitung batas maksimal pengajuan cuti harian untuk suatu layanan sesuai setting aktif.
+     *
+     * @return array{mode: string, is_unlimited: bool, max_daily: int|null, has_override: bool, rule_label: string}
+     */
+    public function resolveDailyQuotaLimit(string $layanan, int $totalNaker, ?array $rules = null): array
+    {
+        $rules = $rules ?? $this->getRules();
+        $layananLabel = trim($layanan);
+        $normKey = $this->normalizeLayananKey($layananLabel);
+        $byLayanan = is_array($rules['daily_quota_by_layanan'] ?? null) ? $rules['daily_quota_by_layanan'] : [];
+
+        if ($normKey !== '' && isset($byLayanan[$normKey])) {
+            $maxDaily = max(1, min(100, (int)$byLayanan[$normKey]));
+            return [
+                'mode'         => 'LAYANAN_OVERRIDE',
+                'is_unlimited' => false,
+                'max_daily'    => $maxDaily,
+                'has_override' => true,
+                'rule_label'   => "Maks {$maxDaily} Orang/Hari (Khusus {$layananLabel})",
+            ];
+        }
+
+        $mode = strtoupper(trim((string)($rules['daily_quota_mode'] ?? self::DEFAULT_DAILY_QUOTA_MODE)));
+        if ($mode === 'UNLIMITED') {
+            return [
+                'mode'         => 'UNLIMITED',
+                'is_unlimited' => true,
+                'max_daily'    => null,
+                'has_override' => false,
+                'rule_label'   => 'Tanpa Batas Harian',
+            ];
+        }
+
+        if ($mode === 'FIXED') {
+            $maxDaily = max(1, min(100, (int)($rules['daily_quota_fixed_max'] ?? self::DEFAULT_DAILY_QUOTA_FIXED_MAX)));
+            return [
+                'mode'         => 'FIXED',
+                'is_unlimited' => false,
+                'max_daily'    => $maxDaily,
+                'has_override' => false,
+                'rule_label'   => "Batas Tetap {$maxDaily} Orang/Hari/Layanan",
+            ];
+        }
+
+        $divisor = max(1, min(100, (int)($rules['daily_quota_ratio_divisor'] ?? self::DEFAULT_DAILY_QUOTA_RATIO_DIVISOR)));
+        $safeTotal = max(1, $totalNaker);
+        $maxDaily = max(1, (int)floor($safeTotal / $divisor));
+        return [
+            'mode'         => 'AUTO_RATIO',
+            'is_unlimited' => false,
+            'max_daily'    => $maxDaily,
+            'has_override' => false,
+            'rule_label'   => "Batas 1/{$divisor} dari {$safeTotal} Naker ({$maxDaily} Orang/Hari)",
+        ];
+    }
+
+    public function normalizeLayananKey(?string $layanan): string
+    {
+        return strtoupper(preg_replace('/\s+/', ' ', trim((string)$layanan)));
+    }
+
+    /**
+     * @return array<string, int>
+     */
+    private function parseDailyQuotaByLayanan($raw): array
+    {
+        if (is_string($raw) && trim($raw) !== '') {
+            $decoded = json_decode($raw, true);
+        } elseif (is_array($raw)) {
+            $decoded = $raw;
+        } else {
+            $decoded = [];
+        }
+
+        if (!is_array($decoded)) {
+            return [];
+        }
+
+        $clean = [];
+        foreach ($decoded as $layananName => $val) {
+            $key = $this->normalizeLayananKey((string)$layananName);
+            if ($key === '' || $val === null || $val === '' || !is_numeric($val)) {
+                continue;
+            }
+            $num = (int)$val;
+            if ($num <= 0) {
+                continue;
+            }
+            $clean[$key] = max(1, min(100, $num));
+        }
+        ksort($clean);
+        return $clean;
     }
 
     /**
@@ -131,6 +253,9 @@ class CutiRuleService
             'submission_window_start_day' => ['key' => 'cuti_submission_window_start_day', 'type' => 'int', 'min' => 1, 'max' => 31],
             'submission_window_end_day'   => ['key' => 'cuti_submission_window_end_day', 'type' => 'int', 'min' => 1, 'max' => 31],
             'submission_window_mode'      => ['key' => 'cuti_submission_window_mode', 'type' => 'enum', 'allowed' => self::SUBMISSION_MODES],
+            'daily_quota_mode'            => ['key' => 'cuti_daily_quota_mode', 'type' => 'enum', 'allowed' => self::DAILY_QUOTA_MODES],
+            'daily_quota_fixed_max'       => ['key' => 'cuti_daily_quota_fixed_max', 'type' => 'int', 'min' => 1, 'max' => 100],
+            'daily_quota_ratio_divisor'   => ['key' => 'cuti_daily_quota_ratio_divisor', 'type' => 'int', 'min' => 1, 'max' => 100],
         ];
 
         $needsQuotaSync = false;
@@ -152,6 +277,14 @@ class CutiRuleService
                 $val = (string)max($cfg['min'], min($cfg['max'], (int)$input[$field]));
             }
             Setting::updateOrCreate(['key' => $cfg['key']], ['value' => $val]);
+        }
+
+        if (array_key_exists('daily_quota_by_layanan', $input)) {
+            $cleanOverrides = $this->parseDailyQuotaByLayanan($input['daily_quota_by_layanan']);
+            Setting::updateOrCreate(
+                ['key' => 'cuti_daily_quota_by_layanan'],
+                ['value' => json_encode($cleanOverrides, JSON_UNESCAPED_UNICODE)]
+            );
         }
 
         $rules = $this->getRules();

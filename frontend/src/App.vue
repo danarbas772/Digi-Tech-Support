@@ -38,7 +38,7 @@ const APPROVAL_TABS = [
   { tab: 'approval_dc', label: 'Validasi & Approval DC' },
   { tab: 'jadwal_matriks', label: 'Jadwal Matriks & Request' },
   { tab: 'input_ctd', label: 'Input CTD' },
-  { tab: 'upload_final', label: 'Upload Jadwal Final' },
+  { tab: 'upload_final', label: 'Jadwal Final' },
 ];
 
 const currentDcTab = computed(() => {
@@ -109,28 +109,28 @@ watch(
 
 const navItems = computed(() => {
   if (auth.hasRole('Admin') || auth.hasRole('SPV')) return [
-    { to: '/dashboard', label: 'Dashboard', mobileLabel: 'Dashboard', icon: 'dashboard' },
-    { to: '/digi-dc',   label: 'Digi DC',   mobileLabel: 'Digi DC',   icon: 'monitor', hasSubmenu: true },
-    { to: '/gangguan',  label: 'Gangguan',  mobileLabel: 'Gangguan',  icon: 'gangguan'  },
+    { to: '/dashboard', label: 'Dashboard Analitik', mobileLabel: 'Dashboard', icon: 'dashboard', sectionLabel: 'DASHBOARD' },
+    { to: '/digi-dc',   label: 'Digi DC',            mobileLabel: 'Digi DC',   icon: 'monitor', hasSubmenu: true, sectionLabel: 'MODUL CUTI & JADWAL' },
+    { to: '/gangguan',  label: 'Gangguan',           mobileLabel: 'Gangguan',  icon: 'gangguan', sectionLabel: 'OPERASIONAL' },
     { to: '/gangguan/create', label: 'Input Gangguan', mobileLabel: 'Tambah', icon: 'create', isPrimary: true },
-    { to: '/settings',  label: 'Settings',  mobileLabel: 'Settings',  icon: 'settings'  },
+    { to: '/settings',  label: 'Settings',           mobileLabel: 'Settings',  icon: 'settings'  },
   ];
   if (auth.hasRole('DC')) return [
-    { to: '/digi-dc',   label: 'Digi DC',   mobileLabel: 'Digi DC',   icon: 'monitor', hasSubmenu: true },
-    { to: '/dashboard', label: 'Dashboard', mobileLabel: 'Dashboard', icon: 'dashboard' },
-    { to: '/gangguan',  label: 'Gangguan',  mobileLabel: 'Gangguan',  icon: 'gangguan'  },
+    { to: '/digi-dc',   label: 'Digi DC',            mobileLabel: 'Digi DC',   icon: 'monitor', hasSubmenu: true, sectionLabel: 'MODUL CUTI & JADWAL' },
+    { to: '/dashboard', label: 'Dashboard Analitik', mobileLabel: 'Dashboard', icon: 'dashboard', sectionLabel: 'DASHBOARD' },
+    { to: '/gangguan',  label: 'Gangguan',           mobileLabel: 'Gangguan',  icon: 'gangguan', sectionLabel: 'OPERASIONAL' },
     { to: '/gangguan/create', label: 'Input Gangguan', mobileLabel: 'Tambah', icon: 'create', isPrimary: true },
   ];
   if (auth.hasRole('TS')) return [
-    { to: '/dashboard', label: 'Dashboard', mobileLabel: 'Dashboard', icon: 'dashboard' },
-    { to: '/digi-dc',   label: 'Cuti & OFF', mobileLabel: 'Cuti',     icon: 'calendar'  },
-    { to: '/gangguan',  label: 'Gangguan',  mobileLabel: 'Gangguan',  icon: 'gangguan'  },
+    { to: '/dashboard', label: 'Dashboard Analitik', mobileLabel: 'Dashboard', icon: 'dashboard', sectionLabel: 'DASHBOARD' },
+    { to: '/digi-dc',   label: 'Cuti & OFF',         mobileLabel: 'Cuti',     icon: 'calendar', sectionLabel: 'CUTI & JADWAL'  },
+    { to: '/gangguan',  label: 'Gangguan',           mobileLabel: 'Gangguan',  icon: 'gangguan', sectionLabel: 'OPERASIONAL'  },
     { to: '/gangguan/create', label: 'Input Gangguan', mobileLabel: 'Tambah', icon: 'create', isPrimary: true },
-    { to: '/profil-ts', label: 'Digi TS',   mobileLabel: 'Digi TS',   icon: 'profil'    },
+    { to: '/profil-ts', label: 'Digi TS',            mobileLabel: 'Digi TS',   icon: 'profil'    },
   ];
   if (auth.hasRole('Agent')) return [
-    { to: '/agent-dashboard',  label: 'Dashboard',       mobileLabel: 'Dashboard', icon: 'dashboard' },
-    { to: '/digi-dc',          label: 'Cuti & OFF',      mobileLabel: 'Cuti',      icon: 'calendar' },
+    { to: '/agent-dashboard',  label: 'Dashboard Agent', mobileLabel: 'Dashboard', icon: 'dashboard', sectionLabel: 'DASHBOARD' },
+    { to: '/digi-dc',          label: 'Cuti & OFF',      mobileLabel: 'Cuti',      icon: 'calendar', sectionLabel: 'LAYANAN & CUTI' },
     { to: '/gangguan/create',  label: 'Tambah Gangguan', mobileLabel: 'Tambah',    icon: 'create', isPrimary: true },
     { to: '/agent/templates',  label: 'Template',        mobileLabel: 'Template',  icon: 'template' },
     { to: '/agent/shortcuts',  label: 'Link Eskalasi',   mobileLabel: 'Link Cepat', icon: 'link' },
@@ -249,9 +249,21 @@ function handleDigiDcParentClick() {
 
       <!-- Menu & Accordion Sub-Menu -->
       <nav v-if="navItems.length" class="sb-nav">
-        <template v-for="item in navItems" :key="item.to">
+        <template v-for="(item, navIdx) in navItems" :key="item.to">
+          <div
+            v-if="item.sectionLabel"
+            class="sb-menu-section-head"
+            :class="{ 'has-top-rule': navIdx > 0 }"
+          >
+            <span class="sb-menu-section-text">{{ item.sectionLabel }}</span>
+          </div>
+
           <!-- Digi DC dengan Sub-Menu Monitoring Cuti & Approval & Validasi DC -->
-          <div v-if="item.hasSubmenu && isDcOrAdmin" class="sb-accordion">
+          <div
+            v-if="item.hasSubmenu && isDcOrAdmin"
+            class="sb-accordion"
+            :class="{ 'is-expanded': openDigiDcMenu }"
+          >
             <button
               type="button"
               class="sb-item sb-parent-btn"
@@ -320,7 +332,7 @@ function handleDigiDcParentClick() {
               </div>
 
               <!-- Sub-Menu 2: Approval & Validasi DC -->
-              <div class="sb-subgroup">
+              <div class="sb-subgroup sb-subgroup-divided">
                 <button
                   type="button"
                   class="sb-subgroup-btn"
@@ -693,8 +705,26 @@ function handleDigiDcParentClick() {
   padding: 10px 10px 24px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   flex: 1;
+}
+
+.sb-menu-section-head {
+  padding: 4px 10px 2px;
+  margin-top: 2px;
+}
+.sb-menu-section-head.has-top-rule {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(148, 163, 184, 0.2);
+}
+.sb-menu-section-text {
+  display: block;
+  font-size: 0.64rem;
+  font-weight: 800;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: #64748b;
 }
 
 .sb-item {
@@ -755,23 +785,35 @@ function handleDigiDcParentClick() {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  border-radius: 11px;
+  transition: background 0.15s ease;
+}
+.sb-accordion.is-expanded {
+  background: rgba(15, 23, 42, 0.42);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  padding: 4px;
 }
 
 .sb-submenu-tree {
-  margin-left: 8px;
+  margin-left: 10px;
   padding-left: 10px;
-  border-left: 1px solid rgba(148, 163, 184, 0.25);
+  border-left: 2px solid rgba(96, 165, 250, 0.38);
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding-top: 4px;
-  padding-bottom: 4px;
+  padding-top: 5px;
+  padding-bottom: 5px;
 }
 
 .sb-subgroup {
   display: flex;
   flex-direction: column;
   gap: 3px;
+}
+.sb-subgroup-divided {
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.28);
 }
 
 .sb-subgroup-btn {
@@ -781,8 +823,9 @@ function handleDigiDcParentClick() {
   justify-content: space-between;
   padding: 7px 9px;
   border: none;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
   border-radius: 7px;
-  background: rgba(255, 255, 255, 0.04);
+  background: rgba(255, 255, 255, 0.05);
   color: #cbd5e1;
   font-size: 0.78rem;
   font-weight: 700;
@@ -791,31 +834,45 @@ function handleDigiDcParentClick() {
 
 .sb-subgroup-btn:hover,
 .sb-subgroup-btn.is-group-active {
-  background: rgba(59, 130, 246, 0.16);
+  background: rgba(59, 130, 246, 0.18);
   color: #93c5fd;
+  border-bottom-color: rgba(96, 165, 250, 0.3);
 }
 
 .sb-leaf-list {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding-left: 6px;
+  padding-left: 8px;
+  margin-left: 4px;
+  border-left: 1px solid rgba(148, 163, 184, 0.22);
 }
 
 .sb-leaf-btn {
   width: 100%;
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 7px 10px;
   border: none;
-  border-radius: 7px;
+  border-left: 2px solid transparent;
+  border-radius: 0 7px 7px 0;
   background: transparent;
   color: #94a3b8;
-  font-size: 0.78rem;
+  font-size: 0.77rem;
   font-weight: 600;
   text-align: left;
   cursor: pointer;
+}
+.sb-leaf-btn::before {
+  content: '';
+  position: absolute;
+  left: -10px;
+  top: 50%;
+  width: 7px;
+  height: 1px;
+  background: rgba(148, 163, 184, 0.28);
 }
 
 .sb-leaf-btn:hover {
@@ -825,6 +882,7 @@ function handleDigiDcParentClick() {
 
 .sb-leaf-btn.is-leaf-active {
   background: rgba(59, 130, 246, 0.22);
+  border-left-color: #60a5fa;
   color: #ffffff;
   font-weight: 700;
 }
