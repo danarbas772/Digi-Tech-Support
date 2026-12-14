@@ -36,6 +36,7 @@ const applicantSearch = ref('');
 const applicantTypeFilter = ref('ALL'); // 'ALL' | 'CUTI' | 'OFF'
 const selectedDayFilter = ref(null); // number | null (from clicking column bar)
 const pieViewMode = ref('naker'); // 'naker' | 'days'
+const dailyChartMode = ref('spline'); // 'spline' | 'bar'
 const showOffInTrend = ref(false);
 const showOffInColumn = ref(true);
 
@@ -278,6 +279,60 @@ function toggleLayananFilter(lay) {
   fetchDcDashboard();
 }
 
+function createVerticalGradient(canvasEl, topColor, bottomColor, heightHint = 300) {
+  const ctx = canvasEl?.getContext?.('2d');
+  if (!ctx) return topColor;
+  const h = canvasEl.clientHeight || heightHint;
+  const grad = ctx.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0, topColor);
+  grad.addColorStop(1, bottomColor);
+  return grad;
+}
+
+function buildFancyTooltip(callbacks = {}) {
+  return {
+    enabled: true,
+    backgroundColor: 'rgba(15, 23, 42, 0.94)',
+    titleColor: '#f8fafc',
+    bodyColor: '#e2e8f0',
+    borderColor: 'rgba(148, 163, 184, 0.28)',
+    borderWidth: 1,
+    cornerRadius: 12,
+    padding: 12,
+    boxPadding: 5,
+    usePointStyle: true,
+    titleFont: { size: 12, weight: 'bold' },
+    bodyFont: { size: 11, weight: '600' },
+    callbacks,
+  };
+}
+
+function buildSoftYScale(titleText, maxDataVal = 0, stacked = false) {
+  return {
+    stacked,
+    beginAtZero: true,
+    suggestedMax: Math.max(maxDataVal + 1, 3),
+    border: { display: false, dash: [4, 4] },
+    grid: {
+      color: 'rgba(148, 163, 184, 0.22)',
+      tickLength: 0,
+    },
+    ticks: {
+      stepSize: 1,
+      precision: 0,
+      padding: 8,
+      color: '#64748b',
+      font: { size: 11, weight: '600' },
+    },
+    title: {
+      display: true,
+      text: titleText,
+      font: { size: 11, weight: 'bold' },
+      color: '#64748b',
+    },
+  };
+}
+
 function renderDailyColumnChart() {
   if (!window.Chart || !dailyColumnCanvas.value) return;
   if (dailyColumnInstance) {
@@ -285,45 +340,86 @@ function renderDailyColumnChart() {
     dailyColumnInstance = null;
   }
 
+  const canvasEl = dailyColumnCanvas.value;
   const daily = dashboardData.value.daily_requests || [];
   const labels = daily.map(d => `${d.day}`);
   const cutiSeries = daily.map(d => d.cuti_count || 0);
   const ctdSeries = daily.map(d => d.ctd_count || 0);
   const offSeries = daily.map(d => d.off_count || 0);
+  const isSpline = dailyChartMode.value === 'spline';
 
-  const datasets = [
-    {
-      label: 'Cuti Tahunan & CTSK',
-      data: cutiSeries,
-      backgroundColor: '#7c3aed',
-      borderRadius: 4,
-      maxBarThickness: 22,
-    },
-    {
-      label: 'CTD (Mendadak)',
-      data: ctdSeries,
-      backgroundColor: '#e11d48',
-      borderRadius: 4,
-      maxBarThickness: 22,
-    },
-  ];
+  const peakRaw = Math.max(
+    0,
+    ...daily.map((d) => {
+      if (isSpline) {
+        return Math.max(d.cuti_count || 0, d.ctd_count || 0, showOffInColumn.value ? (d.off_count || 0) : 0);
+      }
+      return (d.cuti_count || 0) + (d.ctd_count || 0) + (showOffInColumn.value ? (d.off_count || 0) : 0);
+    })
+  );
+
+  const makeSplineSet = (label, data, strokeColor, gradTop, gradBottom) => ({
+    label,
+    data,
+    borderColor: strokeColor,
+    backgroundColor: createVerticalGradient(canvasEl, gradTop, gradBottom, 340),
+    borderWidth: 2.8,
+    fill: true,
+    tension: 0.42,
+    cubicInterpolationMode: 'monotone',
+    pointRadius: (ctx) => ((Number(ctx.raw) || 0) > 0 ? 4.5 : 0),
+    pointHoverRadius: 7,
+    pointHitRadius: 14,
+    pointBackgroundColor: '#ffffff',
+    pointBorderColor: strokeColor,
+    pointBorderWidth: 2.4,
+    pointHoverBackgroundColor: strokeColor,
+    pointHoverBorderColor: '#ffffff',
+    pointHoverBorderWidth: 2,
+  });
+
+  const makeBarSet = (label, data, gradTop, gradBottom, borderCol) => ({
+    label,
+    data,
+    backgroundColor: createVerticalGradient(canvasEl, gradTop, gradBottom, 340),
+    borderColor: borderCol,
+    borderWidth: 1,
+    borderRadius: 7,
+    borderSkipped: false,
+    maxBarThickness: 20,
+  });
+
+  const datasets = isSpline
+    ? [
+        makeSplineSet('Cuti Tahunan & CTSK', cutiSeries, '#7c3aed', 'rgba(124, 58, 237, 0.34)', 'rgba(124, 58, 237, 0.01)'),
+        makeSplineSet('CTD (Mendadak)', ctdSeries, '#e11d48', 'rgba(225, 29, 72, 0.25)', 'rgba(225, 29, 72, 0.01)'),
+      ]
+    : [
+        makeBarSet('Cuti Tahunan & CTSK', cutiSeries, 'rgba(124, 58, 237, 0.92)', 'rgba(167, 139, 250, 0.65)', '#6d28d9'),
+        makeBarSet('CTD (Mendadak)', ctdSeries, 'rgba(225, 29, 72, 0.92)', 'rgba(251, 113, 133, 0.65)', '#be123c'),
+      ];
 
   if (showOffInColumn.value) {
-    datasets.push({
-      label: 'Request OFF (L)',
-      data: offSeries,
-      backgroundColor: '#38bdf8',
-      borderRadius: 4,
-      maxBarThickness: 22,
-    });
+    datasets.push(
+      isSpline
+        ? makeSplineSet('Request OFF (L)', offSeries, '#0ea5e9', 'rgba(14, 165, 233, 0.26)', 'rgba(14, 165, 233, 0.01)')
+        : makeBarSet('Request OFF (L)', offSeries, 'rgba(14, 165, 233, 0.9)', 'rgba(56, 189, 248, 0.58)', '#0284c7')
+    );
   }
 
-  dailyColumnInstance = new window.Chart(dailyColumnCanvas.value, {
-    type: 'bar',
+  dailyColumnInstance = new window.Chart(canvasEl, {
+    type: isSpline ? 'line' : 'bar',
     data: { labels, datasets },
     options: {
       responsive: true,
       maintainAspectRatio: false,
+      animation: { duration: 480, easing: 'easeOutQuart' },
+      interaction: { mode: 'index', intersect: false },
+      onHover: (evt, elements) => {
+        if (evt?.native?.target) {
+          evt.native.target.style.cursor = elements?.length ? 'pointer' : 'default';
+        }
+      },
       onClick: (_evt, elements) => {
         if (elements && elements.length > 0) {
           const idx = elements[0].index;
@@ -333,28 +429,45 @@ function renderDailyColumnChart() {
       },
       scales: {
         x: {
-          stacked: true,
+          stacked: !isSpline,
           grid: { display: false },
-          title: { display: true, text: 'Tanggal (Klik batang untuk filter daftar naker)', font: { size: 11, weight: 'bold' }, color: '#64748b' },
-        },
-        y: {
-          stacked: true,
-          beginAtZero: true,
-          ticks: { stepSize: 1, precision: 0 },
-          title: { display: true, text: 'Jumlah Naker', font: { size: 11, weight: 'bold' }, color: '#64748b' },
-        },
-      },
-      plugins: {
-        legend: { position: 'top', labels: { boxWidth: 12, usePointStyle: true, font: { size: 11, weight: 'bold' } } },
-        tooltip: {
-          callbacks: {
-            title: (items) => {
-              const idx = items?.[0]?.dataIndex ?? 0;
-              const dObj = daily[idx];
-              return dObj ? `Tgl ${dObj.day} (${dObj.day_name}, ${dObj.date})` : '';
-            },
+          border: { color: '#e2e8f0' },
+          ticks: {
+            maxRotation: 0,
+            autoSkip: true,
+            maxTicksLimit: 16,
+            padding: 6,
+            color: '#64748b',
+            font: { size: 11, weight: '600' },
+          },
+          title: {
+            display: true,
+            text: isSpline ? 'Tanggal (Klik titik grafik untuk filter daftar naker)' : 'Tanggal (Klik batang untuk filter daftar naker)',
+            font: { size: 11, weight: 'bold' },
+            color: '#64748b',
           },
         },
+        y: buildSoftYScale('Jumlah Naker', peakRaw, !isSpline),
+      },
+      plugins: {
+        legend: {
+          position: 'top',
+          labels: { boxWidth: 10, boxHeight: 10, usePointStyle: true, padding: 14, font: { size: 11, weight: 'bold' }, color: '#334155' },
+        },
+        tooltip: buildFancyTooltip({
+          title: (items) => {
+            const idx = items?.[0]?.dataIndex ?? 0;
+            const dObj = daily[idx];
+            return dObj ? `Tgl ${dObj.day} • ${dObj.day_name} (${dObj.date})` : '';
+          },
+          afterBody: (items) => {
+            const idx = items?.[0]?.dataIndex ?? -1;
+            const dObj = daily[idx];
+            if (!dObj) return [];
+            const tot = (dObj.cuti_count || 0) + (dObj.ctd_count || 0) + (showOffInColumn.value ? (dObj.off_count || 0) : 0);
+            return [`Total pada tanggal ini: ${tot} naker`];
+          },
+        }),
       },
     },
   });
@@ -390,7 +503,7 @@ function renderPieChart() {
     const db = ps.days_breakdown || {};
     labels = ['Cuti Tahunan', 'CTD', 'CTSK', 'Request OFF (L)'];
     values = [db.cuti_tahunan || 0, db.ctd || 0, db.ctsk || 0, db.off || 0];
-    colors = ['#7c3aed', '#e11d48', '#059669', '#0ea5e9'];
+    colors = ['#7c3aed', '#e11d48', '#10b981', '#0ea5e9'];
   }
 
   const totalSum = values.reduce((a, b) => a + b, 0);
@@ -409,28 +522,30 @@ function renderPieChart() {
         backgroundColor: colors,
         borderWidth: 2,
         borderColor: '#ffffff',
+        borderRadius: totalSum > 0 ? 6 : 0,
+        spacing: totalSum > 0 ? 3 : 0,
+        hoverOffset: totalSum > 0 ? 10 : 0,
       }],
     },
     options: {
       responsive: true,
       maintainAspectRatio: false,
-      cutout: '64%',
+      cutout: '68%',
+      animation: { duration: 500, easing: 'easeOutQuart' },
       plugins: {
         legend: {
           position: 'bottom',
-          labels: { boxWidth: 12, padding: 12, font: { size: 11, weight: 'bold' } },
+          labels: { boxWidth: 10, boxHeight: 10, usePointStyle: true, padding: 14, font: { size: 11, weight: 'bold' }, color: '#334155' },
         },
-        tooltip: {
-          callbacks: {
-            label: (ctx) => {
-              if (totalSum === 0) return ' Belum ada data pada periode ini';
-              const val = ctx.parsed || 0;
-              const pct = ((val / totalSum) * 100).toFixed(1);
-              const unit = pieViewMode.value === 'naker' ? 'naker' : 'hari';
-              return ` ${ctx.label}: ${val} ${unit} (${pct}%)`;
-            },
+        tooltip: buildFancyTooltip({
+          label: (ctx) => {
+            if (totalSum === 0) return ' Belum ada data pada periode ini';
+            const val = ctx.parsed || 0;
+            const pct = ((val / totalSum) * 100).toFixed(1);
+            const unit = pieViewMode.value === 'naker' ? 'naker' : 'hari';
+            return ` ${ctx.label}: ${val} ${unit} (${pct}%)`;
           },
-        },
+        }),
       },
     },
   });
@@ -443,36 +558,45 @@ function renderTrendLineChart() {
     trendLineInstance = null;
   }
 
+  const canvasEl = trendLineCanvas.value;
   const months = dashboardData.value.monthly_trend?.months || [];
   const labels = months.map(m => m.key);
   const cutiDays = months.map(m => m.cuti_days || 0);
   const ctdDays = months.map(m => m.ctd_days || 0);
   const offDays = months.map(m => m.off_days || 0);
+  const peakTrendVal = Math.max(0, ...cutiDays, ...ctdDays, ...(showOffInTrend.value ? offDays : [0]));
 
   const datasets = [
     {
       label: 'Total Pengambilan Cuti (Hari)',
       data: cutiDays,
       borderColor: '#059669',
-      backgroundColor: 'rgba(16, 185, 129, 0.14)',
+      backgroundColor: createVerticalGradient(canvasEl, 'rgba(16, 185, 129, 0.34)', 'rgba(16, 185, 129, 0.01)', 310),
       borderWidth: 3,
-      pointBackgroundColor: '#059669',
-      pointRadius: 4,
-      pointHoverRadius: 6,
+      pointBackgroundColor: '#ffffff',
+      pointBorderColor: '#059669',
+      pointBorderWidth: 2.5,
+      pointRadius: (ctx) => ((Number(ctx.raw) || 0) > 0 ? 4.5 : 2.5),
+      pointHoverRadius: 7,
+      pointHitRadius: 12,
       fill: true,
-      tension: 0.32,
+      tension: 0.4,
+      cubicInterpolationMode: 'monotone',
     },
     {
       label: 'CTD (Cuti Mendadak)',
       data: ctdDays,
       borderColor: '#e11d48',
-      backgroundColor: 'rgba(225, 29, 72, 0.08)',
-      borderWidth: 2,
-      borderDash: [5, 4],
-      pointBackgroundColor: '#e11d48',
-      pointRadius: 3.5,
-      fill: false,
-      tension: 0.28,
+      backgroundColor: createVerticalGradient(canvasEl, 'rgba(225, 29, 72, 0.22)', 'rgba(225, 29, 72, 0.01)', 310),
+      borderWidth: 2.4,
+      pointBackgroundColor: '#ffffff',
+      pointBorderColor: '#e11d48',
+      pointBorderWidth: 2.2,
+      pointRadius: (ctx) => ((Number(ctx.raw) || 0) > 0 ? 4 : 0),
+      pointHoverRadius: 6.5,
+      fill: true,
+      tension: 0.4,
+      cubicInterpolationMode: 'monotone',
     },
   ];
 
@@ -481,46 +605,52 @@ function renderTrendLineChart() {
       label: 'Request OFF / Libur (Hari)',
       data: offDays,
       borderColor: '#0f172a',
-      backgroundColor: 'rgba(15, 23, 42, 0.06)',
-      borderWidth: 2,
-      borderDash: [3, 3],
-      pointBackgroundColor: '#0f172a',
-      pointRadius: 3,
-      fill: false,
-      tension: 0.28,
+      backgroundColor: createVerticalGradient(canvasEl, 'rgba(15, 23, 42, 0.16)', 'rgba(15, 23, 42, 0.01)', 310),
+      borderWidth: 2.2,
+      borderDash: [5, 4],
+      pointBackgroundColor: '#ffffff',
+      pointBorderColor: '#0f172a',
+      pointBorderWidth: 2,
+      pointRadius: (ctx) => ((Number(ctx.raw) || 0) > 0 ? 3.8 : 0),
+      pointHoverRadius: 6,
+      fill: true,
+      tension: 0.4,
+      cubicInterpolationMode: 'monotone',
     });
   }
 
-  trendLineInstance = new window.Chart(trendLineCanvas.value, {
+  trendLineInstance = new window.Chart(canvasEl, {
     type: 'line',
     data: { labels, datasets },
     options: {
       responsive: true,
       maintainAspectRatio: false,
+      animation: { duration: 480, easing: 'easeOutQuart' },
       interaction: { mode: 'index', intersect: false },
       scales: {
-        x: { grid: { display: false } },
-        y: {
-          beginAtZero: true,
-          ticks: { stepSize: 1, precision: 0 },
-          title: { display: true, text: 'Jumlah Hari', font: { size: 11, weight: 'bold' }, color: '#64748b' },
+        x: {
+          grid: { display: false },
+          border: { color: '#e2e8f0' },
+          ticks: { color: '#64748b', font: { size: 11, weight: '600' } },
         },
+        y: buildSoftYScale('Jumlah Hari', peakTrendVal, false),
       },
       plugins: {
-        legend: { position: 'top', labels: { boxWidth: 12, usePointStyle: true, font: { size: 11, weight: 'bold' } } },
-        tooltip: {
-          callbacks: {
-            afterBody: (items) => {
-              const idx = items?.[0]?.dataIndex ?? -1;
-              const mObj = months[idx];
-              if (!mObj) return [];
-              return [
-                `• Naker unik ambil cuti: ${mObj.unique_nakers_cuti} org`,
-                `• ACC DC: ${mObj.cuti_approved_days} hr | Pending: ${mObj.cuti_pending_days} hr`,
-              ];
-            },
-          },
+        legend: {
+          position: 'top',
+          labels: { boxWidth: 10, boxHeight: 10, usePointStyle: true, padding: 14, font: { size: 11, weight: 'bold' }, color: '#334155' },
         },
+        tooltip: buildFancyTooltip({
+          afterBody: (items) => {
+            const idx = items?.[0]?.dataIndex ?? -1;
+            const mObj = months[idx];
+            if (!mObj) return [];
+            return [
+              `Naker unik ambil cuti: ${mObj.unique_nakers_cuti} org`,
+              `ACC DC: ${mObj.cuti_approved_days} hr | Pending: ${mObj.cuti_pending_days} hr`,
+            ];
+          },
+        }),
       },
     },
   });
@@ -533,7 +663,7 @@ function renderAllCharts() {
 }
 
 watch(pieViewMode, () => renderPieChart());
-watch(showOffInColumn, () => renderDailyColumnChart());
+watch([showOffInColumn, dailyChartMode], () => renderDailyColumnChart());
 watch(showOffInTrend, () => renderTrendLineChart());
 
 onMounted(() => {
@@ -863,10 +993,20 @@ onBeforeUnmount(() => {
             </p>
           </div>
 
-          <label class="dc-chk-inline">
-            <input type="checkbox" v-model="showOffInColumn" />
-            <span>Tampilkan OFF (L)</span>
-          </label>
+          <div class="trend-controls">
+            <div class="dc-mini-toggle">
+              <button type="button" class="m-tog-btn" :class="{ active: dailyChartMode === 'spline' }" @click="dailyChartMode = 'spline'">
+                ∿ Kurva Area
+              </button>
+              <button type="button" class="m-tog-btn" :class="{ active: dailyChartMode === 'bar' }" @click="dailyChartMode = 'bar'">
+                ▥ Batang
+              </button>
+            </div>
+            <label class="dc-chk-inline">
+              <input type="checkbox" v-model="showOffInColumn" />
+              <span>Tampilkan OFF (L)</span>
+            </label>
+          </div>
         </div>
 
         <div class="chart-box-column">
