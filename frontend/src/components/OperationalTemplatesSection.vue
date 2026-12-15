@@ -1,12 +1,22 @@
 <script setup>
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue';
-import JSZip from 'jszip';
-import mammoth from 'mammoth';
 import * as XLSX from 'xlsx';
 import { useEditor, EditorContent } from '@tiptap/vue-3';
 import StarterKit from '@tiptap/starter-kit';
 import api from '../services/api';
 import { useAuthStore } from '../stores/auth';
+import { parseDocxRichHtml, exportHtmlToDocxBlob } from '../utils/wordDocxCodec';
+import {
+  WordTextStyle,
+  WordHighlight,
+  WordSubscript,
+  WordSuperscript,
+  WordParagraphAttrs,
+  WordTable,
+  WordTableRow,
+  WordTableHeader,
+  WordTableCell,
+} from '../utils/wordEditorExtensions';
 
 const auth = useAuthStore();
 
@@ -451,6 +461,57 @@ const isDocumentExcel = computed(() => {
   return fn.endsWith('.xlsx') || fn.endsWith('.xls') || fn.endsWith('.csv');
 });
 
+const isDocumentDocx = computed(() => {
+  const fn = form.value.original_filename?.toLowerCase() || '';
+  return fn.endsWith('.docx') || fn.endsWith('.doc');
+});
+
+// Fitur & Palet ala Microsoft Word
+const activeWordMenu = ref(null); // 'color' | 'highlight' | 'shading' | 'cellbg' | null
+const selectedFontColor = ref('#dc2626');
+const selectedHighlightColor = ref('#fef08a');
+const selectedShadingColor = ref('#eff6ff');
+const showFindReplace = ref(false);
+const findQuery = ref('');
+const replaceQuery = ref('');
+
+const WORD_FONT_COLORS = [
+  '#0f172a', '#334155', '#64748b', '#94a3b8', '#ffffff',
+  '#991b1b', '#dc2626', '#ea580c', '#d97706', '#ca8a04',
+  '#15803d', '#16a34a', '#0d9488', '#0284c7', '#2563eb',
+  '#1d4ed8', '#4f46e5', '#7c3aed', '#9333ea', '#db2777',
+];
+
+const WORD_HIGHLIGHT_COLORS = [
+  '#fef08a', '#fde047', '#bbf7d0', '#a7f3d0',
+  '#bae6fd', '#bfdbfe', '#ddd6fe', '#fbcfe8',
+  '#fecaca', '#fed7aa', '#e2e8f0', '#0f172a',
+];
+
+const WORD_SHADING_COLORS = [
+  '#eff6ff', '#f0fdf4', '#fefce8', '#fff7ed',
+  '#fef2f2', '#faf5ff', '#f8fafc', '#e2e8f0',
+];
+
+const WORD_FONT_FAMILIES = [
+  { label: 'Default (Calibri)', value: '' },
+  { label: 'Arial', value: 'Arial, sans-serif' },
+  { label: 'Times New Roman', value: "'Times New Roman', serif" },
+  { label: 'Georgia', value: 'Georgia, serif' },
+  { label: 'Verdana', value: 'Verdana, sans-serif' },
+  { label: 'Tahoma', value: 'Tahoma, sans-serif' },
+  { label: 'Courier New', value: "'Courier New', monospace" },
+];
+
+const WORD_FONT_SIZES = ['9pt', '10pt', '11pt', '12pt', '14pt', '16pt', '18pt', '20pt', '24pt', '28pt'];
+const WORD_LINE_HEIGHTS = [
+  { label: '1.0 (Rapat)', value: '1' },
+  { label: '1.15 (Standar)', value: '1.15' },
+  { label: '1.28 (Default)', value: '' },
+  { label: '1.5 (Sedang)', value: '1.5' },
+  { label: '2.0 (Ganda)', value: '2' },
+];
+
 // State khusus Spreadsheet Excel
 const excelData = ref(null); // { sheetNames: [], sheets: [{ name, rows: [] }], totalRows: 0 }
 const activeExcelSheetIndex = ref(0);
@@ -573,9 +634,16 @@ function toggleCardMenu(event, id) {
   activeMenuId.value = activeMenuId.value === id ? null : id;
 }
 
+function toggleWordMenu(menuName) {
+  activeWordMenu.value = activeWordMenu.value === menuName ? null : menuName;
+}
+
 function handleGlobalClick() {
   if (activeMenuId.value) {
     activeMenuId.value = null;
+  }
+  if (activeWordMenu.value) {
+    activeWordMenu.value = null;
   }
 }
 
@@ -750,10 +818,23 @@ function extractPlainText(html) {
   return cleanTemplateSpacing(rawText);
 }
 
-// Inisialisasi Tiptap Editor langsung di halaman
+// Inisialisasi Tiptap Editor langsung di halaman dengan ekstensi Microsoft Word lengkap
 const editor = useEditor({
   content: '<p></p>',
-  extensions: [StarterKit],
+  extensions: [
+    StarterKit.configure({
+      heading: { levels: [1, 2, 3, 4] },
+    }),
+    WordTextStyle,
+    WordHighlight,
+    WordSubscript,
+    WordSuperscript,
+    WordParagraphAttrs,
+    WordTable,
+    WordTableRow,
+    WordTableHeader,
+    WordTableCell,
+  ],
   editorProps: {
     attributes: {
       class: 'tiptap-editor-body'
@@ -773,6 +854,145 @@ const editor = useEditor({
     triggerAutoSave();
   }
 });
+
+// Helper Toolbar Gaya Word
+const currentWordStyleBlock = computed(() => {
+  if (!editor.value) return 'paragraph';
+  if (editor.value.isActive('heading', { level: 1 })) return 'h1';
+  if (editor.value.isActive('heading', { level: 2 })) return 'h2';
+  if (editor.value.isActive('heading', { level: 3 })) return 'h3';
+  if (editor.value.isActive('heading', { level: 4 })) return 'h4';
+  if (editor.value.isActive('blockquote')) return 'blockquote';
+  return 'paragraph';
+});
+
+const currentTextStyleAttrs = computed(() => {
+  return editor.value ? (editor.value.getAttributes('wordTextStyle') || {}) : {};
+});
+
+const currentBlockAlignment = computed(() => {
+  if (!editor.value) return 'left';
+  for (const t of ['heading', 'paragraph', 'blockquote']) {
+    if (editor.value.isActive(t)) {
+      return editor.value.getAttributes(t)?.textAlign || 'left';
+    }
+  }
+  return 'left';
+});
+
+const currentBlockLineHeight = computed(() => {
+  if (!editor.value) return '';
+  for (const t of ['heading', 'paragraph', 'blockquote']) {
+    if (editor.value.isActive(t)) {
+      return editor.value.getAttributes(t)?.lineHeight || '';
+    }
+  }
+  return '';
+});
+
+function onWordBlockStyleSelect(event) {
+  const val = event.target.value;
+  if (!editor.value) return;
+  const ch = editor.value.chain().focus();
+  if (val === 'h1') ch.toggleHeading({ level: 1 }).run();
+  else if (val === 'h2') ch.toggleHeading({ level: 2 }).run();
+  else if (val === 'h3') ch.toggleHeading({ level: 3 }).run();
+  else if (val === 'h4') ch.toggleHeading({ level: 4 }).run();
+  else if (val === 'blockquote') ch.toggleBlockquote().run();
+  else ch.setParagraph().run();
+}
+
+function applyFontColor(color) {
+  if (!editor.value) return;
+  if (!color) {
+    editor.value.commands.unsetWordColor();
+  } else {
+    selectedFontColor.value = color;
+    editor.value.commands.setWordColor(color);
+  }
+  activeWordMenu.value = null;
+}
+
+function applyHighlightColor(color) {
+  if (!editor.value) return;
+  if (!color) {
+    editor.value.commands.unsetWordHighlight();
+  } else {
+    selectedHighlightColor.value = color;
+    editor.value.commands.setWordHighlight(color);
+  }
+  activeWordMenu.value = null;
+}
+
+function applyShadingColor(color) {
+  if (!editor.value) return;
+  if (!color) {
+    editor.value.commands.setWordParagraphShading(null);
+  } else {
+    selectedShadingColor.value = color;
+    editor.value.commands.setWordParagraphShading(color);
+  }
+  activeWordMenu.value = null;
+}
+
+function applyTableCellBg(color) {
+  if (!editor.value) return;
+  editor.value.commands.setWordCellBackground(color || null);
+  activeWordMenu.value = null;
+}
+
+const findMatchCount = computed(() => {
+  const q = findQuery.value.trim();
+  if (!q || !editor.value) return 0;
+  const text = editor.value.getText() || '';
+  const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const matches = text.match(new RegExp(escaped, 'gi'));
+  return matches ? matches.length : 0;
+});
+
+function replaceInEditor(replaceAll = false) {
+  const q = findQuery.value;
+  if (!q || !editor.value) return;
+  const rep = replaceQuery.value ?? '';
+  const { state, view } = editor.value;
+  const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const regex = new RegExp(escaped, replaceAll ? 'gi' : 'i');
+
+  const tr = state.tr;
+  const replacements = [];
+  state.doc.descendants((node, pos) => {
+    if (!node.isText || !node.text) return true;
+    let m;
+    if (replaceAll) {
+      const rAll = new RegExp(escaped, 'gi');
+      while ((m = rAll.exec(node.text)) !== null) {
+        replacements.push({ from: pos + m.index, to: pos + m.index + m[0].length });
+      }
+    } else if (replacements.length === 0) {
+      const mOne = regex.exec(node.text);
+      if (mOne) {
+        replacements.push({ from: pos + mOne.index, to: pos + mOne.index + mOne[0].length });
+      }
+    }
+    return true;
+  });
+
+  if (!replacements.length) {
+    showPopupToast({ type: 'info', title: 'Tidak Ditemukan', message: `Teks "${q}" tidak ditemukan pada dokumen.` });
+    return;
+  }
+
+  for (let i = replacements.length - 1; i >= 0; i--) {
+    const r = replacements[i];
+    tr.insertText(rep, r.from, r.to);
+  }
+  view.dispatch(tr);
+  showPopupToast({
+    type: 'success',
+    title: 'Teks Diperbarui',
+    message: `${replacements.length} kemunculan berhasil diganti.`,
+  });
+}
 
 // ─── State Navigasi Heading ala Microsoft Word (Sebelah Kiri) ─────────────────
 const showHeadingNav = ref(typeof window !== 'undefined' ? window.innerWidth > 1024 : true);
@@ -1458,21 +1678,8 @@ async function handleFileChange(event) {
     if (ext === 'docx') {
       const arrayBuffer = await file.arrayBuffer();
 
-      // 1. Ekstrak Header Dokumen Word dari word/header*.xml (jika ada)
-      const docxHeaderHtml = await extractWordHeaders(arrayBuffer);
-
-      // 2. Konversi Body Dokumen dengan Mammoth menggunakan pemetaan Heading & Style Word
-      const result = await mammoth.convertToHtml(
-        { arrayBuffer },
-        { styleMap: docxStyleMap }
-      );
-
-      const rawBody = result.value || '<p></p>';
-      // Normalisasi kerapatan spasi: jangan biarkan paragraf kosong beruntun yang membuat template renggang
-      const cleanBody = rawBody
-        .replace(/(<p[^>]*>(\s*(&nbsp;|<br\s*\/?>)?\s*)*<\/p>\s*){2,}/gi, '<p></p>')
-        .trim();
-      parsedHtml = docxHeaderHtml ? (docxHeaderHtml + cleanBody) : cleanBody;
+      // Konversi body & formatting Word (.docx) secara kaya (warna huruf, block text, perataan, tabel)
+      parsedHtml = await parseDocxRichHtml(arrayBuffer, docxStyleMap);
 
       const formData = new FormData();
       formData.append('file', file);
@@ -1785,17 +1992,19 @@ async function downloadActivePdf() {
   }
 }
 
-// Download file asli dari kartu atau tab aktif
-async function downloadOriginalFile(template) {
+// Download file asli persis seperti sebelum di-upload (byte-for-byte dari server)
+async function downloadOriginalFile(template, fallbackExt = 'docx') {
   try {
     const res = await api.get(`/operational-templates/${template.id}/file`, {
+      params: { download: 1 },
       responseType: 'blob'
     });
-    const blob = new Blob([res.data]);
+    const contentType = res.headers?.['content-type'] || undefined;
+    const blob = contentType ? new Blob([res.data], { type: contentType }) : new Blob([res.data]);
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = template.original_filename || `${template.title || 'dokumen'}.xlsx`;
+    a.download = template.original_filename || `${template.title || 'dokumen'}.${fallbackExt}`;
     a.click();
     URL.revokeObjectURL(url);
   } catch (err) {
@@ -1808,10 +2017,20 @@ async function downloadOriginalFile(template) {
   }
 }
 
+async function downloadActiveOriginal() {
+  if (!form.value.id || !form.value.file_path) return;
+  await downloadOriginalFile({
+    id: form.value.id,
+    title: form.value.title,
+    original_filename: form.value.original_filename,
+  });
+}
+
 // Download file PDF asli dari kartu
 async function downloadOriginalPdf(template) {
   try {
     const res = await api.get(`/operational-templates/${template.id}/file`, {
+      params: { download: 1 },
       responseType: 'blob'
     });
     const blob = new Blob([res.data], { type: 'application/pdf' });
@@ -1831,21 +2050,27 @@ async function downloadOriginalPdf(template) {
   }
 }
 
-// Download DOCX / Word format dari dokumen aktif
-function downloadActiveDocx() {
+// Download DOCX OOXML asli dari dokumen aktif di editor
+async function downloadActiveDocx() {
   const title = form.value.title || 'Template';
-  const content = editor.value ? editor.value.getHTML() : '';
-  const header = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${title}</title><style>body{font-family:'Calibri',Arial,sans-serif;font-size:11pt;line-height:1.28;letter-spacing:-0.012em;color:#1e293b;}p{margin:0 0 0.35em;line-height:1.28;}h1,h2,h3{margin:0.6em 0 0.2em;}</style></head><body><h2>${title}</h2>${content}</body></html>`;
-
-  const blob = new Blob(['\ufeff' + header], {
-    type: 'application/msword;charset=utf-8'
-  });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `${title}.doc`;
-  a.click();
-  URL.revokeObjectURL(url);
+  const content = editor.value ? editor.value.getHTML() : (form.value.content || '<p></p>');
+  try {
+    const blob = await exportHtmlToDocxBlob(title, content);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const base = title.replace(/\.(docx|doc)$/i, '');
+    a.download = `${base}.docx`;
+    a.click();
+    URL.revokeObjectURL(url);
+  } catch (err) {
+    console.error('Gagal mengekspor DOCX:', err);
+    showPopupToast({
+      type: 'error',
+      title: 'Gagal Export Word',
+      message: 'Gagal membuat file Word (.docx).'
+    });
+  }
 }
 
 // Download TXT dari dokumen aktif
@@ -1873,21 +2098,27 @@ function downloadAsTxt(template) {
   URL.revokeObjectURL(url);
 }
 
-// Download DOCX dari kartu
-function downloadAsDocx(template) {
+// Download DOCX dari kartu (jika punya file_path .docx & tidak diubah, unduh asli; atau ekspor OOXML .docx)
+async function downloadAsDocx(template) {
   const title = template.title || 'Template';
-  const content = template.content || '';
-  const header = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${title}</title><style>body{font-family:'Calibri',Arial,sans-serif;font-size:11pt;line-height:1.28;letter-spacing:-0.012em;color:#1e293b;}p{margin:0 0 0.35em;line-height:1.28;}h1,h2,h3{margin:0.6em 0 0.2em;}</style></head><body><h2>${title}</h2>${content}</body></html>`;
-
-  const blob = new Blob(['\ufeff' + header], {
-    type: 'application/msword;charset=utf-8'
-  });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `${title}.doc`;
-  a.click();
-  URL.revokeObjectURL(url);
+  const content = template.content || '<p></p>';
+  try {
+    const blob = await exportHtmlToDocxBlob(title, content);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const base = title.replace(/\.(docx|doc)$/i, '');
+    a.download = `${base}.docx`;
+    a.click();
+    URL.revokeObjectURL(url);
+  } catch (err) {
+    console.error('Gagal export DOCX dari kartu:', err);
+    showPopupToast({
+      type: 'error',
+      title: 'Gagal Download',
+      message: 'Gagal membuat file Word (.docx).'
+    });
+  }
 }
 
 // Hapus dokumen aktif
@@ -2411,6 +2642,37 @@ function formatDate(val) {
                   <span>Unduh Excel Asli (.xlsx)</span>
                 </button>
 
+                <template v-else-if="template.file_path && /\.(docx|doc)$/i.test(template.original_filename || '')">
+                  <button type="button" class="popover-item" @click="downloadOriginalFile(template, 'docx'); activeMenuId = null">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                      <polyline points="7 10 12 15 17 10"></polyline>
+                      <line x1="12" y1="15" x2="12" y2="3"></line>
+                    </svg>
+                    <span>Unduh File Asli (.docx)</span>
+                  </button>
+
+                  <button type="button" class="popover-item" @click="downloadAsDocx(template); activeMenuId = null">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                      <polyline points="14 2 14 8 20 8"></polyline>
+                      <line x1="16" y1="13" x2="8" y2="13"></line>
+                      <line x1="16" y1="17" x2="8" y2="17"></line>
+                    </svg>
+                    <span>Ekspor Versi Editor (.docx)</span>
+                  </button>
+
+                  <button type="button" class="popover-item" @click="downloadAsTxt(template); activeMenuId = null">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                      <polyline points="14 2 14 8 20 8"></polyline>
+                      <line x1="12" y1="18" x2="12" y2="12"></line>
+                      <line x1="9" y1="15" x2="15" y2="15"></line>
+                    </svg>
+                    <span>Unduh Teks (.txt)</span>
+                  </button>
+                </template>
+
                 <template v-else>
                   <button type="button" class="popover-item" @click="downloadAsDocx(template); activeMenuId = null">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -2419,7 +2681,7 @@ function formatDate(val) {
                       <line x1="16" y1="13" x2="8" y2="13"></line>
                       <line x1="16" y1="17" x2="8" y2="17"></line>
                     </svg>
-                    <span>Unduh Word (.doc)</span>
+                    <span>Unduh Word (.docx)</span>
                   </button>
 
                   <button type="button" class="popover-item" @click="downloadAsTxt(template); activeMenuId = null">
@@ -2548,17 +2810,32 @@ function formatDate(val) {
 
           <div v-else class="download-dropdown">
             <button
+              v-if="form.file_path && form.id && isDocumentDocx"
               type="button"
               class="btn-action btn-download"
-              @click="downloadActiveDocx"
-              title="Unduh sebagai dokumen Word (.doc)"
+              @click="downloadActiveOriginal"
+              title="Unduh file Word asli persis seperti saat diunggah (.docx)"
             >
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                 <polyline points="7 10 12 15 17 10"></polyline>
                 <line x1="12" y1="15" x2="12" y2="3"></line>
               </svg>
-              <span>DOCX</span>
+              <span>Unduh Asli</span>
+            </button>
+            <button
+              type="button"
+              class="btn-action btn-download"
+              :class="{ 'btn-txt-opt': form.file_path && form.id && isDocumentDocx }"
+              @click="downloadActiveDocx"
+              :title="form.file_path && isDocumentDocx ? 'Ekspor hasil edit dari editor web menjadi file Word (.docx)' : 'Unduh sebagai dokumen Word (.docx)'"
+            >
+              <svg v-if="!(form.file_path && form.id && isDocumentDocx)" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="7 10 12 15 17 10"></polyline>
+                <line x1="12" y1="15" x2="12" y2="3"></line>
+              </svg>
+              <span>{{ form.file_path && form.id && isDocumentDocx ? 'DOCX Edit' : 'DOCX' }}</span>
             </button>
             <button
               type="button"
@@ -2695,210 +2972,484 @@ function formatDate(val) {
         </div>
       </div>
 
-      <!-- Toolbar Formatting Word (Hanya Muncul jika Dokumen Non-PDF) -->
-      <div v-if="editor && !isDocumentPdf" class="editor-toolbar">
-        <div class="toolbar-group">
-          <button
-            type="button"
-            class="tb-btn"
-            :class="{ active: editor.isActive('heading', { level: 1 }) }"
-            @click="editor.chain().focus().toggleHeading({ level: 1 }).run()"
-            title="Heading 1 (Judul Utama)"
-          >
-            H1
-          </button>
-          <button
-            type="button"
-            class="tb-btn"
-            :class="{ active: editor.isActive('heading', { level: 2 }) }"
-            @click="editor.chain().focus().toggleHeading({ level: 2 }).run()"
-            title="Heading 2 (Subjudul)"
-          >
-            H2
-          </button>
-          <button
-            type="button"
-            class="tb-btn"
-            :class="{ active: editor.isActive('heading', { level: 3 }) }"
-            @click="editor.chain().focus().toggleHeading({ level: 3 }).run()"
-            title="Heading 3 (Sub-bagian)"
-          >
-            H3
-          </button>
-          <button
-            type="button"
-            class="tb-btn"
-            :class="{ active: editor.isActive('paragraph') }"
-            @click="editor.chain().focus().setParagraph().run()"
-            title="Paragraf Biasa"
-          >
-            P
-          </button>
+      <!-- Toolbar Formatting Microsoft Word Lengkap (Hanya Muncul jika Dokumen Non-PDF & Non-Excel) -->
+      <div v-if="editor && !isDocumentPdf && !isDocumentExcel" class="editor-toolbar word-ribbon-toolbar">
+        <div class="word-toolbar-row">
+          <!-- Gaya Paragraf, Jenis Huruf & Ukuran Huruf -->
+          <div class="toolbar-group">
+            <select
+              class="tb-select tb-select-style"
+              :value="currentWordStyleBlock"
+              @change="onWordBlockStyleSelect"
+              title="Gaya Paragraf / Heading (MS Word Styles)"
+            >
+              <option value="paragraph">Paragraf Normal</option>
+              <option value="h1">Heading 1 (Judul)</option>
+              <option value="h2">Heading 2 (Subjudul)</option>
+              <option value="h3">Heading 3 (Sub-bagian)</option>
+              <option value="h4">Heading 4</option>
+              <option value="blockquote">Kutipan / Catatan</option>
+            </select>
+
+            <select
+              class="tb-select tb-select-font"
+              :value="currentTextStyleAttrs.fontFamily || ''"
+              @change="editor.commands.setWordFontFamily($event.target.value || null)"
+              title="Jenis Huruf (Font Family)"
+            >
+              <option v-for="f in WORD_FONT_FAMILIES" :key="'ff-' + f.label" :value="f.value">
+                {{ f.label }}
+              </option>
+            </select>
+
+            <select
+              class="tb-select tb-select-size"
+              :value="currentTextStyleAttrs.fontSize || ''"
+              @change="editor.commands.setWordFontSize($event.target.value || null)"
+              title="Ukuran Huruf (Font Size)"
+            >
+              <option value="">Auto</option>
+              <option v-for="sz in WORD_FONT_SIZES" :key="'fs-' + sz" :value="sz">
+                {{ sz }}
+              </option>
+            </select>
+          </div>
+
+          <div class="toolbar-divider"></div>
+
+          <!-- Bold, Italic, Underline, Strike, Sub/Sup, Code -->
+          <div class="toolbar-group">
+            <button
+              type="button"
+              class="tb-btn"
+              :class="{ active: editor.isActive('bold') }"
+              @click="editor.chain().focus().toggleBold().run()"
+              title="Tebal (Ctrl+B)"
+            >
+              <strong>B</strong>
+            </button>
+            <button
+              type="button"
+              class="tb-btn"
+              :class="{ active: editor.isActive('italic') }"
+              @click="editor.chain().focus().toggleItalic().run()"
+              title="Miring (Ctrl+I)"
+            >
+              <em>I</em>
+            </button>
+            <button
+              type="button"
+              class="tb-btn"
+              :class="{ active: editor.isActive('underline') }"
+              @click="editor.chain().focus().toggleUnderline().run()"
+              title="Garis Bawah (Ctrl+U)"
+            >
+              <u>U</u>
+            </button>
+            <button
+              type="button"
+              class="tb-btn"
+              :class="{ active: editor.isActive('strike') }"
+              @click="editor.chain().focus().toggleStrike().run()"
+              title="Coret (Strikethrough)"
+            >
+              <s>S</s>
+            </button>
+            <button
+              type="button"
+              class="tb-btn"
+              :class="{ active: editor.isActive('wordSubscript') }"
+              @click="editor.chain().focus().toggleWordSubscript().run()"
+              title="Subscript (x₂)"
+            >
+              x<sub>2</sub>
+            </button>
+            <button
+              type="button"
+              class="tb-btn"
+              :class="{ active: editor.isActive('wordSuperscript') }"
+              @click="editor.chain().focus().toggleWordSuperscript().run()"
+              title="Superscript (x²)"
+            >
+              x<sup>2</sup>
+            </button>
+            <button
+              type="button"
+              class="tb-btn"
+              :class="{ active: editor.isActive('code') }"
+              @click="editor.chain().focus().toggleCode().run()"
+              title="Inline Code / Variabel"
+            >
+              <code>&lt;/&gt;</code>
+            </button>
+          </div>
+
+          <div class="toolbar-divider"></div>
+
+          <!-- Pewarnaan Huruf (Font Color), Block Text / Stabilo (Highlight), Latar Paragraf (Shading) -->
+          <div class="toolbar-group">
+            <!-- Font Color -->
+            <div class="word-split-tool" @click.stop>
+              <button
+                type="button"
+                class="tb-btn tb-color-main"
+                @click="applyFontColor(selectedFontColor)"
+                title="Terapkan Warna Huruf"
+              >
+                <span class="color-letter" :style="{ borderBottomColor: currentTextStyleAttrs.color || selectedFontColor }">A</span>
+              </button>
+              <button
+                type="button"
+                class="tb-btn tb-color-drop"
+                :class="{ active: activeWordMenu === 'color' }"
+                @click="toggleWordMenu('color')"
+                title="Pilih Palet Warna Huruf"
+              >
+                &#9662;
+              </button>
+              <div v-if="activeWordMenu === 'color'" class="word-color-popover">
+                <div class="wcp-head">Warna Huruf (Font Color)</div>
+                <div class="wcp-grid">
+                  <button
+                    v-for="c in WORD_FONT_COLORS"
+                    :key="'fc-' + c"
+                    type="button"
+                    class="wcp-swatch"
+                    :style="{ backgroundColor: c }"
+                    :title="c"
+                    @click="applyFontColor(c)"
+                  ></button>
+                </div>
+                <div class="wcp-footer">
+                  <label class="wcp-custom-lbl">
+                    <span>Pilih Bebas</span>
+                    <input type="color" :value="selectedFontColor" @input="applyFontColor($event.target.value)" />
+                  </label>
+                  <button type="button" class="wcp-reset-btn" @click="applyFontColor(null)">Otomatis</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Block Text / Stabilo Highlight -->
+            <div class="word-split-tool" @click.stop>
+              <button
+                type="button"
+                class="tb-btn tb-color-main"
+                @click="applyHighlightColor(selectedHighlightColor)"
+                title="Block Text / Stabilo Teks"
+              >
+                <span class="hl-badge" :style="{ backgroundColor: selectedHighlightColor }">ab</span>
+              </button>
+              <button
+                type="button"
+                class="tb-btn tb-color-drop"
+                :class="{ active: activeWordMenu === 'highlight' }"
+                @click="toggleWordMenu('highlight')"
+                title="Pilih Warna Block Text / Stabilo"
+              >
+                &#9662;
+              </button>
+              <div v-if="activeWordMenu === 'highlight'" class="word-color-popover">
+                <div class="wcp-head">Block Text / Stabilo</div>
+                <div class="wcp-grid">
+                  <button
+                    v-for="c in WORD_HIGHLIGHT_COLORS"
+                    :key="'hl-' + c"
+                    type="button"
+                    class="wcp-swatch"
+                    :style="{ backgroundColor: c }"
+                    :title="c"
+                    @click="applyHighlightColor(c)"
+                  ></button>
+                </div>
+                <div class="wcp-footer">
+                  <label class="wcp-custom-lbl">
+                    <span>Kustom</span>
+                    <input type="color" :value="selectedHighlightColor" @input="applyHighlightColor($event.target.value)" />
+                  </label>
+                  <button type="button" class="wcp-reset-btn" @click="applyHighlightColor(null)">Hapus Block</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Paragraph Block Shading -->
+            <div class="word-split-tool" @click.stop>
+              <button
+                type="button"
+                class="tb-btn tb-color-main"
+                @click="applyShadingColor(selectedShadingColor)"
+                title="Warna Latar Kotak Paragraf (Paragraph Shading)"
+              >
+                <span class="shading-badge" :style="{ backgroundColor: selectedShadingColor }">&#9635;</span>
+              </button>
+              <button
+                type="button"
+                class="tb-btn tb-color-drop"
+                :class="{ active: activeWordMenu === 'shading' }"
+                @click="toggleWordMenu('shading')"
+                title="Pilih Warna Latar Paragraf"
+              >
+                &#9662;
+              </button>
+              <div v-if="activeWordMenu === 'shading'" class="word-color-popover">
+                <div class="wcp-head">Warna Blok Paragraf (Shading)</div>
+                <div class="wcp-grid">
+                  <button
+                    v-for="c in WORD_SHADING_COLORS"
+                    :key="'sh-' + c"
+                    type="button"
+                    class="wcp-swatch"
+                    :style="{ backgroundColor: c }"
+                    :title="c"
+                    @click="applyShadingColor(c)"
+                  ></button>
+                </div>
+                <div class="wcp-footer">
+                  <label class="wcp-custom-lbl">
+                    <span>Kustom</span>
+                    <input type="color" :value="selectedShadingColor" @input="applyShadingColor($event.target.value)" />
+                  </label>
+                  <button type="button" class="wcp-reset-btn" @click="applyShadingColor(null)">Tanpa Latar</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Clear Formatting -->
+            <button
+              type="button"
+              class="tb-btn"
+              @click="editor.commands.clearWordAllFormatting()"
+              title="Hapus Semua Formatting (Clear Formatting)"
+            >
+              <span style="font-size: 0.78rem;">T<sub>x</sub></span>
+            </button>
+          </div>
         </div>
 
-        <div class="toolbar-divider"></div>
+        <!-- Baris 2: Perataan, Daftar, Indent, Spasi, Tabel, Undo/Redo & Cari/Ganti -->
+        <div class="word-toolbar-row">
+          <!-- Perataan Paragraf -->
+          <div class="toolbar-group">
+            <button
+              type="button"
+              class="tb-btn"
+              :class="{ active: currentBlockAlignment === 'left' }"
+              @click="editor.commands.setWordTextAlign('left')"
+              title="Rata Kiri"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="17" y1="10" x2="3" y2="10"/><line x1="21" y1="6" x2="3" y2="6"/><line x1="21" y1="14" x2="3" y2="14"/><line x1="17" y1="18" x2="3" y2="18"/></svg>
+            </button>
+            <button
+              type="button"
+              class="tb-btn"
+              :class="{ active: currentBlockAlignment === 'center' }"
+              @click="editor.commands.setWordTextAlign('center')"
+              title="Rata Tengah"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="10" x2="6" y2="10"/><line x1="21" y1="6" x2="3" y2="6"/><line x1="21" y1="14" x2="3" y2="14"/><line x1="18" y1="18" x2="6" y2="18"/></svg>
+            </button>
+            <button
+              type="button"
+              class="tb-btn"
+              :class="{ active: currentBlockAlignment === 'right' }"
+              @click="editor.commands.setWordTextAlign('right')"
+              title="Rata Kanan"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="21" y1="10" x2="7" y2="10"/><line x1="21" y1="6" x2="3" y2="6"/><line x1="21" y1="14" x2="3" y2="14"/><line x1="21" y1="18" x2="7" y2="18"/></svg>
+            </button>
+            <button
+              type="button"
+              class="tb-btn"
+              :class="{ active: currentBlockAlignment === 'justify' }"
+              @click="editor.commands.setWordTextAlign('justify')"
+              title="Rata Kanan-Kiri (Justify)"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="21" y1="10" x2="3" y2="10"/><line x1="21" y1="6" x2="3" y2="6"/><line x1="21" y1="14" x2="3" y2="14"/><line x1="21" y1="18" x2="3" y2="18"/></svg>
+            </button>
+          </div>
 
-        <div class="toolbar-group">
-          <button
-            type="button"
-            class="tb-btn"
-            :class="{ active: editor.isActive('bold') }"
-            @click="editor.chain().focus().toggleBold().run()"
-            title="Tebal (Ctrl+B)"
-          >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M6 4h8a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6z"></path>
-              <path d="M6 12h9a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6z"></path>
-            </svg>
-          </button>
-          <button
-            type="button"
-            class="tb-btn"
-            :class="{ active: editor.isActive('italic') }"
-            @click="editor.chain().focus().toggleItalic().run()"
-            title="Miring (Ctrl+I)"
-          >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-              <line x1="19" y1="4" x2="10" y2="4"></line>
-              <line x1="14" y1="20" x2="5" y2="20"></line>
-              <line x1="15" y1="4" x2="9" y2="20"></line>
-            </svg>
-          </button>
-          <button
-            type="button"
-            class="tb-btn"
-            :class="{ active: editor.isActive('strike') }"
-            @click="editor.chain().focus().toggleStrike().run()"
-            title="Coretan"
-          >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M16 4H9a3 3 0 0 0-2.83 4"></path>
-              <path d="M14 12a4 4 0 0 1 0 8H6"></path>
-              <line x1="4" y1="12" x2="20" y2="12"></line>
-            </svg>
-          </button>
-          <button
-            type="button"
-            class="tb-btn"
-            :class="{ active: editor.isActive('code') }"
-            @click="editor.chain().focus().toggleCode().run()"
-            title="Inline Code / Variabel"
-          >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <polyline points="16 18 22 12 16 6"></polyline>
-              <polyline points="8 6 2 12 8 18"></polyline>
-            </svg>
-          </button>
+          <div class="toolbar-divider"></div>
+
+          <!-- List, Indent, Spasi Baris -->
+          <div class="toolbar-group">
+            <button
+              type="button"
+              class="tb-btn"
+              :class="{ active: editor.isActive('bulletList') }"
+              @click="editor.chain().focus().toggleBulletList().run()"
+              title="Daftar Poin"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="9" y1="6" x2="20" y2="6"/><line x1="9" y1="12" x2="20" y2="12"/><line x1="9" y1="18" x2="20" y2="18"/><circle cx="4" cy="6" r="2"/><circle cx="4" cy="12" r="2"/><circle cx="4" cy="18" r="2"/></svg>
+            </button>
+            <button
+              type="button"
+              class="tb-btn"
+              :class="{ active: editor.isActive('orderedList') }"
+              @click="editor.chain().focus().toggleOrderedList().run()"
+              title="Daftar Nomor"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="10" y1="6" x2="21" y2="6"/><line x1="10" y1="12" x2="21" y2="12"/><line x1="10" y1="18" x2="21" y2="18"/><path d="M4 6h1v4"/><path d="M4 10h2"/><path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"/></svg>
+            </button>
+            <button
+              type="button"
+              class="tb-btn"
+              @click="editor.commands.decreaseWordIndent()"
+              title="Kurangi Indentasi (Outdent)"
+            >
+              &#8676;
+            </button>
+            <button
+              type="button"
+              class="tb-btn"
+              @click="editor.commands.increaseWordIndent()"
+              title="Tambah Indentasi (Indent)"
+            >
+              &#8677;
+            </button>
+            <select
+              class="tb-select tb-select-lh"
+              :value="currentBlockLineHeight"
+              @change="editor.commands.setWordLineHeight($event.target.value || null)"
+              title="Spasi Baris (Line Spacing)"
+            >
+              <option v-for="lh in WORD_LINE_HEIGHTS" :key="'lh-' + lh.label" :value="lh.value">
+                Spasi {{ lh.label }}
+              </option>
+            </select>
+          </div>
+
+          <div class="toolbar-divider"></div>
+
+          <!-- Blockquote, Divider & Tabel ala Word -->
+          <div class="toolbar-group">
+            <button
+              type="button"
+              class="tb-btn"
+              :class="{ active: editor.isActive('blockquote') }"
+              @click="editor.chain().focus().toggleBlockquote().run()"
+              title="Kutipan / Catatan Penting"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+            </button>
+            <button
+              type="button"
+              class="tb-btn"
+              @click="editor.chain().focus().setHorizontalRule().run()"
+              title="Garis Pemisah"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="12" x2="21" y2="12"/></svg>
+            </button>
+            <button
+              type="button"
+              class="tb-btn tb-btn-labeled"
+              :class="{ active: editor.isActive('wordTable') }"
+              @click="editor.commands.insertWordTable({ rows: 3, cols: 3 })"
+              title="Sisipkan Tabel Word 3x3"
+            >
+              &#8862; Tabel
+            </button>
+          </div>
+
+          <div class="toolbar-divider"></div>
+
+          <!-- Undo / Redo & Find/Replace -->
+          <div class="toolbar-group">
+            <button
+              type="button"
+              class="tb-btn"
+              :disabled="!editor.can().undo()"
+              @click="editor.chain().focus().undo().run()"
+              title="Undo (Ctrl+Z)"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+            </button>
+            <button
+              type="button"
+              class="tb-btn"
+              :disabled="!editor.can().redo()"
+              @click="editor.chain().focus().redo().run()"
+              title="Redo (Ctrl+Y)"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            </button>
+            <button
+              type="button"
+              class="tb-btn tb-btn-labeled"
+              :class="{ active: showFindReplace }"
+              @click="showFindReplace = !showFindReplace"
+              title="Cari &amp; Ganti Teks"
+            >
+              &#128269; Cari/Ganti
+            </button>
+          </div>
+
+          <div class="toolbar-spacer"></div>
+
+          <!-- Tombol Toggle Navigasi Heading (MS Word Style) -->
+          <div class="toolbar-nav-toggle-group">
+            <button
+              type="button"
+              class="tb-btn tb-btn-nav"
+              :class="{ active: showHeadingNav }"
+              @click="toggleHeadingNav"
+              :title="showHeadingNav ? 'Tutup panel navigasi heading' : 'Buka panel navigasi heading di sebelah kiri'"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="21" y1="6" x2="3" y2="6"></line>
+                <line x1="15" y1="12" x2="3" y2="12"></line>
+                <line x1="17" y1="18" x2="3" y2="18"></line>
+              </svg>
+              <span class="tb-btn-nav-text">Navigasi Heading</span>
+              <span v-if="headingsList.length" class="tb-nav-count-badge">
+                {{ headingsList.length }}
+              </span>
+            </button>
+          </div>
         </div>
 
-        <div class="toolbar-divider"></div>
-
-        <div class="toolbar-group">
-          <button
-            type="button"
-            class="tb-btn"
-            :class="{ active: editor.isActive('bulletList') }"
-            @click="editor.chain().focus().toggleBulletList().run()"
-            title="Daftar Poin"
-          >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <line x1="9" y1="6" x2="20" y2="6"></line>
-              <line x1="9" y1="12" x2="20" y2="12"></line>
-              <line x1="9" y1="18" x2="20" y2="18"></line>
-              <circle cx="4" cy="6" r="2"></circle>
-              <circle cx="4" cy="12" r="2"></circle>
-              <circle cx="4" cy="18" r="2"></circle>
-            </svg>
-          </button>
-          <button
-            type="button"
-            class="tb-btn"
-            :class="{ active: editor.isActive('orderedList') }"
-            @click="editor.chain().focus().toggleOrderedList().run()"
-            title="Daftar Nomor"
-          >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <line x1="10" y1="6" x2="21" y2="6"></line>
-              <line x1="10" y1="12" x2="21" y2="12"></line>
-              <line x1="10" y1="18" x2="21" y2="18"></line>
-              <path d="M4 6h1v4"></path>
-              <path d="M4 10h2"></path>
-              <path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"></path>
-            </svg>
-          </button>
-          <button
-            type="button"
-            class="tb-btn"
-            :class="{ active: editor.isActive('blockquote') }"
-            @click="editor.chain().focus().toggleBlockquote().run()"
-            title="Kutipan / Catatan Penting"
-          >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
-            </svg>
-          </button>
-          <button
-            type="button"
-            class="tb-btn"
-            @click="editor.chain().focus().setHorizontalRule().run()"
-            title="Garis Pemisah"
-          >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <line x1="3" y1="12" x2="21" y2="12"></line>
-            </svg>
-          </button>
+        <!-- Baris Kontekstual Tabel (Muncul Saat Kursor Di Dalam Tabel) -->
+        <div v-if="editor.isActive('wordTable')" class="word-context-table-bar">
+          <span class="wctb-label">Alat Tabel:</span>
+          <button type="button" class="wctb-btn" @click="editor.commands.addWordRowAfter()">+ Baris</button>
+          <button type="button" class="wctb-btn" @click="editor.commands.deleteWordRow()">- Baris</button>
+          <button type="button" class="wctb-btn" @click="editor.commands.addWordColAfter()">+ Kolom</button>
+          <button type="button" class="wctb-btn" @click="editor.commands.deleteWordCol()">- Kolom</button>
+          <div class="word-split-tool" @click.stop>
+            <button type="button" class="wctb-btn" @click="toggleWordMenu('cellbg')">Warna Sel &#9662;</button>
+            <div v-if="activeWordMenu === 'cellbg'" class="word-color-popover">
+              <div class="wcp-head">Warna Latar Sel Tabel</div>
+              <div class="wcp-grid">
+                <button
+                  v-for="c in WORD_SHADING_COLORS"
+                  :key="'cbg-' + c"
+                  type="button"
+                  class="wcp-swatch"
+                  :style="{ backgroundColor: c }"
+                  @click="applyTableCellBg(c)"
+                ></button>
+              </div>
+              <div class="wcp-footer">
+                <label class="wcp-custom-lbl">
+                  <span>Kustom</span>
+                  <input type="color" value="#eff6ff" @input="applyTableCellBg($event.target.value)" />
+                </label>
+                <button type="button" class="wcp-reset-btn" @click="applyTableCellBg(null)">Reset</button>
+              </div>
+            </div>
+          </div>
+          <button type="button" class="wctb-btn is-danger" @click="editor.commands.deleteWordTable()">Hapus Tabel</button>
         </div>
 
-        <div class="toolbar-divider"></div>
-
-        <div class="toolbar-group">
-          <button
-            type="button"
-            class="tb-btn"
-            :disabled="!editor.can().undo()"
-            @click="editor.chain().focus().undo().run()"
-            title="Undo (Ctrl+Z)"
-          >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="1 4 1 10 7 10"></polyline>
-              <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path>
-            </svg>
-          </button>
-          <button
-            type="button"
-            class="tb-btn"
-            :disabled="!editor.can().redo()"
-            @click="editor.chain().focus().redo().run()"
-            title="Redo (Ctrl+Y)"
-          >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="23 4 23 10 17 10"></polyline>
-              <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
-            </svg>
-          </button>
-        </div>
-
-        <div class="toolbar-spacer"></div>
-
-        <!-- Tombol Toggle Navigasi Heading (MS Word Style) -->
-        <div class="toolbar-nav-toggle-group">
-          <button
-            type="button"
-            class="tb-btn tb-btn-nav"
-            :class="{ active: showHeadingNav }"
-            @click="toggleHeadingNav"
-            :title="showHeadingNav ? 'Tutup panel navigasi heading' : 'Buka panel navigasi heading di sebelah kiri'"
-          >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <line x1="21" y1="6" x2="3" y2="6"></line>
-              <line x1="15" y1="12" x2="3" y2="12"></line>
-              <line x1="17" y1="18" x2="3" y2="18"></line>
-            </svg>
-            <span class="tb-btn-nav-text">Navigasi Heading</span>
-            <span v-if="headingsList.length" class="tb-nav-count-badge">
-              {{ headingsList.length }}
-            </span>
-          </button>
+        <!-- Baris Cari & Ganti Teks ala MS Word -->
+        <div v-if="showFindReplace" class="word-find-replace-bar">
+          <div class="wfr-field">
+            <input v-model="findQuery" type="text" placeholder="Cari kata / frasa..." class="wfr-input" />
+            <span class="wfr-count">{{ findMatchCount }} cocok</span>
+          </div>
+          <input v-model="replaceQuery" type="text" placeholder="Ganti dengan..." class="wfr-input" />
+          <button type="button" class="wfr-btn" @click="replaceInEditor(false)">Ganti 1</button>
+          <button type="button" class="wfr-btn is-primary" @click="replaceInEditor(true)">Ganti Semua</button>
+          <button type="button" class="wfr-close" @click="showFindReplace = false" title="Tutup Cari/Ganti">&times;</button>
         </div>
       </div>
 
@@ -4307,9 +4858,9 @@ function formatDate(val) {
   width: 34px;
   height: 34px;
   border-radius: 8px;
-  border: 1.5px dashed #cbd5e1;
-  background: transparent;
-  color: #64748b;
+  border: 1.5px dashed #94a3b8;
+  background: #f8fafc;
+  color: #334155;
   cursor: pointer;
   margin-bottom: 3px;
   margin-left: 4px;
@@ -7494,4 +8045,254 @@ function formatDate(val) {
   }
 }
 
+/* ─── MS Word Rich Ribbon Toolbar Extensions ─── */
+.word-ribbon-toolbar {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+.word-toolbar-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.tb-select {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #1e293b;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  outline: none;
+}
+.tb-select:focus {
+  border-color: #2563eb;
+}
+.tb-select-style { min-width: 126px; }
+.tb-select-font { min-width: 120px; }
+.tb-select-size { width: 68px; }
+.tb-select-lh { min-width: 112px; }
+.tb-btn-labeled {
+  padding: 0 8px;
+  font-size: 0.76rem;
+  gap: 4px;
+}
+.word-split-tool {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.65);
+  border: 1px solid #cbd5e1;
+}
+.word-split-tool .tb-color-main {
+  border-radius: 5px 0 0 5px;
+  padding: 0 6px;
+  min-width: 24px;
+}
+.word-split-tool .tb-color-drop {
+  border-radius: 0 5px 5px 0;
+  padding: 0 4px;
+  min-width: 16px;
+  font-size: 0.68rem;
+  border-left: 1px solid #cbd5e1;
+}
+.color-letter {
+  font-weight: 800;
+  font-size: 0.88rem;
+  line-height: 1;
+  padding-bottom: 2px;
+  border-bottom: 3px solid #dc2626;
+}
+.hl-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 4px;
+  border-radius: 3px;
+  font-size: 0.76rem;
+  font-weight: 800;
+  color: #0f172a;
+}
+.shading-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 4px;
+  border-radius: 4px;
+  border: 1px solid #94a3b8;
+  font-size: 0.8rem;
+  line-height: 1;
+  color: #1e293b;
+}
+.word-color-popover {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  margin-top: 6px;
+  z-index: 60;
+  width: 214px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  padding: 10px;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.16);
+}
+.wcp-head {
+  font-size: 0.72rem;
+  font-weight: 800;
+  color: #475569;
+  margin-bottom: 8px;
+}
+.wcp-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.wcp-swatch {
+  width: 28px;
+  height: 22px;
+  border-radius: 5px;
+  border: 1px solid rgba(15, 23, 42, 0.18);
+  cursor: pointer;
+  transition: transform 0.12s ease;
+}
+.wcp-swatch:hover {
+  transform: scale(1.1);
+}
+.wcp-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid #e2e8f0;
+}
+.wcp-custom-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #334155;
+  cursor: pointer;
+}
+.wcp-custom-lbl input[type='color'] {
+  width: 22px;
+  height: 22px;
+  border: none;
+  background: none;
+  padding: 0;
+  cursor: pointer;
+}
+.wcp-reset-btn {
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.wcp-reset-btn:hover {
+  background: #e2e8f0;
+}
+.word-context-table-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 10px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 8px;
+}
+.wctb-label {
+  font-size: 0.74rem;
+  font-weight: 800;
+  color: #1d4ed8;
+  margin-right: 4px;
+}
+.wctb-btn {
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid #bfdbfe;
+  background: #ffffff;
+  color: #1e293b;
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.wctb-btn:hover {
+  background: #dbeafe;
+}
+.wctb-btn.is-danger {
+  border-color: #fecaca;
+  color: #dc2626;
+}
+.wctb-btn.is-danger:hover {
+  background: #fee2e2;
+}
+.word-find-replace-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+}
+.wfr-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.wfr-input {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  font-size: 0.8rem;
+  min-width: 165px;
+  outline: none;
+}
+.wfr-input:focus {
+  border-color: #2563eb;
+}
+.wfr-count {
+  font-size: 0.73rem;
+  font-weight: 700;
+  color: #64748b;
+}
+.wfr-btn {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #1e293b;
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.wfr-btn.is-primary {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+.wfr-close {
+  margin-left: auto;
+  border: none;
+  background: transparent;
+  font-size: 1.15rem;
+  color: #64748b;
+  cursor: pointer;
+}
 </style>

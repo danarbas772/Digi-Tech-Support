@@ -202,12 +202,26 @@ class OperationalTemplateController extends Controller
         }
 
         $fullPath = Storage::disk('public')->path($operationalTemplate->file_path);
-        $filename = $operationalTemplate->original_filename ?: 'dokumen.pdf';
-        $mimeType = str_ends_with(strtolower($filename), '.pdf') ? 'application/pdf' : mime_content_type($fullPath);
+        $filename = $operationalTemplate->original_filename ?: basename($fullPath) ?: 'dokumen.pdf';
+        $safeFilename = str_replace(["\"", "\r", "\n"], '', basename($filename));
+        $ext = strtolower(pathinfo($safeFilename, PATHINFO_EXTENSION));
+
+        $mimeMap = [
+            'pdf'  => 'application/pdf',
+            'docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            'doc'  => 'application/msword',
+            'xlsx' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'xls'  => 'application/vnd.ms-excel',
+            'csv'  => 'text/csv; charset=UTF-8',
+            'txt'  => 'text/plain; charset=UTF-8',
+            'md'   => 'text/markdown; charset=UTF-8',
+        ];
+        $mimeType = $mimeMap[$ext] ?? (@mime_content_type($fullPath) ?: 'application/octet-stream');
+        $disposition = $request->boolean('download', false) ? 'attachment' : 'inline';
 
         return response()->file($fullPath, [
             'Content-Type' => $mimeType,
-            'Content-Disposition' => 'inline; filename="' . $filename . '"',
+            'Content-Disposition' => $disposition . '; filename="' . $safeFilename . '"',
         ]);
     }
 

@@ -217,4 +217,40 @@ class OperationalTemplateTest extends TestCase
         $tsResponse = $this->getJson('/api/operational-templates');
         $tsResponse->assertStatus(403);
     }
+
+    public function test_docx_upload_downloads_original_intact_binary(): void
+    {
+        \Illuminate\Support\Facades\Storage::fake('public');
+
+        $agent = User::factory()->create();
+        $agent->assignRole('Agent');
+
+        Sanctum::actingAs($agent);
+
+        $rawDocxBytes = "PK\x03\x04FAKE_DOCX_ZIP_PAYLOAD_WITH_WORD_STYLES_AND_COLORS";
+        $fakeDocx = \Illuminate\Http\UploadedFile::fake()->createWithContent('SOP_Resmi_Word.docx', $rawDocxBytes);
+
+        $response = $this->post('/api/operational-templates', [
+            'file' => $fakeDocx,
+            'title' => 'SOP Resmi Word',
+            'category' => 'SOP',
+            'content' => '<p>SOP Resmi Word</p>',
+        ]);
+
+        $response->assertStatus(201)
+            ->assertJsonPath('data.original_filename', 'SOP_Resmi_Word.docx');
+
+        $templateId = $response->json('data.id');
+        $dlResponse = $this->get("/api/operational-templates/{$templateId}/file?download=1");
+        $dlResponse->assertStatus(200);
+        $dlResponse->assertHeader(
+            'Content-Type',
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+        );
+        $this->assertStringContainsString(
+            'attachment; filename="SOP_Resmi_Word.docx"',
+            (string)$dlResponse->headers->get('Content-Disposition')
+        );
+        $this->assertSame($rawDocxBytes, file_get_contents($dlResponse->getFile()->getPathname()));
+    }
 }
