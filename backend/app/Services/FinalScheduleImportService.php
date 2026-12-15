@@ -873,6 +873,19 @@ class FinalScheduleImportService
     }
 
     /**
+     * Pembaca sheet Excel/CSV lintas format (digunakan juga oleh LabulImportService).
+     *
+     * @return array<int, array{name: string, rows: array<int, array<int, mixed>>}>
+     */
+    public function readRawSheets(string $filePath, string $ext = 'xlsx'): array
+    {
+        if (strtolower($ext) === 'csv') {
+            return [['name' => 'CSV', 'rows' => $this->readCsvSheet($filePath)]];
+        }
+        return $this->readSpreadsheetSheets($filePath, $ext);
+    }
+
+    /**
      * Baca workbook Excel dengan memprioritaskan sheet GABUNGAN bila ada dan membatasi kolom/baris.
      * Jika PhpOffice\PhpSpreadsheet tidak tersedia di server, gunakan native reader ZIP+XML untuk .xlsx.
      *

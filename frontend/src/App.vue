@@ -13,6 +13,7 @@ const breakTimer = useAgentBreakTimer();
 
 const isFullscreenClock = computed(() => route.name === 'landing-clock' || route.name === 'clock');
 const showNav = computed(() => route.name !== 'login' && !isFullscreenClock.value);
+const showTopbarClock = computed(() => route.name !== 'agent-dashboard' && !isFullscreenClock.value);
 const isDcOrAdmin = computed(() => auth.hasRole('DC') || auth.hasRole('SPV') || auth.hasRole('Admin'));
 
 // Desktop sidebar & mobile drawer state
@@ -37,8 +38,9 @@ const MONITORING_TABS = [
 const APPROVAL_TABS = [
   { tab: 'approval_dc', label: 'Validasi & Approval DC' },
   { tab: 'jadwal_matriks', label: 'Jadwal Matriks & Request' },
-  { tab: 'input_ctd', label: 'Input CTD' },
+  { tab: 'input_ctd', label: 'Validasi & Approval CTD' },
   { tab: 'upload_final', label: 'Jadwal Final' },
+  { tab: 'upload_labul', label: 'Upload Labul' },
 ];
 
 const currentDcTab = computed(() => {
@@ -122,28 +124,43 @@ const navItems = computed(() => {
     { to: '/gangguan/create', label: 'Input Gangguan', mobileLabel: 'Tambah', icon: 'create', isPrimary: true },
   ];
   if (auth.hasRole('TS')) return [
-    { to: '/dashboard', label: 'Dashboard Analitik', mobileLabel: 'Dashboard', icon: 'dashboard', sectionLabel: 'DASHBOARD' },
-    { to: '/digi-dc',   label: 'Cuti & OFF',         mobileLabel: 'Cuti',     icon: 'calendar', sectionLabel: 'CUTI & JADWAL'  },
-    { to: '/gangguan',  label: 'Gangguan',           mobileLabel: 'Gangguan',  icon: 'gangguan', sectionLabel: 'OPERASIONAL'  },
-    { to: '/gangguan/create', label: 'Input Gangguan', mobileLabel: 'Tambah', icon: 'create', isPrimary: true },
-    { to: '/profil-ts', label: 'Digi TS',            mobileLabel: 'Digi TS',   icon: 'profil'    },
+    { key: 'dashboard', to: '/dashboard', label: 'Dashboard Analitik', mobileLabel: 'Dashboard', icon: 'dashboard', sectionLabel: 'DASHBOARD' },
+    { key: 'cuti-off',  to: '/digi-dc', tab: 'input_request', label: 'Cuti & OFF', mobileLabel: 'Cuti', icon: 'calendar', sectionLabel: 'CUTI & JADWAL' },
+    { key: 'cuti-ctd',  to: { path: '/digi-dc', query: { tab: 'input_ctd' } }, tab: 'input_ctd', label: 'Pengajuan CTD', icon: 'ctd', desktopOnly: true },
+    { key: 'gangguan',  to: '/gangguan',  label: 'Gangguan',           mobileLabel: 'Gangguan',  icon: 'gangguan', sectionLabel: 'OPERASIONAL'  },
+    { key: 'create',    to: '/gangguan/create', label: 'Input Gangguan', mobileLabel: 'Tambah', icon: 'create', isPrimary: true },
+    { key: 'profil-ts', to: '/profil-ts', label: 'Digi TS',            mobileLabel: 'Digi TS',   icon: 'profil'    },
   ];
   if (auth.hasRole('Agent')) return [
-    { to: '/agent-dashboard',  label: 'Dashboard Agent', mobileLabel: 'Dashboard', icon: 'dashboard', sectionLabel: 'DASHBOARD' },
-    { to: '/digi-dc',          label: 'Cuti & OFF',      mobileLabel: 'Cuti',      icon: 'calendar', sectionLabel: 'LAYANAN & CUTI' },
-    { to: '/gangguan/create',  label: 'Tambah Gangguan', mobileLabel: 'Tambah',    icon: 'create', isPrimary: true },
-    { to: '/agent/templates',  label: 'Template',        mobileLabel: 'Template',  icon: 'template' },
-    { to: '/agent/shortcuts',  label: 'Link Eskalasi',   mobileLabel: 'Link Cepat', icon: 'link' },
+    { key: 'agent-dash', to: '/agent-dashboard', label: 'Dashboard Agent', mobileLabel: 'Dashboard', icon: 'dashboard', sectionLabel: 'DASHBOARD' },
+    { key: 'cuti-off',   to: '/digi-dc', tab: 'input_request', label: 'Cuti & OFF', mobileLabel: 'Cuti', icon: 'calendar', sectionLabel: 'LAYANAN & CUTI' },
+    { key: 'cuti-ctd',   to: { path: '/digi-dc', query: { tab: 'input_ctd' } }, tab: 'input_ctd', label: 'Pengajuan CTD', icon: 'ctd', desktopOnly: true },
+    { key: 'create',     to: '/gangguan/create', label: 'Tambah Gangguan', mobileLabel: 'Tambah',    icon: 'create', isPrimary: true },
+    { key: 'templates',  to: '/agent/templates', label: 'Template',        mobileLabel: 'Template',  icon: 'template' },
+    { key: 'shortcuts',  to: '/agent/shortcuts', label: 'Link Eskalasi',   mobileLabel: 'Link Cepat', icon: 'link' },
   ];
   return [];
 });
+
+const mobileNavItems = computed(() => navItems.value.filter(item => !item.desktopOnly));
+
+function isNakerTabActive(tabKey) {
+  if (route.path !== '/digi-dc' || isDcOrAdmin.value) return false;
+  const qTab = String(route.query.tab || '').trim();
+  const active = qTab === 'input_ctd' ? 'input_ctd' : 'input_request';
+  return active === tabKey;
+}
 
 const roleLabel = computed(() => auth.primaryRole);
 const displayRoleLabel = computed(() => auth.displayRoleLabel);
 
 const pageBreadcrumb = computed(() => {
   if (route.path === '/digi-dc') {
-    if (!isDcOrAdmin.value) return 'Cuti & OFF';
+    if (!isDcOrAdmin.value) {
+      return String(route.query.tab || '').trim() === 'input_ctd'
+        ? 'Cuti & OFF  /  Pengajuan CTD'
+        : 'Cuti & OFF';
+    }
     const mon = MONITORING_TABS.find(t => t.tab === currentDcTab.value);
     if (mon) return `Digi DC  /  Monitoring Cuti  /  ${mon.label}`;
     const app = APPROVAL_TABS.find(t => t.tab === currentDcTab.value);
@@ -249,7 +266,7 @@ function handleDigiDcParentClick() {
 
       <!-- Menu & Accordion Sub-Menu -->
       <nav v-if="navItems.length" class="sb-nav">
-        <template v-for="(item, navIdx) in navItems" :key="item.to">
+        <template v-for="(item, navIdx) in navItems" :key="item.key || item.to">
           <div
             v-if="item.sectionLabel"
             class="sb-menu-section-head"
@@ -371,6 +388,25 @@ function handleDigiDcParentClick() {
             </div>
           </div>
 
+          <!-- Tab Naker (Cuti & OFF / Pengajuan CTD) -->
+          <button
+            v-else-if="item.tab"
+            type="button"
+            class="sb-item sb-nav-btn"
+            :class="{ 'router-link-active': isNakerTabActive(item.tab) }"
+            @click="goDcTab(item.tab)"
+          >
+            <span class="sb-item-left">
+              <svg v-if="item.icon === 'ctd'" class="sb-svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line>
+              </svg>
+              <svg v-else class="sb-svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line>
+              </svg>
+              <span>{{ item.label }}</span>
+            </span>
+          </button>
+
           <!-- Link Menu Standar -->
           <RouterLink v-else :to="item.to" class="sb-item">
             <span class="sb-item-left">
@@ -436,7 +472,7 @@ function handleDigiDcParentClick() {
           </div>
 
           <div v-if="auth.isAuthenticated" class="header-actions">
-            <span class="topbar-time-chip" title="Jam Resmi BMKG WIB">
+            <span v-if="showTopbarClock" class="topbar-time-chip" title="Jam Resmi BMKG WIB">
               <span class="clock-dot"></span>
               <span>{{ bmkgTimeShort || '00:00' }} WIB</span>
             </span>
@@ -463,10 +499,10 @@ function handleDigiDcParentClick() {
     </div>
 
     <!-- ── Mobile Bottom Navigation Bar (Native App Style) ── -->
-    <nav v-if="showNav && navItems.length" class="mobile-bottom-nav">
+    <nav v-if="showNav && mobileNavItems.length" class="mobile-bottom-nav">
       <RouterLink
-        v-for="item in navItems"
-        :key="item.to"
+        v-for="item in mobileNavItems"
+        :key="item.key || item.to"
         :to="item.to"
         class="mobile-nav-item"
       >

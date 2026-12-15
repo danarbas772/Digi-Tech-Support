@@ -4,55 +4,57 @@ import { useRoute, useRouter } from 'vue-router';
 import api from '../services/api';
 import { useAuthStore } from '../stores/auth';
 import { useBmkgTime } from '../composables/useBmkgTime';
-import { useAgentBreakTimer } from '../composables/useAgentBreakTimer';
 import NakerCutiDashboardSection from '../components/NakerCutiDashboardSection.vue';
+import AgentWeeklySchedulePanel from '../components/AgentWeeklySchedulePanel.vue';
+import { classifyFinalShiftCode, getFinalShiftBadgeClass } from '../utils/finalScheduleHelper';
 
 const route = useRoute();
 const router = useRouter();
 const auth = useAuthStore();
 const bmkgTime = useBmkgTime();
-const breakTimer = useAgentBreakTimer();
 
-// Mode tampilan widget jam setelah login:
-// 'clock_only' : Hanya menampilkan jam saja (exclude telemetri/drift)
-// 'full'       : Tampilan lengkap (jam + telemetri drift & diagnosis)
-// 'hidden'     : Exclude/sembunyikan widget jam dari dashboard (jam tetap aktif di tab browser)
-const clockViewMode = ref(localStorage.getItem('agent_clock_view_mode') || 'clock_only');
-
-function setClockViewMode(mode) {
-  clockViewMode.value = mode;
-  localStorage.setItem('agent_clock_view_mode', mode);
-}
-
-function handleExcludeClock() {
-  // Ambil jam dan buka di new tab baru yang hanya menampilkan cuman jam nya saja
-  window.open('/clock?only=1', '_blank');
-  // Sembunyikan / exclude jam dari tampilan dashboard
-  setClockViewMode('hidden');
-}
-
+const weeklyScheduleRef = ref(null);
 const dashboard = ref(null);
 const loading = ref(false);
+const weeklyState = ref({
+  loading: true,
+  loadedOnce: false,
+  hasSchedule: false,
+  monthName: '',
+  activeWeek: null,
+  activeWeekDates: [],
+  myEntryDays: null,
+  myWeekSummary: null,
+});
 
-// State untuk input break durasi kustom
-const customMinutesInput = ref(20);
-const showCustomInput = ref(false);
-
-function handleStartCustomBreak() {
-  const mins = parseInt(customMinutesInput.value, 10);
-  if (isNaN(mins) || mins <= 0) return;
-  breakTimer.startBreak(mins, `Break Kustom (${mins}m)`, 'custom');
-  showCustomInput.value = false;
+function onWeeklyPanelState(state) {
+  if (state) weeklyState.value = state;
 }
 
-const lastSyncFormatted = computed(() => {
-  if (!bmkgTime.lastSyncTime.value) return 'Baru saja';
-  return bmkgTime.lastSyncTime.value.toLocaleTimeString('id-ID', {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit'
-  }) + ' WIB';
-});
+function getMyDayCode(dayNum) {
+  const days = weeklyState.value?.myEntryDays;
+  if (!days) return '';
+  return String(days[dayNum] ?? days[String(dayNum)] ?? '').trim().toUpperCase();
+}
+
+function getCompactShiftText(rawCode) {
+  const code = String(rawCode || '').trim().toUpperCase();
+  const cat = classifyFinalShiftCode(code);
+  switch (cat) {
+    case 'OFF': return 'Libur / OFF';
+    case 'CUTI': return 'Cuti';
+    case 'CTD': return 'CTD';
+    case 'CTSK': return 'CTSK';
+    case 'TRAINING': return code;
+    case 'RESIGN': return 'Non-Aktif';
+    case 'SHIFT': return `Shift ${code}`;
+    default: return '-';
+  }
+}
+
+function handleChildRefreshed() {
+  weeklyScheduleRef.value?.refresh?.();
+}
 
 const successMessage = computed(() => {
   if (route.query.notice === 'report-submitted') {
@@ -96,9 +98,9 @@ onMounted(async () => {
     <div class="agent-header-row" style="grid-column: 1 / -1;">
       <div class="agent-greeting-wrap">
         <div class="agent-meta-badges">
-          <div class="agent-badge-pill" :class="{ 'pill-on-break': breakTimer.isRunning.value }">
-            <span class="pulse-indicator" :class="{ 'pulse-amber': breakTimer.isRunning.value }"></span>
-            <span>{{ breakTimer.isRunning.value ? `Sedang Break (${breakTimer.formattedRemaining.value})` : 'Agent On Duty' }}</span>
+          <div class="agent-badge-pill">
+            <span class="pulse-indicator"></span>
+            <span>Agent On Duty</span>
           </div>
           <span v-if="auth.accountName" class="agent-account-badge">
             SIP: <code>{{ auth.accountName }}</code>
@@ -106,18 +108,9 @@ onMounted(async () => {
         </div>
         <h2 class="agent-title">Halo, {{ auth.user?.name || 'Agent' }}</h2>
         <p class="agent-subtitle">
-          Pantau waktu operasional, status break, saldo cuti, dan riwayat laporan gangguan Anda.
+          Pantau waktu operasional, jadwal mingguan layanan Anda, saldo cuti, dan pengajuan Request OFF.
         </p>
       </div>
-
-      <RouterLink to="/gangguan/create" class="btn-primary btn-new-report-header">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="12" cy="12" r="10"></circle>
-          <line x1="12" y1="8" x2="12" y2="16"></line>
-          <line x1="8" y1="12" x2="16" y2="12"></line>
-        </svg>
-        <span>Lapor Gangguan</span>
-      </RouterLink>
     </div>
     
     <!-- Success Banner -->
@@ -132,7 +125,7 @@ onMounted(async () => {
       <button type="button" class="btn-dismiss-notice" @click="dismissNotice">Tutup</button>
     </div>
 
-    <!-- ── Panel Jam Operasional & Stopwatch Break (2 Kartu Berdampingan & Ringkas) ── -->
+    <!-- ── Panel Jam Operasional & Jadwal Pribadi (Baris Atas Seimbang Tanpa Duplikasi) ── -->
     <div class="agent-ops-grid" style="grid-column: 1 / -1;">
       <!-- KARTU KIRI: JAM OPERASIONAL WIB -->
       <section class="agent-clock-card">
@@ -141,106 +134,44 @@ onMounted(async () => {
             <span class="bmkg-pulse-dot"></span>
             <h3 class="ops-title-text">Jam Operasional WIB</h3>
           </div>
-
-          <div class="clock-mode-toolbar">
-            <button
-              type="button"
-              class="btn-clock-mode"
-              :class="{ active: clockViewMode === 'clock_only' }"
-              @click="setClockViewMode('clock_only')"
-              title="Mode Ringkas"
-            >
-              <span>Ringkas</span>
-            </button>
-            <button
-              type="button"
-              class="btn-clock-mode"
-              :class="{ active: clockViewMode === 'full' }"
-              @click="setClockViewMode('full')"
-              title="Tampilkan info selisih jam & latency"
-            >
-              <span>Detail</span>
-            </button>
-            <button
-              type="button"
-              class="btn-clock-mode btn-mode-exclude"
-              @click="handleExcludeClock"
-              title="Buka jam di tab baru"
-            >
-              <span>↗ Tab Baru</span>
-            </button>
-          </div>
+          <span class="ops-live-pill">Live</span>
         </div>
 
-        <div v-if="clockViewMode === 'hidden'" class="ops-hidden-body">
-          <p class="ops-hidden-msg">
-            Jam telah dipindahkan ke tab baru (<strong>{{ bmkgTime.timeString.value }} WIB</strong>).
-          </p>
-          <div class="hidden-strip-actions">
-            <button type="button" class="btn-restore-pill" @click="handleExcludeClock">↗ Buka Tab Jam</button>
-            <button type="button" class="btn-restore-pill" @click="setClockViewMode('clock_only')">Tampilkan Kembali</button>
-          </div>
-        </div>
-
-        <div v-else class="ops-clock-body">
-          <div class="ops-clock-main">
-            <div class="bmkg-time-display">
-              <span class="bmkg-digits">{{ bmkgTime.timeString.value }}</span>
-              <span class="bmkg-tz-badge">{{ bmkgTime.timezone.value }}</span>
+        <div class="ops-clock-body">
+          <div class="ops-clock-hero">
+            <div class="ops-time-row">
+              <span class="ops-clock-digits">{{ bmkgTime.timeString.value }}</span>
+              <span class="ops-tz-badge">{{ bmkgTime.timezone.value }}</span>
             </div>
 
-            <div class="bmkg-date-meta">
-              <div class="bmkg-date-line">
-                <span class="bmkg-date-item">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                    <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
-                    <line x1="16" y1="2" x2="16" y2="6"></line>
-                    <line x1="8" y1="2" x2="8" y2="6"></line>
-                    <line x1="3" y1="10" x2="21" y2="10"></line>
-                  </svg>
-                  <span>{{ bmkgTime.dateString.value }}</span>
-                </span>
-              </div>
-              <div class="bmkg-source-line">
-                <span class="bmkg-source-tag">{{ bmkgTime.sourceName.value }}</span>
-                <span class="meta-separator">&bull;</span>
-                <a :href="bmkgTime.bmkgUrl.value" target="_blank" rel="noopener noreferrer" class="bmkg-web-link">
-                  jam.bmkg.go.id ↗
-                </a>
-              </div>
+            <div class="ops-date-row">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
+                <line x1="16" y1="2" x2="16" y2="6"></line>
+                <line x1="8" y1="2" x2="8" y2="6"></line>
+                <line x1="3" y1="10" x2="21" y2="10"></line>
+              </svg>
+              <span>{{ bmkgTime.dateString.value }}</span>
             </div>
           </div>
 
-          <div v-if="clockViewMode === 'full'" class="drift-status-box" :class="'drift-box-' + bmkgTime.driftDiagnosis.value.type">
-            <div class="drift-box-header">
-              <h4 class="drift-title">{{ bmkgTime.driftDiagnosis.value.title }}</h4>
-              <span class="drift-status-pill" :class="bmkgTime.driftDiagnosis.value.badgeClass">
-                {{ bmkgTime.driftDiagnosis.value.badge }}
-              </span>
-            </div>
-            <p class="drift-desc">{{ bmkgTime.driftDiagnosis.value.desc }}</p>
-            <div class="drift-meta-row">
-              <span>
-                Selisih:
-                <strong class="drift-diff-number" :class="{ 'drift-diff-warn': Math.abs(bmkgTime.driftSeconds.value) > 2 }">
-                  {{ bmkgTime.driftSeconds.value > 0 ? ('+' + bmkgTime.driftSeconds.value + ' dtk') : (bmkgTime.driftSeconds.value < 0 ? (bmkgTime.driftSeconds.value + ' dtk') : '0 dtk') }}
-                </strong>
-              </span>
-              <span>&bull;</span>
-              <span>Latency: {{ bmkgTime.latencyMs.value }} ms</span>
-            </div>
+          <div class="ops-source-row">
+            <span class="ops-source-text" :title="bmkgTime.sourceName.value">{{ bmkgTime.sourceName.value }}</span>
+            <a :href="bmkgTime.bmkgUrl.value" target="_blank" rel="noopener noreferrer" class="ops-web-link">
+              jam.bmkg.go.id ↗
+            </a>
           </div>
 
-          <div class="ops-clock-footer">
+          <div class="ops-clock-actions">
             <button
               type="button"
-              class="btn-sync-bmkg-compact"
+              class="btn-clock-action is-sync"
               @click="bmkgTime.syncWithBmkg()"
               :disabled="bmkgTime.isSyncing.value"
             >
               <svg
-                width="14"
-                height="14"
+                width="13"
+                height="13"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
@@ -253,242 +184,103 @@ onMounted(async () => {
                 <polyline points="1 20 1 14 7 14"></polyline>
                 <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
               </svg>
-              <span>{{ bmkgTime.isSyncing.value ? 'Sinkronisasi...' : 'Sinkronkan Jam' }}</span>
+              <span>{{ bmkgTime.isSyncing.value ? 'Sinkron...' : 'Sinkronkan Jam' }}</span>
             </button>
 
-            <label class="bmkg-tab-toggle">
-              <input
-                type="checkbox"
-                :checked="bmkgTime.showSecondsInTitle.value"
-                @change="bmkgTime.toggleShowSecondsInTitle()"
-              />
-              <span class="toggle-label-text">Tampilkan detik di tab</span>
-            </label>
+            <RouterLink
+              to="/clock"
+              class="btn-clock-action is-fullscreen"
+              title="Buka tampilan jam fullscreen standar BMKG"
+            >
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"></path>
+              </svg>
+              <span>Fullscreen Jam</span>
+            </RouterLink>
           </div>
         </div>
       </section>
 
-      <!-- KARTU KANAN: STOPWATCH & TIMER BREAK AGENT -->
-      <section class="agent-break-card">
+      <!-- KARTU KANAN: JADWAL PRIBADI MINGGU AKTIF (SATU SUMBER TUNGGAL) -->
+      <section class="agent-my-week-card">
         <div class="ops-card-head">
           <div class="ops-head-title">
-            <h3 class="ops-title-text">⏱️ Stopwatch &amp; Break</h3>
-            <span class="break-status-badge" :class="'badge-status-' + breakTimer.urgencyStatus.value">
-              <span v-if="breakTimer.isRunning.value" class="pulse-dot-inner"></span>
-              {{ breakTimer.isRunning.value ? (breakTimer.isPaused.value ? 'Dijeda' : (breakTimer.mode.value === 'stopwatch' ? 'Stopwatch' : 'Sedang Break')) : 'On Duty' }}
+            <span class="ops-head-emoji" aria-hidden="true">👤</span>
+            <h3 class="ops-title-text">Jadwal Anda</h3>
+            <span v-if="weeklyState.activeWeek" class="ops-date-chip">
+              {{ weeklyState.activeWeek.label }} ({{ weeklyState.activeWeek.range_label }})
             </span>
           </div>
+          <div v-if="weeklyState.myWeekSummary" class="ops-week-counts">
+            <span class="owc-pill is-shift">Shift: <strong>{{ weeklyState.myWeekSummary.shift }}</strong></span>
+            <span class="owc-pill is-off">OFF (L): <strong>{{ weeklyState.myWeekSummary.off }}</strong></span>
+            <span v-if="weeklyState.myWeekSummary.cuti > 0" class="owc-pill is-cuti">
+              Cuti: <strong>{{ weeklyState.myWeekSummary.cuti }}</strong>
+            </span>
+          </div>
+        </div>
 
-          <button
-            type="button"
-            class="btn-break-sound-toggle"
-            :class="{ 'sound-active': breakTimer.soundEnabled.value }"
-            @click="breakTimer.toggleSound()"
-            :title="breakTimer.soundEnabled.value ? 'Alarm aktif' : 'Alarm dimatikan'"
+        <div class="ops-my-week-body">
+          <div v-if="weeklyState.loading && !weeklyState.loadedOnce" class="ops-week-placeholder">
+            Memuat jadwal mingguan Anda...
+          </div>
+
+          <div
+            v-else-if="weeklyState.hasSchedule && weeklyState.myEntryDays && weeklyState.activeWeekDates.length"
+            class="my-week-days-grid"
           >
-            <span>{{ breakTimer.soundEnabled.value ? '🔔 Alarm' : '🔕 Hening' }}</span>
-          </button>
-        </div>
-
-        <div v-if="breakTimer.isRunning.value" class="ops-break-body">
-          <div class="break-active-panel" :class="'panel-urgency-' + breakTimer.urgencyStatus.value">
-          <div class="active-break-row">
-            <div class="active-break-time-block">
-              <span class="active-break-label">
-                {{ breakTimer.mode.value === 'stopwatch' ? 'DURASI STOPWATCH' : (breakTimer.isOvertime.value ? '⚠️ OVERTIME' : 'SISA WAKTU BREAK') }}
-              </span>
-              <div class="active-break-digits-wrap">
-                <span class="active-break-digits" :class="{ 'digits-overtime': breakTimer.isOvertime.value }">
-                  {{ breakTimer.isOvertime.value ? breakTimer.overtimeFormatted.value : breakTimer.formattedRemaining.value }}
-                </span>
-                <span class="active-break-type-pill">{{ breakTimer.breakLabel.value }}</span>
+            <div
+              v-for="d in weeklyState.activeWeekDates"
+              :key="'myw-' + d.day"
+              class="my-day-card"
+              :class="{ 'is-today': d.is_today, 'is-wknd': d.is_weekend }"
+            >
+              <div class="mdc-top">
+                <span class="mdc-day">{{ d.day_name }} {{ d.day }}</span>
+                <span v-if="d.is_today" class="mdc-today-tag">HARI INI</span>
               </div>
-            </div>
-
-            <div class="active-break-actions">
-              <button
-                v-if="!breakTimer.isPaused.value"
-                type="button"
-                class="btn-break-ctrl btn-break-pause"
-                @click="breakTimer.pauseBreak()"
+              <span
+                v-if="getMyDayCode(d.day)"
+                :class="['mdc-badge', getFinalShiftBadgeClass(getMyDayCode(d.day))]"
               >
-                ⏸ Jeda
-              </button>
-              <button
-                v-else
-                type="button"
-                class="btn-break-ctrl btn-break-resume"
-                @click="breakTimer.resumeBreak()"
-              >
-                ▶ Lanjut
-              </button>
-              <button
-                type="button"
-                class="btn-break-ctrl btn-break-finish"
-                @click="breakTimer.finishBreak()"
-              >
-                ✓ Selesai
-              </button>
-              <button
-                type="button"
-                class="btn-break-ctrl btn-break-cancel"
-                @click="breakTimer.cancelBreak()"
-              >
-                &times;
-              </button>
+                {{ getMyDayCode(d.day) }}
+              </span>
+              <span v-else class="mdc-dash">-</span>
+              <span class="mdc-sub">{{ getCompactShiftText(getMyDayCode(d.day)) }}</span>
             </div>
           </div>
 
-          <div v-if="breakTimer.mode.value === 'countdown'" class="break-progress-wrap">
-            <div class="break-progress-bar">
-              <div
-                class="break-progress-fill"
-                :style="{ width: breakTimer.progressPercent.value + '%' }"
-                :class="'fill-' + breakTimer.urgencyStatus.value"
-              ></div>
-            </div>
-            <div class="break-progress-legend">
-              <span>Berjalan: {{ breakTimer.formattedElapsed.value }}</span>
-              <span class="legend-percent">{{ breakTimer.progressPercent.value }}%</span>
-              <span>Target: {{ breakTimer.targetMinutes.value }}m</span>
-            </div>
-          </div>
-          </div>
-        </div>
-
-        <div v-else class="ops-break-body">
-          <div class="break-presets-grid">
-            <button
-              type="button"
-              class="ops-preset-btn"
-              @click="breakTimer.startBreak(15, 'Coffee / Toilet Break (15m)', '15m')"
-            >
-              <strong>15 Menit</strong>
-              <small>Short Break</small>
-            </button>
-
-            <button
-              type="button"
-              class="ops-preset-btn is-highlight"
-              @click="breakTimer.startBreak(30, 'Istirahat Makan / Ishoma (30m)', '30m')"
-            >
-              <strong>30 Menit</strong>
-              <small>Ishoma</small>
-            </button>
-
-            <button
-              type="button"
-              class="ops-preset-btn"
-              @click="breakTimer.startBreak(45, 'Istirahat Panjang (45m)', '45m')"
-            >
-              <strong>45 Menit</strong>
-              <small>Salat &amp; Makan</small>
-            </button>
-
-            <button
-              type="button"
-              class="ops-preset-btn"
-              @click="breakTimer.startBreak(60, 'Full Break 1 Jam (60m)', '60m')"
-            >
-              <strong>60 Menit</strong>
-              <small>Full Break</small>
-            </button>
-
-            <button
-              type="button"
-              class="ops-preset-btn is-stopwatch"
-              @click="breakTimer.startStopwatch('Stopwatch Break Bebas')"
-            >
-              <strong>⏱️ Stopwatch</strong>
-              <small>Hitung Maju</small>
-            </button>
-
-            <button
-              type="button"
-              class="ops-preset-btn is-custom"
-              :class="{ active: showCustomInput }"
-              @click="showCustomInput = !showCustomInput"
-            >
-              <strong>⚙️ Kustom</strong>
-              <small>Atur Menit</small>
-            </button>
-          </div>
-
-          <div v-if="showCustomInput" class="custom-break-row">
-            <input
-              type="number"
-              v-model.number="customMinutesInput"
-              min="1"
-              max="240"
-              class="custom-minutes-input"
-              placeholder="Menit"
-            />
-            <button type="button" class="btn-start-custom" @click="handleStartCustomBreak">
-              Mulai {{ customMinutesInput }}m
-            </button>
-            <button type="button" class="btn-cancel-custom" @click="showCustomInput = false">
-              Batal
-            </button>
-          </div>
-
-          <div v-if="breakTimer.lastBreakRecord.value" class="last-break-history-row">
-            <span class="last-break-text">
-              Break Terakhir: <strong>{{ breakTimer.lastBreakRecord.value.label }}</strong> ({{ breakTimer.lastBreakRecord.value.actualDurationFormatted }})
-            </span>
+          <div v-else class="ops-week-placeholder">
+            Jadwal pribadi periode {{ weeklyState.monthName || 'ini' }} belum tersedia atau nama belum terpetakan di matriks.
           </div>
         </div>
       </section>
     </div>
 
-    <!-- Stat Widgets (Native Card Style) -->
-    <div class="agent-stat-grid" style="grid-column: 1 / -1;">
-      <!-- Total Laporan -->
-      <article class="stat-widget-card stat-card-reports">
-        <div class="widget-icon-wrap icon-emerald">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-            <polyline points="14 2 14 8 20 8"></polyline>
-            <line x1="16" y1="13" x2="8" y2="13"></line>
-            <line x1="16" y1="17" x2="8" y2="17"></line>
-            <polyline points="10 9 9 9 8 9"></polyline>
-          </svg>
-        </div>
-        <div class="widget-content">
-          <span class="widget-label">Total Laporan Terkirim</span>
-          <div class="widget-value-row">
-            <span class="widget-number">{{ loading ? '...' : (dashboard?.total_reports ?? 0) }}</span>
-            <span class="widget-sub">laporan tersubmit</span>
-          </div>
-        </div>
-      </article>
+    <!-- KARTU PENUH: LAYER JADWAL MINGGUAN TIM SATU LAYANAN -->
+    <AgentWeeklySchedulePanel
+      ref="weeklyScheduleRef"
+      :show-personal-strip="false"
+      @state-change="onWeeklyPanelState"
+      style="grid-column: 1 / -1;"
+    />
 
-      <!-- Status Terakhir -->
-      <article class="stat-widget-card stat-card-status">
-        <div class="widget-icon-wrap icon-blue">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="10"></circle>
-            <polyline points="12 6 12 12 16 14"></polyline>
-          </svg>
-        </div>
-        <div class="widget-content">
-          <span class="widget-label">Status Terakhir</span>
-          <div class="widget-value-row">
-            <span v-if="loading" class="widget-status-pill pill-loading">Memuat...</span>
-            <span v-else-if="dashboard?.latest_status" class="widget-status-pill pill-active">
-              <span class="status-pulse-dot"></span>
-              {{ dashboard.latest_status.replace(/_/g, ' ') }}
-            </span>
-            <span v-else class="widget-status-pill pill-empty">
-              Belum ada laporan
-            </span>
-          </div>
-        </div>
-      </article>
-    </div>
-
-
-    <!-- Saldo Cuti, Rekap Bulanan & Jadwal Saya -->
-    <NakerCutiDashboardSection style="grid-column: 1 / -1;" />
+    <!-- Saldo Cuti, Rekap Bulanan & Jadwal Saya (Matriks Tim sudah tampil di Layer Utama atas) -->
+    <NakerCutiDashboardSection
+      :hide-team-matrix-tab="true"
+      :hide-apply-button="true"
+      @refreshed="handleChildRefreshed"
+      style="grid-column: 1 / -1;"
+    />
 
     <!-- Riwayat Laporan Terakhir -->
     <article class="card history-section-card" style="grid-column: 1 / -1;">
@@ -652,18 +444,6 @@ onMounted(async () => {
   margin: 0;
   font-size: 0.88rem;
   color: #64748b;
-}
-
-.btn-new-report-header {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 9px 16px;
-  font-size: 0.86rem;
-  font-weight: 700;
-  border-radius: 10px;
-  text-decoration: none;
-  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.2);
 }
 
 .agent-notice-banner {
@@ -1476,12 +1256,13 @@ onMounted(async () => {
 
 .agent-ops-grid {
   display: grid;
-  grid-template-columns: 1.08fr 1fr;
+  grid-template-columns: 318px minmax(0, 1fr);
   gap: 16px;
   align-items: stretch;
 }
 
 .agent-clock-card,
+.agent-my-week-card,
 .agent-break-card {
   background: #ffffff;
   border: 1px solid #e2e8f0;
@@ -1490,6 +1271,7 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  min-width: 0;
 }
 
 .ops-card-head {
@@ -1497,25 +1279,11 @@ onMounted(async () => {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 10px;
-  min-height: 54px;
-  padding: 11px 18px;
+  gap: 8px;
+  min-height: 46px;
+  padding: 10px 16px;
   background: #f8fafc;
   border-bottom: 1px solid #e2e8f0;
-}
-
-.bmkg-date-meta {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-}
-
-.bmkg-source-line {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
 }
 
 .ops-head-title {
@@ -1524,14 +1292,345 @@ onMounted(async () => {
   gap: 8px;
 }
 
+.ops-head-emoji {
+  font-size: 0.9rem;
+  line-height: 1;
+}
+
 .ops-title-text {
   margin: 0;
-  font-size: 0.92rem;
+  font-size: 0.88rem;
   font-weight: 800;
   color: #0f172a;
 }
 
-.ops-clock-body,
+.ops-live-pill {
+  font-size: 0.68rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #047857;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.ops-date-chip {
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: #1e40af;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.ops-clock-body {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.ops-clock-hero {
+  background: linear-gradient(135deg, #f8fafc 0%, #eff6ff 100%);
+  border: 1px solid #dbeafe;
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ops-time-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ops-clock-digits {
+  font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-size: 2.05rem;
+  font-weight: 900;
+  letter-spacing: -0.03em;
+  color: #0f172a;
+  line-height: 1;
+}
+
+.ops-tz-badge {
+  font-size: 0.76rem;
+  font-weight: 800;
+  color: #1d4ed8;
+  letter-spacing: 0.04em;
+  background: #ffffff;
+  border: 1px solid #bfdbfe;
+  padding: 4px 8px;
+  border-radius: 7px;
+  box-shadow: 0 1px 2px rgba(37, 99, 235, 0.06);
+  flex-shrink: 0;
+}
+
+.ops-date-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #334155;
+}
+
+.ops-date-row svg {
+  color: #2563eb;
+  flex-shrink: 0;
+}
+
+.ops-source-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.72rem;
+}
+
+.ops-source-text {
+  font-weight: 600;
+  color: #64748b;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ops-web-link {
+  color: #2563eb;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ops-web-link:hover {
+  color: #1d4ed8;
+  text-decoration: underline;
+}
+
+.ops-clock-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.btn-clock-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 8px 8px;
+  border-radius: 9px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.btn-clock-action svg {
+  flex-shrink: 0;
+}
+
+.btn-clock-action.is-sync {
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  color: #1e293b;
+}
+
+.btn-clock-action.is-sync:hover:not(:disabled) {
+  background: #f1f5f9;
+  color: #0f172a;
+  border-color: #94a3b8;
+}
+
+.btn-clock-action.is-sync:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.btn-clock-action.is-fullscreen {
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1d4ed8;
+}
+
+.btn-clock-action.is-fullscreen:hover {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+
+.ops-week-counts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.owc-pill {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #475569;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+}
+
+.owc-pill.is-shift {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+  color: #047857;
+}
+
+.owc-pill.is-off {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+  color: #0f172a;
+}
+
+.owc-pill.is-cuti {
+  background: #f5f3ff;
+  border-color: #ddd6fe;
+  color: #6d28d9;
+}
+
+.ops-my-week-body {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  flex: 1;
+}
+
+.my-week-days-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(74px, 1fr));
+  gap: 8px;
+}
+
+.my-day-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 11px 6px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  min-width: 0;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.my-day-card.is-wknd {
+  background: #fff5f5;
+  border-color: #fecdd3;
+}
+
+.my-day-card.is-today {
+  background: #eff6ff;
+  border: 2px solid #2563eb;
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.12);
+}
+
+.mdc-top {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-height: 28px;
+  justify-content: center;
+}
+
+.mdc-day {
+  font-size: 0.72rem;
+  font-weight: 800;
+  color: #334155;
+  white-space: nowrap;
+}
+
+.my-day-card.is-today .mdc-day {
+  color: #1d4ed8;
+}
+
+.mdc-today-tag {
+  font-size: 0.56rem;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  color: #1d4ed8;
+  background: #dbeafe;
+  padding: 1px 6px;
+  border-radius: 999px;
+  line-height: 1.3;
+}
+
+.mdc-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  min-width: 34px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: 0.78rem;
+  font-weight: 900;
+  line-height: 1;
+}
+
+.mdc-badge.fs-badge-shift { background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; }
+.mdc-badge.fs-badge-po { background: #f97316; color: #000000; border: 1px solid #ea580c; }
+.mdc-badge.fs-badge-fg { background: #fde047; color: #000000; border: 1px solid #eab308; }
+.mdc-badge.fs-badge-ai { background: #ffffff; color: #0f172a; border: 1px solid #94a3b8; }
+.mdc-badge.fs-badge-tr { background: #dbeafe; color: #1e40af; border: 1px solid #93c5fd; }
+.mdc-badge.fs-badge-off { background: #000000; color: #ffffff; border: 1px solid #000000; }
+.mdc-badge.fs-badge-cuti { background: #7030a0; color: #ffffff; border: 1px solid #5b21b6; }
+.mdc-badge.fs-badge-ctd { background: #e11d48; color: #ffffff; border: 1px solid #be123c; }
+.mdc-badge.fs-badge-ctsk { background: #ecfccb; color: #3f6212; border: 1px solid #bef264; }
+.mdc-badge.fs-badge-resign { background: #f1f5f9; color: #64748b; text-decoration: line-through; border: 1px solid #cbd5e1; }
+.mdc-badge.fs-badge-empty { background: #f1f5f9; color: #64748b; border: 1px dashed #cbd5e1; }
+
+.mdc-dash {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: #cbd5e1;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+}
+
+.mdc-sub {
+  font-size: 0.66rem;
+  font-weight: 700;
+  color: #64748b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.ops-week-placeholder {
+  padding: 22px 14px;
+  text-align: center;
+  font-size: 0.8rem;
+  color: #64748b;
+  background: #f8fafc;
+  border: 1px dashed #cbd5e1;
+  border-radius: 10px;
+}
+
 .ops-break-body,
 .ops-hidden-body {
   padding: 18px;
@@ -1545,20 +1644,6 @@ onMounted(async () => {
 .ops-hidden-msg {
   font-size: 0.86rem;
   color: #475569;
-}
-
-.ops-clock-main .bmkg-digits {
-  font-size: clamp(2.5rem, 4vw, 3.35rem);
-}
-
-.ops-clock-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding-top: 12px;
-  border-top: 1px dashed #e2e8f0;
 }
 
 .break-presets-grid {
@@ -1710,9 +1795,6 @@ onMounted(async () => {
   .agent-header-row {
     flex-direction: column;
     align-items: stretch;
-  }
-  .btn-new-report-header {
-    justify-content: center;
   }
   .bmkg-digits {
     font-size: 2.35rem;

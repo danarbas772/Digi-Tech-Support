@@ -41,6 +41,8 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/cuti/final-schedules/matrix', [\App\Http\Controllers\Api\CutiFinalScheduleController::class, 'matrix']);
         Route::post('/cuti/requests', [\App\Http\Controllers\Api\CutiController::class, 'storeRequest']);
         Route::post('/cuti/requests/{cutiRequest}/cancel', [\App\Http\Controllers\Api\CutiController::class, 'cancelRequest']);
+        // Pengajuan CTD (Cuti Mendadak) hari-H bulan berjalan oleh Agent/Naker (atau pencatatan DC)
+        Route::post('/cuti/ctd', [\App\Http\Controllers\Api\CutiController::class, 'storeCtd']);
 
         // Active Incidents check & Me-Too button
         Route::get('/gangguan/active-incidents', [GangguanController::class, 'activeIncidents']);
@@ -56,14 +58,20 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/cuti/final-schedules/preview', [\App\Http\Controllers\Api\CutiFinalScheduleController::class, 'preview']);
         Route::post('/cuti/final-schedules', [\App\Http\Controllers\Api\CutiFinalScheduleController::class, 'store']);
         Route::delete('/cuti/final-schedules/{finalSchedule}', [\App\Http\Controllers\Api\CutiFinalScheduleController::class, 'destroy']);
+        // Upload & Kelola Labul Kehadiran & Ketepatan Hadir (khusus DC / SPV / Admin)
+        Route::get('/cuti/labul', [\App\Http\Controllers\Api\CutiLabulController::class, 'index']);
+        Route::get('/cuti/labul/template', [\App\Http\Controllers\Api\CutiLabulController::class, 'downloadTemplate']);
+        Route::get('/cuti/labul/{labul}', [\App\Http\Controllers\Api\CutiLabulController::class, 'show']);
+        Route::post('/cuti/labul/preview', [\App\Http\Controllers\Api\CutiLabulController::class, 'preview']);
+        Route::post('/cuti/labul/manual', [\App\Http\Controllers\Api\CutiLabulController::class, 'storeManual']);
+        Route::post('/cuti/labul', [\App\Http\Controllers\Api\CutiLabulController::class, 'store']);
+        Route::delete('/cuti/labul/{labul}', [\App\Http\Controllers\Api\CutiLabulController::class, 'destroy']);
         // Setting Kuota & Rules Kelayakan Cuti + TMT Naker & Profil Operasional
         Route::post('/cuti/settings', [\App\Http\Controllers\Api\CutiController::class, 'updateSettings']);
         Route::post('/cuti/naker-tenure', [\App\Http\Controllers\Api\CutiController::class, 'updateNakerTenure']);
         Route::post('/cuti/naker-profile', [\App\Http\Controllers\Api\CutiController::class, 'updateNakerProfile']);
         // Approval & Switch Jadwal Cuti oleh DC
         Route::post('/cuti/requests/{cutiRequest}/approve', [\App\Http\Controllers\Api\CutiController::class, 'approveRequest']);
-        // Input CTD (Cuti Mendadak) memotong saldo cuti
-        Route::post('/cuti/ctd', [\App\Http\Controllers\Api\CutiController::class, 'storeCtd']);
         // Edit / Custom Jadwal Per Kolom (Sel Matriks)
         Route::post('/cuti/update-schedule-cell', [\App\Http\Controllers\Api\CutiController::class, 'updateScheduleCell']);
         // ACC Perusahaan (Forecast -> Jadwal Actual)

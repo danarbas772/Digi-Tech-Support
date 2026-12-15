@@ -8,6 +8,7 @@ use App\Models\CutiRequest;
 use App\Models\User;
 use App\Services\CutiRuleService;
 use App\Services\FinalScheduleImportService;
+use App\Services\LabulImportService;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -22,7 +23,8 @@ class CutiController extends Controller
 
     public function __construct(
         private CutiRuleService $ruleService,
-        private FinalScheduleImportService $finalScheduleImportService
+        private FinalScheduleImportService $finalScheduleImportService,
+        private LabulImportService $labulService
     ) {
     }
 
@@ -87,7 +89,12 @@ class CutiController extends Controller
             'start_date'          => $nextMonthStart->format('Y-m-d'),
             'end_date'            => $nextMonthEnd->format('Y-m-d'),
             'label'               => ($monthNamesId[(int)$nextMonthStart->month] ?? '') . ' ' . $nextMonthStart->year,
+            'current_year'        => (int)$nowWib->year,
+            'current_month'       => (int)$nowWib->month,
             'current_month_label' => ($monthNamesId[(int)$nowWib->month] ?? '') . ' ' . $nowWib->year,
+            'current_month_start' => $nowWib->copy()->startOfMonth()->format('Y-m-d'),
+            'current_month_end'   => $nowWib->copy()->endOfMonth()->format('Y-m-d'),
+            'today_wib'           => $nowWib->format('Y-m-d'),
             'current_day_wib'     => $window['today_day'],
             'window_start_day'    => $window['start_day'],
             'window_end_day'      => $window['end_day'],
@@ -573,6 +580,7 @@ class CutiController extends Controller
             ],
             'tahun'             => $tahun,
             'submission_period' => $this->getSubmissionPeriodWib(),
+            'latest_labul'      => $this->labulService->getLatestLabulSummary(),
             'rules'             => $rules,
             'ineligible_nakers' => $ineligibleList,
             'my_kuota'          => $myKuota ? $this->ruleService->decorateKuotaForApi($myKuota, $rules) : null,
@@ -649,9 +657,16 @@ class CutiController extends Controller
 
         $requests = $query->orderBy('created_at', 'desc')->paginate($perPage);
 
-        // Status counts for badge counters
+        // Status counts for badge counters (mengikuti filter CTD atau non-CTD agar badge akurat)
         $countsQuery = CutiRequest::query();
-        if ($excludeCtd) {
+        $filterType = strtoupper(trim((string)$request->input('request_type', '')));
+        if ($filterType === 'CTD') {
+            $countsQuery->where('request_type', 'CTD');
+        } elseif ($filterType === 'CTSK') {
+            $countsQuery->whereIn('request_type', self::CTSK_TYPES);
+        } elseif ($filterType !== '') {
+            $countsQuery->where('request_type', $filterType);
+        } elseif ($excludeCtd) {
             $countsQuery->where('request_type', '!=', 'CTD');
         }
         if (!$isManager || $mineOnly) {
@@ -664,13 +679,25 @@ class CutiController extends Controller
         }
         $allReqs = $countsQuery->get();
 
+        $ctdPendingQuery = CutiRequest::where('request_type', 'CTD')->where('status', 'PENDING');
+        if (!$isManager || $mineOnly) {
+            $ctdPendingQuery->where(function ($q) use ($user, $norm) {
+                $q->where('user_id', $user->id);
+                if ($norm !== '') {
+                    $q->orWhereRaw('LOWER(TRIM(nama)) = ?', [$norm]);
+                }
+            });
+        }
+        $ctdPendingCount = $ctdPendingQuery->count();
+
         return response()->json([
-            'data'         => $requests->items(),
-            'current_page' => $requests->currentPage(),
-            'last_page'    => $requests->lastPage(),
-            'total'        => $requests->total(),
-            'per_page'     => $requests->perPage(),
-            'counts'       => [
+            'data'              => $requests->items(),
+            'current_page'      => $requests->currentPage(),
+            'last_page'         => $requests->lastPage(),
+            'total'             => $requests->total(),
+            'per_page'          => $requests->perPage(),
+            'ctd_pending_count' => $ctdPendingCount,
+            'counts'            => [
                 'pending'         => $allReqs->where('status', 'PENDING')->count(),
                 'approved_sesuai' => $allReqs->where('status', 'APPROVED_SESUAI')->count(),
                 'approved_switch' => $allReqs->where('status', 'APPROVED_SWITCH')->count(),
@@ -694,7 +721,7 @@ class CutiController extends Controller
                 'nama'                         => ['required', 'string', 'max:255'],
                 'layanan'                      => ['nullable', 'string', 'max:255'],
                 'alasan'                       => ['required', 'string', 'max:1000'],
-                'items'                        => ['required', 'array', 'min:1', 'max:10'],
+                'items'                        => ['required', 'array', 'min:1', 'max:4'],
                 'items.*.request_type'         => ['required', 'string', 'in:' . implode(',', self::AGENT_SUBMISSION_TYPES)],
                 'items.*.start_date'           => ['required', 'date'],
                 'items.*.end_date'             => ['required', 'date', 'after_or_equal:items.*.start_date'],
@@ -757,6 +784,7 @@ class CutiController extends Controller
 
         $preparedItems = [];
         $seenDatesInSubmission = [];
+        $seenTypesInSubmission = [];
         $newCutiDaysByYear = [];
         $kuotaCacheByYear = [];
         $evalCacheByYear = [];
@@ -764,6 +792,14 @@ class CutiController extends Controller
 
         foreach ($rawItems as $rawItem) {
             $reqType = (string)$rawItem['request_type'];
+            $typeLabel = $this->getRequestTypeLabelId($reqType);
+
+            if (isset($seenTypesInSubmission[$reqType])) {
+                return response()->json([
+                    'message' => "Jenis permohonan {$typeLabel} tidak boleh dipilih lebih dari satu kali dalam pengajuan yang sama."
+                ], 422);
+            }
+            $seenTypesInSubmission[$reqType] = true;
             $dates = $rawItem['dates_requested'] ?? null;
             if (empty($dates)) {
                 $start = Carbon::parse($rawItem['start_date']);
@@ -795,6 +831,19 @@ class CutiController extends Controller
             } elseif (empty($dates)) {
                 return response()->json([
                     'message' => 'Minimal harus terdapat 1 tanggal pengajuan.',
+                ], 422);
+            }
+
+            $maxTypeDays = match ($reqType) {
+                'REQ_OFF', 'CUTI_TAHUNAN' => 2,
+                'CTSK_MENIKAH' => 5,
+                'CTSK_MELAHIRKAN' => 90,
+                default => 2,
+            };
+            if (count($dates) > $maxTypeDays) {
+                $unit = $this->isCtskType($reqType) ? 'hari kalender' : 'tanggal';
+                return response()->json([
+                    'message' => "{$typeLabel} maksimal {$maxTypeDays} {$unit} dalam satu pengajuan."
                 ], 422);
             }
 
@@ -848,10 +897,61 @@ class CutiController extends Controller
                 }
             }
 
+            // Batasi total tanggal aktif REQ_OFF & CUTI_TAHUNAN maksimal 2 tanggal per periode bulan
+            if (in_array($reqType, ['REQ_OFF', 'CUTI_TAHUNAN'], true)) {
+                $existingSameTypeReqs = CutiRequest::where('request_type', $reqType)
+                    ->whereIn('status', ['PENDING', 'APPROVED_SESUAI', 'APPROVED_SWITCH'])
+                    ->where(function ($q) use ($kuota, $normNama) {
+                        if ($kuota->user_id) {
+                            $q->where('user_id', $kuota->user_id);
+                            if ($normNama !== '') {
+                                $q->orWhereRaw('LOWER(TRIM(nama)) = ?', [$normNama]);
+                            }
+                        } elseif ($normNama !== '') {
+                            $q->whereRaw('LOWER(TRIM(nama)) = ?', [$normNama]);
+                        }
+                    })
+                    ->whereDate('start_date', '<=', $period['end_date'])
+                    ->whereDate('end_date', '>=', $period['start_date'])
+                    ->get();
+
+                $existingTypeDates = [];
+                foreach ($existingSameTypeReqs as $exReq) {
+                    foreach ($this->extractRequestDates($exReq, true) as $exDate) {
+                        if ($exDate >= $period['start_date'] && $exDate <= $period['end_date']) {
+                            $existingTypeDates[$exDate] = true;
+                        }
+                    }
+                }
+
+                if ((count($existingTypeDates) + count($dates)) > 2) {
+                    $alreadyCount = count($existingTypeDates);
+                    return response()->json([
+                        'message' => "Batas pengajuan {$typeLabel} pada periode {$period['label']} maksimal 2 tanggal (saat ini sudah terdapat {$alreadyCount} tanggal aktif)."
+                    ], 422);
+                }
+            }
+
             // Cek kelayakan masa kerja minimal (default 1 tahun / 12 bulan) untuk tipe yang memotong kuota tahunan
             if ($this->isQuotaCutiType($reqType) && !$eval['eligible']) {
                 return response()->json([
                     'message' => "Naker {$kuota->nama} belum memenuhi syarat minimal masa kerja {$rules['min_tenure_months']} bulan (1 tahun) untuk mengajukan cuti ({$eval['reason']})."
+                ], 422);
+            }
+
+            $latestLabul = $this->labulService->findLatestEntryBeforePeriod(
+                $kuota->nama,
+                $kuota->user_id,
+                (int)$period['year'],
+                (int)$period['month']
+            );
+            $effectiveKhd = round((float)($latestLabul?->kehadiran_pct ?? $kuota->kehadiran_pct ?? 100.0), 2);
+            $effectiveKtp = round((float)($latestLabul?->ketepatan_hadir_pct ?? $kuota->ketepatan_hadir_pct ?? 100.0), 2);
+            $effectiveLate = (int)($latestLabul?->total_late_minutes ?? $kuota->total_late_minutes ?? 0);
+
+            if ($reqType === 'REQ_OFF' && ($effectiveKhd < 100.0 || $effectiveKtp < 100.0)) {
+                return response()->json([
+                    'message' => "Pengajuan Request OFF tidak dapat diproses karena Kehadiran ({$effectiveKhd}%) dan Ketepatan Hadir ({$effectiveKtp}%) harus 100%. Anda hanya dapat mengajukan Cuti.",
                 ], 422);
             }
 
@@ -932,12 +1032,15 @@ class CutiController extends Controller
             }
 
             $preparedItems[] = [
-                'kuota'        => $kuota,
-                'request_type' => $reqType,
-                'start_date'   => $startDate,
-                'end_date'     => $endDate,
-                'dates'        => $dates,
-                'total_days'   => $totalDays,
+                'kuota'               => $kuota,
+                'request_type'        => $reqType,
+                'start_date'          => $startDate,
+                'end_date'            => $endDate,
+                'dates'               => $dates,
+                'total_days'          => $totalDays,
+                'kehadiran_pct'       => $effectiveKhd,
+                'ketepatan_hadir_pct' => $effectiveKtp,
+                'late_minutes'        => $effectiveLate,
             ];
         }
 
@@ -956,9 +1059,9 @@ class CutiController extends Controller
                     'dates_approved'      => null,
                     'total_days'          => $item['total_days'],
                     'alasan'              => $request->input('alasan'),
-                    'kehadiran_pct'       => $kuota->kehadiran_pct ?? 100.00,
-                    'ketepatan_hadir_pct' => $kuota->ketepatan_hadir_pct ?? 100.00,
-                    'late_minutes'        => $kuota->total_late_minutes ?? 0,
+                    'kehadiran_pct'       => $item['kehadiran_pct'],
+                    'ketepatan_hadir_pct' => $item['ketepatan_hadir_pct'],
+                    'late_minutes'        => $item['late_minutes'],
                     'status'              => 'PENDING',
                 ]);
             }
@@ -1076,10 +1179,12 @@ class CutiController extends Controller
 
         $action = $request->input('action');
 
+        $finalSync = null;
         DB::beginTransaction();
         try {
             $wasApproved = in_array($cutiRequest->status, ['APPROVED_SESUAI', 'APPROVED_SWITCH']);
             $prevDates = $wasApproved ? $this->extractRequestDates($cutiRequest, true) : [];
+            $prevCompanyNotes = (string)($cutiRequest->company_notes ?? '');
 
             if ($action === 'APPROVE_SESUAI') {
                 $cutiRequest->status = 'APPROVED_SESUAI';
@@ -1140,21 +1245,62 @@ class CutiController extends Controller
                 return response()->json(['message' => $transitionError], 422);
             }
 
+            if ($cutiRequest->request_type === 'CTD') {
+                if (!$wasApproved && $isNowApproved) {
+                    foreach ($newDates as $ctdDate) {
+                        $finalSync = $this->finalScheduleImportService->applyShiftCodeOverrideForNaker(
+                            (string)$cutiRequest->nama,
+                            $cutiRequest->user_id,
+                            (string)$ctdDate,
+                            'CTD'
+                        );
+                    }
+                    if (!empty($finalSync['updated'])) {
+                        $cutiRequest->company_notes = '[FINAL_PREV_SHIFT:' . ($finalSync['previous_code'] ?? '') . ']';
+                        $cutiRequest->save();
+                    }
+                } elseif ($wasApproved && !$isNowApproved) {
+                    $prevFinalCode = null;
+                    if (preg_match('/\[FINAL_PREV_SHIFT:([^\]]*)\]/', $prevCompanyNotes, $mPrev)) {
+                        $prevFinalCode = trim((string)$mPrev[1]);
+                    }
+                    foreach ($prevDates as $ctdDate) {
+                        $this->finalScheduleImportService->revertCtdOnFinalScheduleEntries(
+                            (string)$cutiRequest->nama,
+                            $cutiRequest->user_id,
+                            (string)$ctdDate,
+                            $prevFinalCode
+                        );
+                    }
+                }
+            }
+
             DB::commit();
         } catch (\Throwable $e) {
             DB::rollBack();
             return response()->json(['message' => 'Gagal memproses validasi: ' . $e->getMessage()], 422);
         }
 
-        $msg = match ($action) {
-            'APPROVE_SESUAI' => "Permohonan cuti {$cutiRequest->nama} berhasil disetujui sesuai tanggal yang diajukan.",
-            'APPROVE_SWITCH' => "Jadwal cuti {$cutiRequest->nama} berhasil ditetapkan dengan penyesuaian switch tanggal oleh Desk Control.",
-            'REJECT'         => "Permohonan cuti {$cutiRequest->nama} telah ditolak dan kuota terkait disesuaikan kembali.",
-        };
+        if ($cutiRequest->request_type === 'CTD') {
+            if ($isNowApproved) {
+                $msg = !empty($finalSync['updated'])
+                    ? "Pengajuan CTD {$cutiRequest->nama} berhasil disetujui. Kuota cuti terpotong {$cutiRequest->total_days} hari dan Jadwal Bulanan otomatis diubah menjadi CTD."
+                    : "Pengajuan CTD {$cutiRequest->nama} berhasil disetujui. Kuota cuti terpotong {$cutiRequest->total_days} hari (akan otomatis tampil di Jadwal Bulanan saat Jadwal Final tersedia).";
+            } else {
+                $msg = "Pengajuan CTD {$cutiRequest->nama} telah ditolak oleh Desk Control (kuota cuti tidak dipotong).";
+            }
+        } else {
+            $msg = match ($action) {
+                'APPROVE_SESUAI' => "Permohonan cuti {$cutiRequest->nama} berhasil disetujui sesuai tanggal yang diajukan.",
+                'APPROVE_SWITCH' => "Jadwal cuti {$cutiRequest->nama} berhasil ditetapkan dengan penyesuaian switch tanggal oleh Desk Control.",
+                'REJECT'         => "Permohonan cuti {$cutiRequest->nama} telah ditolak dan kuota terkait disesuaikan kembali.",
+            };
+        }
 
         return response()->json([
-            'message' => $msg,
-            'data'    => $cutiRequest,
+            'message'                => $msg,
+            'data'                   => $cutiRequest,
+            'final_schedule_updated' => !empty($finalSync['updated']),
         ]);
     }
 
@@ -1259,43 +1405,75 @@ class CutiController extends Controller
     }
 
     /**
-     * Input Cuti Mendadak (CTD) - Langsung memotong jatah cuti tahunan (Alur 4).
+     * Pengajuan / Pencatatan Cuti Mendadak (CTD) hari-H duty:
+     * - Agent/TS mengajukan untuk akun sendiri (khusus tanggal di bulan berjalan WIB) -> status PENDING menunggu ACC DC.
+     * - Saat di-ACC DC, kuota tahunan otomatis terpotong 1 hari dan Jadwal Bulanan berubah menjadi CTD.
      */
     public function storeCtd(Request $request): JsonResponse
     {
         $currentUser = $request->user();
-        if (!$this->isCutiManager($currentUser)) {
-            return response()->json(['message' => 'Hanya petugas Desk Control (DC), SPV, atau Admin yang berhak mencatat CTD.'], 403);
-        }
+        $isManager = $this->isCutiManager($currentUser);
 
         $request->validate([
-            'nama'       => ['required', 'string', 'max:255'],
-            'tanggal'    => ['required', 'date'],
-            'alasan'     => ['required', 'string', 'max:500'],
-            'layanan'    => ['nullable', 'string', 'max:255'],
+            'nama'    => [$isManager ? 'required' : 'nullable', 'string', 'max:255'],
+            'tanggal' => ['required', 'date'],
+            'alasan'  => ['required', 'string', 'max:500'],
+            'layanan' => ['nullable', 'string', 'max:255'],
         ]);
 
-        $namaInput = trim($request->input('nama'));
-        $tanggal = $request->input('tanggal');
-        $alasan = $request->input('alasan');
-        $targetYear = (int)Carbon::parse($tanggal)->year;
+        $namaInput = trim((string)$request->input('nama', ''));
+        $normCurrent = $this->normalizeName($currentUser->name);
+
+        if (!$isManager && $namaInput !== '' && $this->normalizeName($namaInput) !== $normCurrent) {
+            return response()->json([
+                'message' => 'Hanya petugas Desk Control (DC) yang dapat mencatat CTD atas nama naker lain. Anda hanya dapat mengajukan CTD untuk akun sendiri.',
+            ], 403);
+        }
+
+        if (!$isManager) {
+            $namaInput = trim($currentUser->name);
+        }
+
+        $tanggalCarbon = Carbon::parse($request->input('tanggal'), 'Asia/Jakarta');
+        $tanggal = $tanggalCarbon->format('Y-m-d');
+        $alasan = trim((string)$request->input('alasan'));
+        $targetYear = (int)$tanggalCarbon->year;
+
+        // Untuk Agent/Naker: tanggal CTD khusus bulan berjalan WIB (karena insidental hari-H)
+        if (!$isManager) {
+            $nowWib = Carbon::now('Asia/Jakarta');
+            $curStart = $nowWib->copy()->startOfMonth()->format('Y-m-d');
+            $curEnd = $nowWib->copy()->endOfMonth()->format('Y-m-d');
+            if ($tanggal < $curStart || $tanggal > $curEnd) {
+                $monthNamesId = [
+                    1 => 'Januari', 2 => 'Februari', 3 => 'Maret', 4 => 'April',
+                    5 => 'Mei', 6 => 'Juni', 7 => 'Juli', 8 => 'Agustus',
+                    9 => 'September', 10 => 'Oktober', 11 => 'November', 12 => 'Desember',
+                ];
+                $curMonthLabel = ($monthNamesId[(int)$nowWib->month] ?? '') . ' ' . $nowWib->year;
+                return response()->json([
+                    'message' => "Tanggal pengajuan CTD hanya berlaku untuk bulan berjalan ({$curMonthLabel}: {$curStart} s/d {$curEnd}).",
+                ], 422);
+            }
+        }
 
         DB::beginTransaction();
         try {
-            $kuota = $this->ensureKuotaForNaker($namaInput, null, $request->input('layanan'), $targetYear);
+            $hintUser = $isManager ? null : $currentUser;
+            $kuota = $this->ensureKuotaForNaker($namaInput, $hintUser, $request->input('layanan'), $targetYear);
             $rules = $this->ruleService->getRules();
             $eval = $this->ruleService->evaluateKuota($kuota, $rules);
             if (!$eval['eligible']) {
                 DB::rollBack();
                 return response()->json([
-                    'message' => "CTD tidak dapat dicatat karena {$kuota->nama} belum memenuhi syarat minimal masa kerja {$rules['min_tenure_months']} bulan ({$eval['reason']})."
+                    'message' => "CTD tidak dapat diajukan karena {$kuota->nama} belum memenuhi syarat minimal masa kerja {$rules['min_tenure_months']} bulan ({$eval['reason']})."
                 ], 422);
             }
 
-            // Cegah pencatatan CTD ganda pada tanggal yang sama (misal double-klik submit)
+            // Cegah pencatatan/pengajuan CTD ganda pada tanggal yang sama
             $normTarget = $this->normalizeName($kuota->nama);
             $existingCtd = CutiRequest::where('request_type', 'CTD')
-                ->whereIn('status', ['APPROVED_SESUAI', 'APPROVED_SWITCH'])
+                ->whereIn('status', ['PENDING', 'APPROVED_SESUAI', 'APPROVED_SWITCH'])
                 ->where(function ($q) use ($kuota, $normTarget) {
                     if ($kuota->user_id) {
                         $q->where('user_id', $kuota->user_id);
@@ -1310,12 +1488,58 @@ class CutiController extends Controller
                 ->whereDate('end_date', '>=', $tanggal)
                 ->get();
             foreach ($existingCtd as $ctdRow) {
-                if (in_array($tanggal, $this->extractRequestDates($ctdRow, true), true)) {
+                $rowDates = !empty($ctdRow->dates_approved)
+                    ? $this->extractRequestDates($ctdRow, true)
+                    : $this->extractRequestDates($ctdRow, false);
+                if (in_array($tanggal, $rowDates, true)) {
                     DB::rollBack();
-                    return response()->json([
-                        'message' => "CTD untuk {$kuota->nama} pada tanggal {$tanggal} sudah tercatat sebelumnya."
-                    ], 422);
+                    $dupNote = $ctdRow->status === 'PENDING'
+                        ? "Pengajuan CTD untuk {$kuota->nama} pada tanggal {$tanggal} sudah ada dan sedang menunggu validasi DC."
+                        : "CTD untuk {$kuota->nama} pada tanggal {$tanggal} sudah tercatat sebelumnya.";
+                    return response()->json(['message' => $dupNote], 422);
                 }
+            }
+
+            $latestLabul = $this->labulService->findLatestEntryBeforePeriod(
+                $kuota->nama,
+                $kuota->user_id,
+                (int)$tanggalCarbon->year,
+                (int)$tanggalCarbon->month
+            );
+            $effectiveKhd = round((float)($latestLabul?->kehadiran_pct ?? $kuota->kehadiran_pct ?? 100.0), 2);
+            $effectiveKtp = round((float)($latestLabul?->ketepatan_hadir_pct ?? $kuota->ketepatan_hadir_pct ?? 100.0), 2);
+            $effectiveLate = (int)($latestLabul?->total_late_minutes ?? $kuota->total_late_minutes ?? 0);
+
+            if (!$isManager) {
+                $createdReq = CutiRequest::create([
+                    'user_id'             => $kuota->user_id ?: $currentUser->id,
+                    'nama'                => $kuota->nama,
+                    'layanan'             => $kuota->layanan,
+                    'request_type'        => 'CTD',
+                    'start_date'          => $tanggal,
+                    'end_date'            => $tanggal,
+                    'dates_requested'     => [$tanggal],
+                    'dates_approved'      => null,
+                    'total_days'          => 1,
+                    'alasan'              => "[CTD - CUTI MENDADAK] " . $alasan,
+                    'kehadiran_pct'       => $effectiveKhd,
+                    'ketepatan_hadir_pct' => $effectiveKtp,
+                    'late_minutes'        => $effectiveLate,
+                    'status'              => 'PENDING',
+                    'switch_notes'        => null,
+                    'company_notes'       => null,
+                    'approved_by'         => null,
+                    'approved_at'         => null,
+                ]);
+
+                DB::commit();
+
+                return response()->json([
+                    'message'                => "Pengajuan CTD untuk {$kuota->nama} tanggal {$tanggal} berhasil dikirim dan menunggu validasi & approval Desk Control (DC). Kuota & Jadwal Bulanan akan otomatis diperbarui setelah di-ACC DC.",
+                    'data'                   => $createdReq,
+                    'pending_approval'       => true,
+                    'final_schedule_updated' => false,
+                ], 201);
             }
 
             $monthDiff = $this->buildMonthCountMap([$tanggal]);
@@ -1330,7 +1554,7 @@ class CutiController extends Controller
             );
 
             // Catat audit CTD ke cuti_requests (insidental hari-H, bukan untuk Jadwal Matriks & Request)
-            CutiRequest::create([
+            $createdReq = CutiRequest::create([
                 'user_id'             => $kuota->user_id ?: $currentUser->id,
                 'nama'                => $kuota->nama,
                 'layanan'             => $kuota->layanan,
@@ -1341,9 +1565,9 @@ class CutiController extends Controller
                 'dates_approved'      => [$tanggal],
                 'total_days'          => 1,
                 'alasan'              => "[CTD - CUTI MENDADAK] " . $alasan,
-                'kehadiran_pct'       => $kuota->kehadiran_pct,
-                'ketepatan_hadir_pct' => $kuota->ketepatan_hadir_pct,
-                'late_minutes'        => $kuota->total_late_minutes,
+                'kehadiran_pct'       => $effectiveKhd,
+                'ketepatan_hadir_pct' => $effectiveKtp,
+                'late_minutes'        => $effectiveLate,
                 'status'              => 'APPROVED_SESUAI',
                 'switch_notes'        => 'CTD insidental hari-H: memotong kuota tahunan & memperbarui Jadwal Bulanan.',
                 'company_notes'       => !empty($finalSync['updated'])
@@ -1366,6 +1590,7 @@ class CutiController extends Controller
         return response()->json([
             'message'                => $msg,
             'data'                   => $kuota,
+            'request'                => $createdReq,
             'final_schedule_updated' => !empty($finalSync['updated']),
             'previous_shift'         => $finalSync['previous_code'] ?? null,
             'final_schedule_title'   => $finalSync['schedule_title'] ?? null,
@@ -2013,6 +2238,7 @@ class CutiController extends Controller
                     'message' => "Naker {$kuota->nama} belum memenuhi syarat minimal masa kerja {$rules['min_tenure_months']} bulan untuk mengambil {$reqType} ({$eval['reason']})."
                 ], 422);
             }
+
             if ($reqType === 'REQ_OFF' && !$eval['eligible'] && !$rules['allow_req_off_below_tenure']) {
                 DB::rollBack();
                 return response()->json([

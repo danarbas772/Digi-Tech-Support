@@ -803,6 +803,17 @@ class CutiRuleService
         $arr['level'] = $this->resolveLevel((string)$kuota->layanan);
         $arr['team_leader'] = $this->resolveTeamLeader($kuota, $user);
 
+        $khdPct = round((float)($kuota->kehadiran_pct ?? 100.0), 2);
+        $ktpPct = round((float)($kuota->ketepatan_hadir_pct ?? 100.0), 2);
+        $eligibleReqOff = ($khdPct >= 100.0 && $ktpPct >= 100.0);
+
+        $arr['kehadiran_pct'] = $khdPct;
+        $arr['ketepatan_hadir_pct'] = $ktpPct;
+        $arr['eligible_req_off'] = $eligibleReqOff;
+        $arr['req_off_ineligible_reason'] = $eligibleReqOff
+            ? null
+            : "Kehadiran ({$khdPct}%) & Ketepatan Hadir ({$ktpPct}%) belum 100% — hanya dapat mengajukan Cuti.";
+
         return $arr;
     }
 

@@ -1,15 +1,22 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import api from '../services/api';
 import { useAuthStore } from '../stores/auth';
 import ActionDialogModal from './ActionDialogModal.vue';
-import {
-  buildMonthWeeksFallback,
-  computeWeeklyDailySummary,
-  computeWeeklyRowCounts,
-  getFinalShiftBadgeClass,
-  getFinalShiftLabel,
-} from '../utils/finalScheduleHelper';
+import AgentWeeklySchedulePanel from './AgentWeeklySchedulePanel.vue';
+
+const props = defineProps({
+  hideTeamMatrixTab: {
+    type: Boolean,
+    default: false,
+  },
+  hideApplyButton: {
+    type: Boolean,
+    default: false,
+  },
+});
+
+const emit = defineEmits(['refreshed']);
 
 const auth = useAuthStore();
 
@@ -80,37 +87,6 @@ const matrixData = ref({
     total_days_off: 0,
   },
   layanans: [],
-});
-
-// State khusus Tab "Matriks Tim" (Jadwal Final resmi yang diupload DC, ditampilkan per minggu)
-const finalMonth = ref(currentMonthDefault);
-const finalYear = ref(currentYearDefault);
-const finalWeekIndex = ref(1);
-const finalSearch = ref('');
-const finalTlFilter = ref('');
-const finalLoading = ref(false);
-const finalLoadedOnce = ref(false);
-const finalPendingWeekSelect = ref(null); // null | 'current' | 'first' | 'last'
-const initialFinalFallback = buildMonthWeeksFallback(currentYearDefault, currentMonthDefault);
-const finalData = ref({
-  has_schedule: false,
-  schedule: null,
-  available_periods: [],
-  month: currentMonthDefault,
-  year: currentYearDefault,
-  month_name: `${monthNamesFullId[currentMonthDefault - 1]} ${currentYearDefault}`,
-  days_in_month: initialFinalFallback.dates.length,
-  dates: initialFinalFallback.dates,
-  weeks: initialFinalFallback.weeks,
-  default_week_index: initialFinalFallback.defaultWeekIndex,
-  user_layanan: auth.userLayanan || '',
-  total_in_layanan: 0,
-  is_layanan_locked: true,
-  my_entry: null,
-  layanans: [],
-  team_leaders: [],
-  shift_codes: [],
-  nakers: [],
 });
 
 const myRequestsList = ref([]);
@@ -187,49 +163,6 @@ const monthOptions = monthNamesFullId.map((label, idx) => ({ value: idx + 1, lab
 const isMatrixCurrentMonth = computed(() => Number(matrixMonth.value) === currentMonthDefault && Number(matrixYear.value) === currentYearDefault);
 const isMatrixNextMonth = computed(() => Number(matrixMonth.value) === Number(submissionPeriod.value.month) && Number(matrixYear.value) === Number(submissionPeriod.value.year));
 
-const isFinalCurrentMonth = computed(() => Number(finalMonth.value) === currentMonthDefault && Number(finalYear.value) === currentYearDefault);
-const isFinalNextMonth = computed(() => Number(finalMonth.value) === Number(submissionPeriod.value.month) && Number(finalYear.value) === Number(submissionPeriod.value.year));
-
-const activeFinalWeek = computed(() => {
-  const weeks = finalData.value?.weeks || [];
-  return weeks.find(w => w.week_index === finalWeekIndex.value) || weeks[0] || null;
-});
-
-const activeFinalWeekDates = computed(() => {
-  const dates = finalData.value?.dates || [];
-  const days = activeFinalWeek.value?.days || [];
-  if (!days.length) return [];
-  const daySet = new Set(days);
-  return dates.filter(d => daySet.has(d.day));
-});
-
-const filteredFinalNakers = computed(() => {
-  let list = finalData.value?.nakers || [];
-  if (finalTlFilter.value) {
-    const tlTarget = finalTlFilter.value.trim().toLowerCase();
-    list = list.filter(nk => (nk.team_leader || '').trim().toLowerCase() === tlTarget);
-  }
-  const q = finalSearch.value.trim().toLowerCase();
-  if (q) {
-    list = list.filter(nk =>
-      (nk.nama || '').toLowerCase().includes(q)
-      || (nk.username_sip || '').toLowerCase().includes(q)
-      || (nk.team_leader || '').toLowerCase().includes(q)
-    );
-  }
-  return list;
-});
-
-const finalWeeklyDailySummary = computed(() => {
-  return computeWeeklyDailySummary(filteredFinalNakers.value, activeFinalWeekDates.value);
-});
-
-const myFinalWeekSummary = computed(() => {
-  const me = finalData.value?.my_entry;
-  if (!me || !activeFinalWeek.value) return null;
-  return computeWeeklyRowCounts(me.days || {}, activeFinalWeek.value.days || []);
-});
-
 const myMatrixRow = computed(() => {
   const nakers = matrixData.value?.nakers || [];
   const targetName = (myKuota.value?.nama || auth.user?.name || '').trim().toLowerCase();
@@ -237,7 +170,96 @@ const myMatrixRow = computed(() => {
   return nakers.find(n => (n.nama || '').trim().toLowerCase() === targetName) || null;
 });
 
+function normalizeLayananMatch(raw) {
+  return String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/^AGENT\s+/i, '')
+    .replace(/\s*\([^)]*\)\s*/g, ' ')
+    .replace(/[^A-Z0-9]/g, '');
+}
+
+const myNormalizedName = computed(() => (myKuota.value?.nama || auth.user?.name || '').trim().toLowerCase());
+
+const myLayananResolved = computed(() => {
+  return myMatrixRow.value?.layanan || myKuota.value?.layanan || auth.userLayanan || '';
+});
+
+const sameLayananNakers = computed(() => {
+  const nakers = matrixData.value?.nakers || [];
+  const myNameKey = myNormalizedName.value;
+  const myLayKey = normalizeLayananMatch(myLayananResolved.value);
+
+  const mapped = nakers
+    .filter((nk) => {
+      const isMe = myNameKey !== '' && (nk.nama || '').trim().toLowerCase() === myNameKey;
+      if (isMe) return true;
+      if (!myLayKey) return false;
+      return normalizeLayananMatch(nk.layanan) === myLayKey;
+    })
+    .map((nk) => ({
+      ...nk,
+      isMe: myNameKey !== '' && (nk.nama || '').trim().toLowerCase() === myNameKey,
+    }));
+
+  if (mapped.length === 0 && myMatrixRow.value) {
+    return [{ ...myMatrixRow.value, isMe: true }];
+  }
+  return mapped;
+});
+
 const selectedCalDay = ref(null);
+const mobileCalPopupOpen = ref(false);
+const agendaScopeFilter = ref('all'); // 'all' | 'mine'
+const cachedPendingLayananCount = ref(null);
+
+const activeCalendarNakers = computed(() => {
+  if (matrixStatus.value === 'PENDING') {
+    return sameLayananNakers.value;
+  }
+  return myMatrixRow.value ? [{ ...myMatrixRow.value, isMe: true }] : [];
+});
+
+const calendarDayEventsMap = computed(() => {
+  const yr = Number(matrixYear.value) || currentYearDefault;
+  const mo = Number(matrixMonth.value) || currentMonthDefault;
+  const daysInMonth = Number(matrixData.value?.days_in_month) || new Date(yr, mo, 0).getDate();
+  const monthShort = monthKeys[mo - 1] || '';
+  const map = {};
+
+  for (const nk of activeCalendarNakers.value) {
+    const rowDays = nk.days || {};
+    for (let day = 1; day <= daysInMonth; day++) {
+      const cell = rowDays[day] || rowDays[String(day)] || null;
+      if (!cell) continue;
+      if (!map[day]) map[day] = [];
+      const dow = new Date(yr, mo - 1, day).getDay();
+      const weekday = weekdayHeadersId[(dow + 6) % 7];
+      map[day].push({
+        key: `${nk.id || nk.nama}-${day}-${cell.request_id || cell.request_type}`,
+        day,
+        weekday,
+        dateLabel: `${day} ${monthShort} ${yr}`,
+        nama: nk.nama,
+        teamLeader: nk.team_leader || '',
+        isMe: Boolean(nk.isMe),
+        cell,
+        symbol: getMatrixSymbol(cell),
+        typeLabel: getRequestTypeLabel(cell.request_type),
+        statusText: getCellStatusText(cell),
+        pillClass: getPillClass(cell.request_type, cell.type),
+      });
+    }
+  }
+
+  for (const dayKey of Object.keys(map)) {
+    map[dayKey].sort((a, b) => {
+      if (a.isMe !== b.isMe) return a.isMe ? -1 : 1;
+      return String(a.nama || '').localeCompare(String(b.nama || ''), 'id');
+    });
+  }
+  return map;
+});
 
 const personalCalendarCells = computed(() => {
   const yr = Number(matrixYear.value) || currentYearDefault;
@@ -246,7 +268,7 @@ const personalCalendarCells = computed(() => {
   const prevMonthDays = new Date(yr, mo - 1, 0).getDate();
   const firstDow = new Date(yr, mo - 1, 1).getDay();
   const leadingBlanks = (firstDow + 6) % 7;
-  const rowDays = myMatrixRow.value?.days || {};
+  const eventsMap = calendarDayEventsMap.value;
   const todayY = nowDate.getFullYear();
   const todayM = nowDate.getMonth() + 1;
   const todayD = nowDate.getDate();
@@ -263,14 +285,20 @@ const personalCalendarCells = computed(() => {
 
   for (let day = 1; day <= daysInMonth; day++) {
     const dow = new Date(yr, mo - 1, day).getDay();
-    const cell = rowDays[day] || null;
+    const events = eventsMap[day] || [];
+    const primaryEvent = events[0] || null;
+    const hasMyEvent = events.some(e => e.isMe);
+    const categories = Array.from(new Set(events.map(e => e.symbol)));
     cells.push({
       outOfMonth: false,
       key: `${yr}-${mo}-${day}`,
       day,
       isToday: yr === todayY && mo === todayM && day === todayD,
       isWeekend: dow === 0 || dow === 6,
-      cell,
+      cell: primaryEvent?.cell || null,
+      events,
+      hasMyEvent,
+      categories,
     });
   }
 
@@ -286,30 +314,94 @@ const personalCalendarCells = computed(() => {
 });
 
 const myMonthEvents = computed(() => {
+  const eventsMap = calendarDayEventsMap.value;
+  const all = [];
+  const sortedDays = Object.keys(eventsMap).map(Number).sort((a, b) => a - b);
+  for (const d of sortedDays) {
+    all.push(...(eventsMap[d] || []));
+  }
+  return all;
+});
+
+const agendaVisibleEvents = computed(() => {
+  let list = myMonthEvents.value;
+  if (selectedCalCell.value) {
+    list = list.filter(ev => ev.day === selectedCalCell.value.day);
+  } else if (matrixStatus.value === 'PENDING' && agendaScopeFilter.value === 'mine') {
+    list = list.filter(ev => ev.isMe);
+  }
+  return list;
+});
+
+const activeCalendarTotals = computed(() => {
+  const counts = { l: 0, cuti: 0, ctd: 0, ctsk: 0 };
+  for (const ev of myMonthEvents.value) {
+    if (ev.symbol === 'L') counts.l++;
+    else if (ev.symbol === 'CTD') counts.ctd++;
+    else if (ev.symbol === 'CTSK') counts.ctsk++;
+    else counts.cuti++;
+  }
+  return counts;
+});
+
+const activeScheduledDayCount = computed(() => Object.keys(calendarDayEventsMap.value).length);
+
+function countSameLayananPendingRequests() {
+  const reqIds = new Set();
+  let dayFallback = 0;
+  for (const nk of sameLayananNakers.value) {
+    for (const req of (nk.requests || [])) {
+      if (req.id) reqIds.add(req.id);
+    }
+    dayFallback += Object.values(nk.days || {}).filter(Boolean).length;
+  }
+  return reqIds.size > 0 ? reqIds.size : dayFallback;
+}
+
+watch(
+  [sameLayananNakers, () => matrixStatus.value, () => matrixLoading.value],
+  ([, status, loading]) => {
+    if (status === 'PENDING' && !loading) {
+      cachedPendingLayananCount.value = countSameLayananPendingRequests();
+    }
+  }
+);
+
+const sameLayananPendingBadgeCount = computed(() => {
+  if (matrixStatus.value === 'PENDING') {
+    return countSameLayananPendingRequests();
+  }
+  if (cachedPendingLayananCount.value !== null) {
+    return cachedPendingLayananCount.value;
+  }
+  return matrixData.value.summary?.total_pending || 0;
+});
+
+const selectedPopupFullDateLabel = computed(() => {
+  if (!selectedCalCell.value) return '';
   const yr = Number(matrixYear.value) || currentYearDefault;
   const mo = Number(matrixMonth.value) || currentMonthDefault;
-  const rowDays = myMatrixRow.value?.days || {};
-  const monthShort = monthKeys[mo - 1] || '';
-  return Object.keys(rowDays)
-    .map(k => Number(k))
-    .filter(day => day > 0 && rowDays[day])
-    .sort((a, b) => a - b)
-    .map(day => {
-      const cell = rowDays[day];
-      const dow = new Date(yr, mo - 1, day).getDay();
-      const weekday = weekdayHeadersId[(dow + 6) % 7];
-      return {
-        day,
-        weekday,
-        dateLabel: `${day} ${monthShort} ${yr}`,
-        cell,
-        symbol: getMatrixSymbol(cell),
-        typeLabel: getRequestTypeLabel(cell.request_type),
-        statusText: getCellStatusText(cell),
-        pillClass: getPillClass(cell.request_type, cell.type),
-      };
-    });
+  const d = new Date(yr, mo - 1, selectedCalCell.value.day);
+  return d.toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 });
+
+function handleCalendarDayClick(item) {
+  if (!item || item.outOfMonth) return;
+  const isMobileViewport = typeof window !== 'undefined' && window.innerWidth <= 960;
+  if (isMobileViewport) {
+    selectedCalDay.value = item.day;
+    mobileCalPopupOpen.value = true;
+    return;
+  }
+  selectedCalDay.value = selectedCalDay.value === item.day ? null : item.day;
+}
+
+function formatCalendarCellTitle(item) {
+  if (!item || item.outOfMonth || !item.events?.length) return '';
+  return item.events
+    .map(ev => `${ev.nama} (${ev.symbol}): ${ev.typeLabel} • ${ev.statusText}`)
+    .join('\n');
+}
 
 const selectedCalCell = computed(() => {
   if (!selectedCalDay.value) return null;
@@ -428,11 +520,15 @@ function onMatrixLayananChange() {
 
 function onPeriodChanged() {
   selectedCalDay.value = null;
+  mobileCalPopupOpen.value = false;
+  cachedPendingLayananCount.value = null;
   fetchScheduleMatrix();
 }
 
 function prevMonth() {
   selectedCalDay.value = null;
+  mobileCalPopupOpen.value = false;
+  cachedPendingLayananCount.value = null;
   if (matrixMonth.value <= 1) {
     matrixMonth.value = 12;
     matrixYear.value -= 1;
@@ -444,6 +540,8 @@ function prevMonth() {
 
 function nextMonth() {
   selectedCalDay.value = null;
+  mobileCalPopupOpen.value = false;
+  cachedPendingLayananCount.value = null;
   if (matrixMonth.value >= 12) {
     matrixMonth.value = 1;
     matrixYear.value += 1;
@@ -455,6 +553,8 @@ function nextMonth() {
 
 function jumpToCurrentMonth() {
   selectedCalDay.value = null;
+  mobileCalPopupOpen.value = false;
+  cachedPendingLayananCount.value = null;
   matrixMonth.value = currentMonthDefault;
   matrixYear.value = currentYearDefault;
   fetchScheduleMatrix();
@@ -462,123 +562,18 @@ function jumpToCurrentMonth() {
 
 function jumpToNextMonth() {
   selectedCalDay.value = null;
+  mobileCalPopupOpen.value = false;
+  cachedPendingLayananCount.value = null;
   matrixMonth.value = Number(submissionPeriod.value.month);
   matrixYear.value = Number(submissionPeriod.value.year);
   fetchScheduleMatrix();
 }
 
-async function fetchFinalTeamMatrix({ auto = false, weekMode = 'default' } = {}) {
-  finalLoading.value = true;
-  try {
-    const params = {
-      month: finalMonth.value,
-      year: finalYear.value,
-      auto: auto ? 1 : 0,
-    };
-    const { data } = await api.get('/cuti/final-schedules/matrix', { params });
-    if (data) {
-      finalData.value = data;
-      finalLoadedOnce.value = true;
-      if (data.month) finalMonth.value = Number(data.month);
-      if (data.year) finalYear.value = Number(data.year);
-
-      const weeks = data.weeks || [];
-      if (weekMode === 'last' && weeks.length > 0) {
-        finalWeekIndex.value = weeks[weeks.length - 1].week_index;
-      } else if (weekMode === 'first') {
-        finalWeekIndex.value = 1;
-      } else {
-        finalWeekIndex.value = Number(data.default_week_index) || 1;
-      }
-      finalTlFilter.value = '';
-    }
-  } catch (err) {
-    console.error('Failed to load final team schedule matrix:', err);
-  } finally {
-    finalLoading.value = false;
-    finalPendingWeekSelect.value = null;
-  }
-}
-
-function openTeamMatrixTab() {
-  scheduleViewTab.value = 'matrix';
-  if (!finalLoadedOnce.value) {
-    fetchFinalTeamMatrix({ auto: true });
-  }
-}
-
-function onFinalPeriodChanged() {
-  fetchFinalTeamMatrix({ auto: false, weekMode: 'default' });
-}
-
-function prevFinalMonth(weekMode = 'default') {
-  if (finalMonth.value <= 1) {
-    finalMonth.value = 12;
-    finalYear.value -= 1;
-  } else {
-    finalMonth.value -= 1;
-  }
-  fetchFinalTeamMatrix({ auto: false, weekMode });
-}
-
-function nextFinalMonth(weekMode = 'default') {
-  if (finalMonth.value >= 12) {
-    finalMonth.value = 1;
-    finalYear.value += 1;
-  } else {
-    finalMonth.value += 1;
-  }
-  fetchFinalTeamMatrix({ auto: false, weekMode });
-}
-
-function jumpToFinalCurrentMonth() {
-  finalMonth.value = currentMonthDefault;
-  finalYear.value = currentYearDefault;
-  fetchFinalTeamMatrix({ auto: false, weekMode: 'default' });
-}
-
-function jumpToFinalNextMonth() {
-  finalMonth.value = Number(submissionPeriod.value.month);
-  finalYear.value = Number(submissionPeriod.value.year);
-  fetchFinalTeamMatrix({ auto: false, weekMode: 'first' });
-}
-
-function jumpToUploadedPeriod(period) {
-  if (!period) return;
-  finalMonth.value = Number(period.bulan);
-  finalYear.value = Number(period.tahun);
-  fetchFinalTeamMatrix({ auto: false, weekMode: 'default' });
-}
-
-function selectPrevWeek() {
-  const weeks = finalData.value?.weeks || [];
-  if (finalWeekIndex.value > 1) {
-    finalWeekIndex.value -= 1;
-    return;
-  }
-  if (weeks.length > 0) {
-    prevFinalMonth('last');
-  }
-}
-
-function selectNextWeek() {
-  const weeks = finalData.value?.weeks || [];
-  if (finalWeekIndex.value < weeks.length) {
-    finalWeekIndex.value += 1;
-    return;
-  }
-  nextFinalMonth('first');
-}
-
-function jumpToCurrentWeek() {
-  jumpToFinalCurrentMonth();
-}
-
 function refreshAll() {
   fetchMyCutiRekap();
   fetchScheduleMatrix();
-  fetchFinalTeamMatrix({ auto: !finalLoadedOnce.value });
   fetchMyRequests();
+  emit('refreshed');
 }
 
 onMounted(() => {
@@ -638,7 +633,7 @@ onMounted(() => {
           ↻ {{ loadingRekap || matrixLoading ? 'Memuat...' : 'Refresh' }}
         </button>
 
-        <RouterLink to="/digi-dc" class="ncd-btn-apply">
+        <RouterLink v-if="!hideApplyButton" to="/digi-dc" class="ncd-btn-apply">
           + Ajukan Cuti / OFF
         </RouterLink>
       </div>
@@ -705,10 +700,11 @@ onMounted(() => {
             🗓️ Jadwal Saya
           </button>
           <button
+            v-if="!hideTeamMatrixTab"
             type="button"
             class="ncd-view-btn"
             :class="{ active: scheduleViewTab === 'matrix' }"
-            @click="openTeamMatrixTab"
+            @click="scheduleViewTab = 'matrix'"
           >
             📊 Matriks Tim
           </button>
@@ -754,39 +750,6 @@ onMounted(() => {
             Bulan Depan
           </button>
         </div>
-
-        <!-- Navigasi Bulan untuk Matriks Tim (Jadwal Final DC) -->
-        <div v-else-if="scheduleViewTab === 'matrix'" class="ncd-month-controls">
-          <button type="button" class="ncd-nav-btn" @click="prevFinalMonth('default')" title="Bulan Sebelumnya">&larr;</button>
-          <select v-model="finalMonth" @change="onFinalPeriodChanged" class="ncd-select-sm">
-            <option v-for="m in monthOptions" :key="'fm-' + m.value" :value="m.value">{{ m.label }}</option>
-          </select>
-          <input
-            v-model.number="finalYear"
-            @change="onFinalPeriodChanged"
-            type="number"
-            min="2020"
-            max="2050"
-            class="ncd-year-input"
-          />
-          <button type="button" class="ncd-nav-btn" @click="nextFinalMonth('default')" title="Bulan Berikutnya">&rarr;</button>
-          <button
-            type="button"
-            class="ncd-quick-btn"
-            :class="{ active: isFinalCurrentMonth }"
-            @click="jumpToFinalCurrentMonth"
-          >
-            Bulan Ini
-          </button>
-          <button
-            type="button"
-            class="ncd-quick-btn"
-            :class="{ active: isFinalNextMonth }"
-            @click="jumpToFinalNextMonth"
-          >
-            Bulan Depan
-          </button>
-        </div>
       </div>
 
       <!-- Filter Status Jadwal (Khusus tab Jadwal Saya) -->
@@ -796,48 +759,25 @@ onMounted(() => {
             type="button"
             class="ncd-st-btn"
             :class="{ active: matrixStatus === 'PENDING' }"
-            @click="matrixStatus = 'PENDING'; fetchScheduleMatrix();"
+            @click="matrixStatus = 'PENDING'; selectedCalDay = null; mobileCalPopupOpen = false; fetchScheduleMatrix();"
           >
-            ⏳ Pengajuan Agent ({{ matrixData.summary?.total_pending || 0 }})
+            ⏳ Pengajuan Agent ({{ sameLayananPendingBadgeCount }})
           </button>
           <button
             type="button"
             class="ncd-st-btn"
             :class="{ active: matrixStatus !== 'PENDING' }"
-            @click="matrixStatus = 'FORECAST'; fetchScheduleMatrix();"
+            @click="matrixStatus = 'FORECAST'; selectedCalDay = null; mobileCalPopupOpen = false; fetchScheduleMatrix();"
           >
             ✅ Jadwal ACC DC ({{ matrixData.summary?.total_forecast || 0 }})
           </button>
         </div>
 
         <div class="ncd-self-totals">
-          <span class="st-pill st-l">OFF (L): <strong>{{ myMatrixRow?.total_l || 0 }}</strong></span>
-          <span class="st-pill st-cuti">CUTI: <strong>{{ myMatrixRow?.total_cuti || 0 }}</strong></span>
-          <span class="st-pill st-ctd">CTD: <strong>{{ myMatrixRow?.total_ctd || 0 }}</strong></span>
-          <span class="st-pill st-ctsk">CTSK: <strong>{{ myMatrixRow?.total_ctsk || 0 }}</strong></span>
-        </div>
-      </div>
-
-      <!-- Info Bar Jadwal Final (Khusus tab Matriks Tim) -->
-      <div v-else-if="scheduleViewTab === 'matrix'" class="ncd-status-bar">
-        <div class="ncd-final-meta-group">
-          <span class="ncd-final-badge">📅 Jadwal Final DC</span>
-          <span class="ncd-layanan-chip">
-            Layanan: <strong>{{ finalData.user_layanan || auth.userLayanan || '-' }}</strong>
-            <template v-if="finalData.has_schedule"> ({{ finalData.total_in_layanan || 0 }} Naker)</template>
-          </span>
-          <span v-if="finalData.schedule" class="ncd-final-doc-note" :title="finalData.schedule.original_filename">
-            {{ finalData.schedule.title }}
-          </span>
-        </div>
-
-        <div class="ncd-legend-mini">
-          <span class="leg-chip leg-shift">A–P / X: Shift</span>
-          <span class="leg-chip leg-tr">TR: Training</span>
-          <span class="leg-chip leg-l">L: OFF</span>
-          <span class="leg-chip leg-cuti">CUTI</span>
-          <span class="leg-chip leg-ctd">CTD</span>
-          <span class="leg-chip leg-ctsk">CTSK</span>
+          <span class="st-pill st-l">OFF (L): <strong>{{ activeCalendarTotals.l }}</strong></span>
+          <span class="st-pill st-cuti">CUTI: <strong>{{ activeCalendarTotals.cuti }}</strong></span>
+          <span class="st-pill st-ctd">CTD: <strong>{{ activeCalendarTotals.ctd }}</strong></span>
+          <span class="st-pill st-ctsk">CTSK: <strong>{{ activeCalendarTotals.ctsk }}</strong></span>
         </div>
       </div>
 
@@ -849,8 +789,13 @@ onMounted(() => {
           <div class="ncd-cal-panel">
             <div class="ncd-cal-panel-head">
               <span class="cal-panel-title">{{ monthNamesFullId[matrixMonth - 1] }} {{ matrixYear }}</span>
-              <span class="cal-panel-count" :class="{ 'has-items': myMonthEvents.length > 0 }">
-                {{ myMonthEvents.length > 0 ? `${myMonthEvents.length} Hari Terjadwal` : '0 Jadwal' }}
+              <span class="cal-panel-count" :class="{ 'has-items': activeScheduledDayCount > 0 }">
+                <template v-if="matrixStatus === 'PENDING'">
+                  {{ activeScheduledDayCount > 0 ? `${activeScheduledDayCount} Tgl • ${myMonthEvents.length} Req` : '0 Pengajuan' }}
+                </template>
+                <template v-else>
+                  {{ myMonthEvents.length > 0 ? `${myMonthEvents.length} Hari Terjadwal` : '0 Jadwal' }}
+                </template>
               </span>
             </div>
 
@@ -875,19 +820,35 @@ onMounted(() => {
                   'is-weekend': !item.outOfMonth && item.isWeekend,
                   'is-today': !item.outOfMonth && item.isToday,
                   'is-selected': !item.outOfMonth && selectedCalDay === item.day,
-                  'has-event': !item.outOfMonth && !!item.cell
+                  'has-event': !item.outOfMonth && item.events?.length > 0,
+                  'has-my-event': !item.outOfMonth && item.hasMyEvent,
+                  'has-team-only': !item.outOfMonth && item.events?.length > 0 && !item.hasMyEvent
                 }"
-                :title="!item.outOfMonth && item.cell ? `${getRequestTypeLabel(item.cell.request_type)} • ${getCellStatusText(item.cell)}` : ''"
-                @click="!item.outOfMonth && (selectedCalDay = selectedCalDay === item.day ? null : item.day)"
+                :title="formatCalendarCellTitle(item)"
+                @click="handleCalendarDayClick(item)"
               >
+                <span v-if="!item.outOfMonth && item.hasMyEvent" class="cal-me-corner" title="Termasuk pengajuan Anda"></span>
                 <span class="cal-day-num">{{ item.day }}</span>
-                <span
-                  v-if="!item.outOfMonth && item.cell"
-                  class="cal-event-dot"
-                  :class="[getPillClass(item.cell.request_type, item.cell.type), item.cell.company_approved ? 'is-actual' : '']"
-                >
-                  {{ getMatrixSymbol(item.cell) }}
-                </span>
+
+                <template v-if="!item.outOfMonth && item.events?.length === 1">
+                  <span
+                    class="cal-event-dot"
+                    :class="[item.events[0].pillClass, item.events[0].cell.company_approved ? 'is-actual' : '']"
+                  >
+                    {{ item.events[0].symbol }}
+                  </span>
+                </template>
+
+                <template v-else-if="!item.outOfMonth && item.events?.length > 1">
+                  <span class="cal-multi-count">{{ item.events.length }} Org</span>
+                  <span class="cal-multi-dots">
+                    <i
+                      v-for="cat in item.categories"
+                      :key="'cat-' + item.day + '-' + cat"
+                      :class="cat === 'L' ? 'dot-l' : cat === 'CTD' ? 'dot-ctd' : cat === 'CTSK' ? 'dot-ctsk' : 'dot-cuti'"
+                    ></i>
+                  </span>
+                </template>
               </button>
             </div>
 
@@ -896,7 +857,9 @@ onMounted(() => {
               <span class="leg-dot-item"><i class="dot-cuti"></i>CUTI</span>
               <span class="leg-dot-item"><i class="dot-ctd"></i>CTD</span>
               <span class="leg-dot-item"><i class="dot-ctsk"></i>CTSK</span>
+              <span v-if="matrixStatus === 'PENDING'" class="leg-dot-item"><i class="dot-me"></i>Anda</span>
             </div>
+            <p class="ncd-cal-mobile-hint">Tap tanggal di kalender untuk melihat detail pengajuan tim.</p>
           </div>
 
           <!-- Kanan: Agenda & Detail Tanggal -->
@@ -904,35 +867,58 @@ onMounted(() => {
             <div class="ncd-agenda-head">
               <div>
                 <h4 class="agenda-title">
-                  {{ matrixStatus === 'PENDING' ? 'Daftar Pengajuan Bulan Ini' : 'Jadwal ACC Desk Control' }}
+                  {{ matrixStatus === 'PENDING' ? 'Pengajuan Agent Satu Layanan' : 'Jadwal ACC Desk Control' }}
                 </h4>
                 <p class="agenda-sub">
                   Periode <strong>{{ monthNamesFullId[matrixMonth - 1] }} {{ matrixYear }}</strong>
+                  <template v-if="matrixStatus === 'PENDING' && myLayananResolved">
+                    • <span>{{ myLayananResolved }}</span>
+                  </template>
                   <template v-if="selectedCalCell">
                     • Tanggal <strong>{{ selectedCalCell.day }}</strong>
                     <button type="button" class="agenda-clear-day" @click="selectedCalDay = null">Lihat Semua</button>
                   </template>
                 </p>
               </div>
-              <RouterLink to="/digi-dc" class="agenda-cta-mini">+ Ajukan</RouterLink>
+              <div class="agenda-head-right">
+                <div v-if="matrixStatus === 'PENDING' && !selectedCalCell && myMonthEvents.length > 0" class="agenda-scope-toggle">
+                  <button
+                    type="button"
+                    class="scope-mini-btn"
+                    :class="{ active: agendaScopeFilter === 'all' }"
+                    @click="agendaScopeFilter = 'all'"
+                  >
+                    Semua ({{ myMonthEvents.length }})
+                  </button>
+                  <button
+                    type="button"
+                    class="scope-mini-btn"
+                    :class="{ active: agendaScopeFilter === 'mine' }"
+                    @click="agendaScopeFilter = 'mine'"
+                  >
+                    Saya ({{ myMonthEvents.filter(e => e.isMe).length }})
+                  </button>
+                </div>
+                <RouterLink to="/digi-dc" class="agenda-cta-mini">+ Ajukan</RouterLink>
+              </div>
             </div>
 
             <!-- Jika klik tanggal yang belum ada jadwal -->
-            <div v-if="selectedCalCell && !selectedCalCell.cell" class="ncd-agenda-empty">
+            <div v-if="selectedCalCell && !selectedCalCell.events?.length" class="ncd-agenda-empty">
               <span class="empty-ico">📅</span>
               <div class="empty-txt">
                 <strong>{{ selectedCalCell.day }} {{ monthNamesFullId[matrixMonth - 1] }} {{ matrixYear }} — Kosong</strong>
-                <span>Belum ada pengajuan atau jadwal pada tanggal ini untuk filter status aktif.</span>
+                <span>Belum ada pengajuan pada tanggal ini untuk filter status aktif.</span>
               </div>
             </div>
 
             <!-- Daftar tanggal terjadwal -->
-            <div v-else-if="myMonthEvents.length > 0" class="ncd-agenda-list">
+            <div v-else-if="agendaVisibleEvents.length > 0" class="ncd-agenda-list">
               <div
-                v-for="ev in (selectedCalCell ? myMonthEvents.filter(e => e.day === selectedCalCell.day) : myMonthEvents)"
-                :key="'ag-' + ev.day"
+                v-for="ev in agendaVisibleEvents"
+                :key="'ag-' + ev.key"
                 class="ncd-agenda-row"
-                :class="{ 'is-focused': selectedCalDay === ev.day }"
+                :class="{ 'is-focused': selectedCalDay === ev.day, 'is-me-row': ev.isMe }"
                 @click="selectedCalDay = selectedCalDay === ev.day ? null : ev.day"
               >
                 <div class="ag-date-badge">
@@ -942,11 +928,12 @@ onMounted(() => {
                 <div class="ag-main">
                   <div class="ag-top">
                     <span class="m-pill" :class="[ev.pillClass, ev.cell.company_approved ? 'is-actual' : '']">{{ ev.symbol }}</span>
-                    <span class="ag-type">{{ ev.typeLabel }}</span>
+                    <strong class="ag-naker-name">{{ ev.nama }}</strong>
+                    <span v-if="ev.isMe" class="ag-me-badge">Anda</span>
                   </div>
                   <div class="ag-status">
-                    {{ ev.statusText }}
-                    <span v-if="ev.cell.company_approved"> • ACC Perusahaan</span>
+                    {{ ev.typeLabel }} &bull; {{ ev.statusText }}
+                    <span v-if="ev.cell.company_approved"> &bull; ACC Perusahaan</span>
                   </div>
                 </div>
               </div>
@@ -959,7 +946,7 @@ onMounted(() => {
                 <strong>Belum ada data untuk {{ monthNamesFullId[matrixMonth - 1] }} {{ matrixYear }}</strong>
                 <span>
                   {{ matrixStatus === 'PENDING'
-                    ? 'Anda belum memiliki pengajuan Request OFF / Cuti pada bulan ini. Gunakan tombol "+ Ajukan" jika ingin membuat pengajuan.'
+                    ? 'Belum ada pengajuan Request OFF / Cuti dari layanan Anda pada bulan ini.'
                     : 'Belum ada jadwal Request OFF / Cuti yang sudah disetujui Desk Control pada bulan ini.' }}
                 </span>
               </div>
@@ -968,227 +955,9 @@ onMounted(() => {
         </div>
       </div>
 
-      <!-- TAB 3B: MATRIKS JADWAL FINAL TIM (TAMPILAN PER MINGGU & ALL NAKER LAYANAN AGENT) -->
-      <div v-else-if="scheduleViewTab === 'matrix'" class="ncd-matrix-wrap">
-        <div v-if="finalLoading" class="ncd-loading-box">
-          Memuat jadwal final layanan {{ finalData.user_layanan || auth.userLayanan || '' }}...
-        </div>
-
-        <div v-else-if="!finalData.has_schedule" class="ncd-empty-hint ncd-empty-final">
-          <div>
-            <strong>Belum ada Jadwal Final yang diunggah Desk Control untuk {{ finalData.month_name || `${monthNamesFullId[finalMonth - 1]} ${finalYear}` }}.</strong>
-            <p class="ncd-empty-sub">
-              Setelah DC mengunggah Jadwal Final pada menu Upload Jadwal Final, jadwal seluruh rekan satu layanan Anda akan tampil per minggu di sini untuk memudahkan tukar shift atau OFF.
-            </p>
-          </div>
-          <div v-if="finalData.available_periods?.length" class="ncd-period-jump-row">
-            <span>Periode jadwal final tersedia:</span>
-            <button
-              v-for="ap in finalData.available_periods"
-              :key="'ap-' + ap.tahun + '-' + ap.bulan"
-              type="button"
-              class="ncd-jump-period-btn"
-              @click="jumpToUploadedPeriod(ap)"
-            >
-              📅 Buka {{ ap.label }}
-            </button>
-          </div>
-        </div>
-
-        <template v-else>
-          <!-- Ringkasan Jadwal Pribadi Minggu Aktif (Agar mudah membandingkan saat tukar shift / OFF) -->
-          <div v-if="finalData.my_entry && activeFinalWeek" class="ncd-my-week-strip">
-            <div class="mws-head">
-              <span class="mws-title">👤 Jadwal Anda — {{ activeFinalWeek.label }} ({{ activeFinalWeek.range_label }})</span>
-              <span v-if="myFinalWeekSummary" class="mws-stats">
-                Shift: <strong>{{ myFinalWeekSummary.shift }}</strong> &bull;
-                OFF (L): <strong>{{ myFinalWeekSummary.off }}</strong>
-                <template v-if="myFinalWeekSummary.cuti > 0"> &bull; Cuti: <strong>{{ myFinalWeekSummary.cuti }}</strong></template>
-              </span>
-            </div>
-            <div class="mws-days">
-              <div
-                v-for="d in activeFinalWeekDates"
-                :key="'mws-' + d.day"
-                class="mws-day-chip"
-                :class="{ 'is-today': d.is_today, 'is-wknd': d.is_weekend }"
-              >
-                <span class="mws-d-lbl">{{ d.day_name }} {{ d.day }}</span>
-                <span
-                  v-if="finalData.my_entry.days?.[d.day] || finalData.my_entry.days?.[String(d.day)]"
-                  class="fs-badge"
-                  :class="getFinalShiftBadgeClass(finalData.my_entry.days?.[d.day] || finalData.my_entry.days?.[String(d.day)])"
-                >
-                  {{ finalData.my_entry.days?.[d.day] || finalData.my_entry.days?.[String(d.day)] }}
-                </span>
-                <span v-else class="mws-dash">-</span>
-              </div>
-            </div>
-          </div>
-
-          <!-- Navigasi Mingguan (Tampilan khusus per minggu) -->
-          <div class="ncd-week-bar">
-            <div class="ncd-week-pills">
-              <button
-                type="button"
-                class="ncd-week-arrow"
-                @click="selectPrevWeek"
-                title="Minggu Sebelumnya"
-              >
-                &larr;
-              </button>
-              <button
-                v-for="wk in finalData.weeks"
-                :key="'wk-' + wk.week_index"
-                type="button"
-                class="ncd-week-btn"
-                :class="{
-                  active: activeFinalWeek?.week_index === wk.week_index,
-                  'is-current': wk.is_current_week
-                }"
-                @click="finalWeekIndex = wk.week_index"
-              >
-                <span v-if="wk.is_current_week" class="wk-now-dot" title="Minggu Ini"></span>
-                <span>{{ wk.label }}</span>
-                <small>({{ wk.range_label }})</small>
-              </button>
-              <button
-                type="button"
-                class="ncd-week-arrow"
-                @click="selectNextWeek"
-                title="Minggu Berikutnya"
-              >
-                &rarr;
-              </button>
-            </div>
-
-            <button
-              type="button"
-              class="ncd-quick-btn"
-              :class="{ active: isFinalCurrentMonth && activeFinalWeek?.is_current_week }"
-              @click="jumpToCurrentWeek"
-            >
-              Minggu Ini
-            </button>
-          </div>
-
-          <!-- Filter Pencarian & Team Leader (All Naker pada Layanan Agent) -->
-          <div class="ncd-matrix-filters">
-            <input
-              v-model="finalSearch"
-              type="text"
-              placeholder="Cari nama rekan satu layanan / TL..."
-              class="ncd-search-input"
-            />
-            <select
-              v-if="finalData.team_leaders && finalData.team_leaders.length > 1"
-              v-model="finalTlFilter"
-              class="ncd-select-sm ncd-select-layanan"
-            >
-              <option value="">Semua Team Leader ({{ finalData.total_in_layanan || 0 }})</option>
-              <option v-for="tl in finalData.team_leaders" :key="'ftl-' + tl" :value="tl">TL: {{ tl }}</option>
-            </select>
-            <span class="ncd-team-counter">
-              Menampilkan <strong>{{ filteredFinalNakers.length }}</strong> dari <strong>{{ finalData.total_in_layanan || filteredFinalNakers.length }}</strong> naker ({{ finalData.user_layanan || '-' }})
-            </span>
-          </div>
-
-          <div v-if="filteredFinalNakers.length === 0" class="ncd-empty-hint">
-            <template v-if="!finalData.user_layanan">
-              Layanan akun Anda belum terhubung dengan data Jadwal Final ini. Hubungi Desk Control untuk sinkronisasi profil layanan.
-            </template>
-            <template v-else>
-              Tidak ada rekan kerja di layanan <strong>{{ finalData.user_layanan }}</strong> yang cocok dengan pencarian Anda.
-            </template>
-          </div>
-
-          <div v-else class="ncd-table-scroll">
-            <table class="ncd-matrix-table ncd-weekly-table">
-              <thead>
-                <tr>
-                  <th class="sticky-no">NO</th>
-                  <th class="sticky-nama">NAMA &amp; TEAM LEADER</th>
-                  <th
-                    v-for="d in activeFinalWeekDates"
-                    :key="'mh-' + d.day"
-                    class="th-day th-week-day"
-                    :class="{ 'is-wknd': d.is_weekend, 'is-today-col': d.is_today }"
-                  >
-                    <div class="th-d-num">
-                      {{ d.day }}
-                      <span v-if="d.is_today" class="th-today-tag">HARI INI</span>
-                    </div>
-                    <div class="th-d-name">{{ d.day_name }}</div>
-                  </th>
-                  <th class="th-sum sum-shift">SHIFT</th>
-                  <th class="th-sum sum-l">L</th>
-                  <th class="th-sum sum-cuti">CUTI</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr
-                  v-for="(nk, idx) in filteredFinalNakers"
-                  :key="'mr-' + nk.id"
-                  :class="{ 'is-me': nk.is_me }"
-                >
-                  <td class="sticky-no">{{ idx + 1 }}</td>
-                  <td class="sticky-nama">
-                    <div class="mn-name-row">
-                      <span class="mn-name">{{ nk.nama }}</span>
-                      <span v-if="nk.is_me" class="mn-me-badge">SAYA</span>
-                    </div>
-                    <div class="mn-lay">
-                      {{ nk.layanan || '-' }}
-                      <span v-if="nk.team_leader"> &bull; TL: {{ nk.team_leader }}</span>
-                    </div>
-                  </td>
-                  <td
-                    v-for="d in activeFinalWeekDates"
-                    :key="'mc-' + nk.id + '-' + d.day"
-                    class="td-day td-week-day"
-                    :class="{ 'is-wknd': d.is_weekend, 'is-today-col': d.is_today }"
-                    :title="`${nk.nama} • ${d.date} • ${getFinalShiftLabel(nk.days?.[d.day] || nk.days?.[String(d.day)])}`"
-                  >
-                    <span
-                      v-if="nk.days?.[d.day] || nk.days?.[String(d.day)]"
-                      class="fs-badge"
-                      :class="getFinalShiftBadgeClass(nk.days?.[d.day] || nk.days?.[String(d.day)])"
-                    >
-                      {{ nk.days?.[d.day] || nk.days?.[String(d.day)] }}
-                    </span>
-                    <span v-else class="td-dash">-</span>
-                  </td>
-                  <td class="td-sum text-emerald">
-                    {{ computeWeeklyRowCounts(nk.days, activeFinalWeek?.days || []).shift }}
-                  </td>
-                  <td class="td-sum text-off-dark">
-                    {{ computeWeeklyRowCounts(nk.days, activeFinalWeek?.days || []).off }}
-                  </td>
-                  <td class="td-sum text-purple">
-                    {{ computeWeeklyRowCounts(nk.days, activeFinalWeek?.days || []).cuti }}
-                  </td>
-                </tr>
-              </tbody>
-              <tfoot>
-                <tr class="ncd-wk-foot">
-                  <td class="sticky-no"></td>
-                  <td class="sticky-nama"><strong>ON DUTY / OFF (L) / CUTI</strong></td>
-                  <td
-                    v-for="d in activeFinalWeekDates"
-                    :key="'wf-' + d.day"
-                    class="td-wk-foot"
-                    :class="{ 'is-wknd': d.is_weekend, 'is-today-col': d.is_today }"
-                  >
-                    <span class="text-emerald">{{ finalWeeklyDailySummary[d.day]?.onDuty || 0 }}</span> /
-                    <span class="text-off-dark">{{ finalWeeklyDailySummary[d.day]?.off || 0 }}</span> /
-                    <span class="text-purple">{{ finalWeeklyDailySummary[d.day]?.leave || 0 }}</span>
-                  </td>
-                  <td colspan="3" class="td-wk-foot">Total: {{ filteredFinalNakers.length }} Org</td>
-                </tr>
-              </tfoot>
-            </table>
-          </div>
-        </template>
+      <!-- TAB 3B: MATRIKS JADWAL FINAL TIM (Untuk role non-Agent seperti TS) -->
+      <div v-else-if="scheduleViewTab === 'matrix' && !hideTeamMatrixTab" class="ncd-matrix-wrap">
+        <AgentWeeklySchedulePanel :embedded="true" :submission-period="submissionPeriod" />
       </div>
 
       <!-- TAB 3C: RIWAYAT PENGAJUAN SAYA -->
@@ -1241,6 +1010,64 @@ onMounted(() => {
       :loading="dialogState.loading"
       @confirm="confirmDialogCancelRequest"
     />
+
+    <!-- Popup Detail Tanggal Kalender untuk Tampilan Mobile -->
+    <Teleport to="body">
+      <div
+        v-if="mobileCalPopupOpen && selectedCalCell"
+        class="ncd-cal-modal-backdrop"
+        @click.self="mobileCalPopupOpen = false"
+      >
+        <div class="ncd-cal-modal-card" role="dialog" aria-modal="true">
+          <div class="ncd-cal-modal-head">
+            <div>
+              <div class="ncm-eyebrow">
+                {{ matrixStatus === 'PENDING' ? 'Pengajuan Agent Satu Layanan' : 'Jadwal ACC Desk Control' }}
+              </div>
+              <h4 class="ncm-title">📅 {{ selectedPopupFullDateLabel }}</h4>
+            </div>
+            <button type="button" class="ncm-close" @click="mobileCalPopupOpen = false" aria-label="Tutup popup">&times;</button>
+          </div>
+
+          <div class="ncd-cal-modal-body">
+            <div v-if="!selectedCalCell.events || selectedCalCell.events.length === 0" class="ncm-empty">
+              <span>🗓️</span>
+              <div>
+                <strong>Tidak ada pengajuan</strong>
+                <p>Belum ada pengajuan atau jadwal pada tanggal ini untuk filter status aktif.</p>
+              </div>
+            </div>
+
+            <div v-else class="ncm-list">
+              <div class="ncm-summary-bar">
+                Total pada tanggal ini: <strong>{{ selectedCalCell.events.length }} pengajuan</strong>
+              </div>
+              <div
+                v-for="ev in selectedCalCell.events"
+                :key="'pop-' + ev.key"
+                class="ncm-item"
+                :class="{ 'is-me-row': ev.isMe }"
+              >
+                <span class="m-pill" :class="[ev.pillClass, ev.cell.company_approved ? 'is-actual' : '']">{{ ev.symbol }}</span>
+                <div class="ncm-item-info">
+                  <div class="ncm-item-top">
+                    <strong>{{ ev.nama }}</strong>
+                    <span v-if="ev.isMe" class="ag-me-badge">Anda</span>
+                  </div>
+                  <div class="ncm-item-sub">
+                    {{ ev.typeLabel }} &bull; {{ ev.statusText }}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="ncd-cal-modal-foot">
+            <button type="button" class="ncm-btn-close" @click="mobileCalPopupOpen = false">Tutup</button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
   </section>
 </template>
 
@@ -1720,8 +1547,9 @@ onMounted(() => {
 .ncd-cal-wd.is-wknd { color: #dc2626; }
 
 .ncd-cal-cell {
+  position: relative;
   width: 100%;
-  min-height: 44px;
+  min-height: 46px;
   padding: 4px 2px;
   margin: 0;
   border: 1px solid #e2e8f0;
@@ -1753,6 +1581,14 @@ onMounted(() => {
   border-color: #93c5fd;
   background: #eff6ff;
 }
+.ncd-cal-cell.has-team-only {
+  border-color: #cbd5e1;
+  background: #f8fafc;
+}
+.ncd-cal-cell.has-my-event {
+  border-color: #60a5fa;
+  background: #eff6ff;
+}
 .ncd-cal-cell.is-today {
   border-color: #2563eb;
   box-shadow: inset 0 0 0 1px #2563eb;
@@ -1761,6 +1597,44 @@ onMounted(() => {
   background: #dbeafe !important;
   border-color: #1d4ed8 !important;
   box-shadow: 0 0 0 2px rgba(29, 78, 216, 0.18);
+}
+.cal-me-corner {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #2563eb;
+}
+.cal-multi-count {
+  font-size: 0.56rem;
+  font-weight: 800;
+  color: #1e40af;
+  background: #dbeafe;
+  border-radius: 999px;
+  padding: 1px 5px;
+  line-height: 1.25;
+}
+.cal-multi-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.cal-multi-dots i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.dot-me { background: #2563eb; }
+.ncd-cal-mobile-hint {
+  display: none;
+  margin: 8px 0 0;
+  text-align: center;
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: #2563eb;
 }
 
 .cal-day-num {
@@ -1865,6 +1739,32 @@ onMounted(() => {
   color: #1d4ed8;
   cursor: pointer;
 }
+.agenda-head-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.agenda-scope-toggle {
+  display: inline-flex;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #ffffff;
+}
+.scope-mini-btn {
+  padding: 4px 9px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  border: none;
+  background: transparent;
+  color: #475569;
+  cursor: pointer;
+}
+.scope-mini-btn.active {
+  background: #2563eb;
+  color: #ffffff;
+}
 .agenda-cta-mini {
   display: inline-flex;
   align-items: center;
@@ -1899,10 +1799,27 @@ onMounted(() => {
   border: 1px solid #e2e8f0;
   cursor: pointer;
 }
+.ncd-agenda-row.is-me-row {
+  background: #f8fbff;
+  border-color: #bfdbfe;
+}
 .ncd-agenda-row.is-focused,
 .ncd-agenda-row:hover {
   border-color: #93c5fd;
-  background: #f8fbff;
+  background: #eff6ff;
+}
+.ag-naker-name {
+  font-size: 0.8rem;
+  font-weight: 800;
+  color: #0f172a;
+}
+.ag-me-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 0.58rem;
+  font-weight: 800;
 }
 .ag-date-badge {
   width: 40px;
@@ -2491,9 +2408,187 @@ onMounted(() => {
   .ncd-cal-split {
     grid-template-columns: 1fr;
   }
+  .ncd-cal-mobile-hint {
+    display: block;
+  }
   .ncd-month-grid {
     grid-template-columns: repeat(6, minmax(0, 1fr));
   }
+}
+
+.ncd-cal-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: rgba(15, 23, 42, 0.55);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px 16px;
+}
+
+.ncd-cal-modal-card {
+  width: 100%;
+  max-width: 440px;
+  max-height: min(78dvh, 520px);
+  background: #ffffff;
+  border-radius: 16px;
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 20px 45px rgba(15, 23, 42, 0.25);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  animation: ncmSlideUp 0.16s ease-out;
+}
+
+@keyframes ncmSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.ncd-cal-modal-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 14px 16px;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.ncm-eyebrow {
+  font-size: 0.68rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #2563eb;
+  margin-bottom: 2px;
+}
+
+.ncm-title {
+  margin: 0;
+  font-size: 0.94rem;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.ncm-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  margin: 0;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #475569;
+  font-size: 1.2rem;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.ncm-close:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.ncd-cal-modal-body {
+  padding: 14px 16px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.ncm-empty {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px dashed #cbd5e1;
+  font-size: 0.8rem;
+  color: #475569;
+}
+
+.ncm-empty p {
+  margin: 2px 0 0;
+  font-size: 0.74rem;
+  color: #64748b;
+}
+
+.ncm-summary-bar {
+  font-size: 0.76rem;
+  color: #475569;
+  margin-bottom: 10px;
+}
+
+.ncm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ncm-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+}
+
+.ncm-item.is-me-row {
+  background: #eff6ff;
+  border-color: #93c5fd;
+}
+
+.ncm-item-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.ncm-item-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 0.82rem;
+  color: #0f172a;
+}
+
+.ncm-item-sub {
+  font-size: 0.72rem;
+  color: #64748b;
+  margin-top: 2px;
+}
+
+.ncd-cal-modal-foot {
+  padding: 10px 16px;
+  background: #f8fafc;
+  border-top: 1px solid #e2e8f0;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.ncm-btn-close {
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
 }
 
 @media (max-width: 768px) {
@@ -2505,6 +2600,65 @@ onMounted(() => {
   }
   .ncd-month-grid {
     grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .ncd-schedule-block {
+    padding: 12px;
+  }
+  .ncd-view-switcher {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+    gap: 4px;
+  }
+  .ncd-view-btn {
+    width: 100%;
+    text-align: center;
+    padding: 7px 8px;
+    font-size: 0.74rem;
+  }
+  .ncd-month-controls {
+    width: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .ncd-select-sm {
+    flex: 1 1 calc(100% - 150px);
+    min-width: 0;
+  }
+  .ncd-quick-btn {
+    flex: 1 1 calc(50% - 3px);
+  }
+  .ncd-status-bar {
+    padding: 10px;
+    gap: 8px;
+  }
+  .ncd-status-pills {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .ncd-st-btn {
+    width: 100%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 7px 6px;
+    font-size: 0.71rem;
+  }
+  .ncd-self-totals {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 5px;
+  }
+  .ncd-self-totals .st-pill {
+    text-align: center;
+    padding: 4px 2px;
+    font-size: 0.68rem;
+    white-space: nowrap;
   }
   .ncd-cal-cell {
     min-height: 42px;

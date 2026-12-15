@@ -1394,7 +1394,7 @@ class CutiMonitoringTest extends TestCase
             ])->assertStatus(422);
         }
 
-        // Agent lama punya sisa 12 hari di 2027, submit CTSK_MENIKAH (3 hari PENDING) di Feb 2027 -> sisa efektif tinggal 9 untuk CUTI_TAHUNAN
+        // Agent lama punya sisa 12 hari di 2027, sudah terpakai 7 hari (sisa 5) lalu submit CTSK_MENIKAH (4 hari PENDING) di Feb 2027 -> sisa efektif tinggal 1 untuk CUTI_TAHUNAN
         $seniorAgent = User::factory()->create([
             'name'      => 'Agent Lama CTSK',
             'jabatan'   => 'CSO INBOUND',
@@ -1402,32 +1402,42 @@ class CutiMonitoringTest extends TestCase
         ]);
         $seniorAgent->assignRole('Agent');
 
+        CutiKuota::create([
+            'user_id'      => $seniorAgent->id,
+            'nama'         => 'Agent Lama CTSK',
+            'layanan'      => 'CSO INBOUND',
+            'tahun'        => 2027,
+            'hak_cuti'     => 12,
+            'cuti_diambil' => 7,
+            'sisa_cuti'    => 5,
+        ]);
+
         $this->actingAs($seniorAgent, 'sanctum')->postJson('/api/cuti/requests', [
             'nama'         => 'Agent Lama CTSK',
             'request_type' => 'CTSK_MENIKAH',
             'start_date'   => '2027-02-15',
-            'end_date'     => '2027-02-17',
-            'total_days'   => 3,
+            'end_date'     => '2027-02-18',
+            'total_days'   => 4,
             'alasan'       => 'Menikah Februari',
         ])->assertStatus(201);
 
-        // Ajukan CUTI_TAHUNAN 10 hari di Jan 2027 -> harus ditolak 422 karena 3 hari terpakai antrean CTSK
+        // Ajukan CUTI_TAHUNAN 2 hari di Jan 2027 -> harus ditolak 422 karena 4 hari terpakai antrean CTSK (sisa efektif 1)
         $this->actingAs($seniorAgent, 'sanctum')->postJson('/api/cuti/requests', [
             'nama'         => 'Agent Lama CTSK',
             'request_type' => 'CUTI_TAHUNAN',
             'start_date'   => '2027-01-10',
-            'end_date'     => '2027-01-19',
-            'total_days'   => 10,
+            'end_date'     => '2027-01-11',
+            'total_days'   => 2,
             'alasan'       => 'Cuti melebihi sisa efektif',
         ])->assertStatus(422);
 
-        // Ajukan CUTI_TAHUNAN 9 hari di Jan 2027 -> diizinkan (12 - 3 = 9)
+        // Ajukan CUTI_TAHUNAN 1 hari di Jan 2027 -> diizinkan (5 - 4 = 1)
         $this->actingAs($seniorAgent, 'sanctum')->postJson('/api/cuti/requests', [
             'nama'         => 'Agent Lama CTSK',
             'request_type' => 'CUTI_TAHUNAN',
             'start_date'   => '2027-01-10',
-            'end_date'     => '2027-01-18',
-            'total_days'   => 9,
+            'end_date'     => '2027-01-10',
+            'total_days'   => 1,
             'alasan'       => 'Cuti sesuai sisa efektif',
         ])->assertStatus(201);
 
@@ -1442,8 +1452,8 @@ class CutiMonitoringTest extends TestCase
         ])->assertStatus(200);
 
         $kuotaSenior2027 = CutiKuota::where('nama', 'Agent Lama CTSK')->where('tahun', 2027)->first();
-        $this->assertEquals(2, $kuotaSenior2027->cuti_diambil);
-        $this->assertEquals(10, $kuotaSenior2027->sisa_cuti);
+        $this->assertEquals(9, $kuotaSenior2027->cuti_diambil);
+        $this->assertEquals(3, $kuotaSenior2027->sisa_cuti);
 
         $this->actingAs($dc, 'sanctum')->postJson('/api/cuti/update-schedule-cell', [
             'nama'   => 'Agent Lama CTSK',
@@ -1453,8 +1463,8 @@ class CutiMonitoringTest extends TestCase
         ])->assertStatus(200);
 
         $kuotaSenior2027->refresh();
-        $this->assertEquals(0, $kuotaSenior2027->cuti_diambil);
-        $this->assertEquals(12, $kuotaSenior2027->sisa_cuti);
+        $this->assertEquals(7, $kuotaSenior2027->cuti_diambil);
+        $this->assertEquals(5, $kuotaSenior2027->sisa_cuti);
     }
 
     public function test_non_consecutive_dates_requested_counts_exact_selected_days_and_allows_dates_in_between(): void
@@ -2006,15 +2016,15 @@ class CutiMonitoringTest extends TestCase
         ]);
         $other->assignRole('Agent');
 
-        // 1. Agent mengajukan 3 hari CUTI_TAHUNAN & 1 hari PENDING lainnya -> sisa masih 12 saat PENDING
+        // 1. Agent mengajukan 1 hari CUTI_TAHUNAN & 1 hari PENDING lainnya -> total 2 tanggal (sesuai batas), sisa masih 12 saat PENDING
         $resMain = $this->actingAs($agent, 'sanctum')->postJson('/api/cuti/requests', [
             'nama'            => 'Agent Logic Checker',
             'request_type'    => 'CUTI_TAHUNAN',
             'start_date'      => '2027-01-10',
-            'end_date'        => '2027-01-12',
-            'dates_requested' => ['2027-01-10', '2027-01-11', '2027-01-12'],
-            'total_days'      => 3,
-            'alasan'          => 'Cuti utama 3 hari',
+            'end_date'        => '2027-01-10',
+            'dates_requested' => ['2027-01-10'],
+            'total_days'      => 1,
+            'alasan'          => 'Cuti utama 1 hari',
         ])->assertStatus(201);
         $mainId = $resMain->json('data.id');
 
@@ -2039,15 +2049,15 @@ class CutiMonitoringTest extends TestCase
             ->assertStatus(200)
             ->assertJsonPath('data.status', 'CANCELLED');
 
-        // 2. DC ACC pengajuan 3 hari -> cuti_diambil = 3, sisa_cuti = 9
+        // 2. DC ACC pengajuan 1 hari -> cuti_diambil = 1, sisa_cuti = 11
         $this->actingAs($dc, 'sanctum')->postJson("/api/cuti/requests/{$mainId}/approve", [
             'action' => 'APPROVE_SESUAI',
         ])->assertStatus(200);
 
         $kuota2027 = CutiKuota::where('nama', 'Agent Logic Checker')->where('tahun', 2027)->first();
-        $this->assertEquals(3, $kuota2027->cuti_diambil);
-        $this->assertEquals(9, $kuota2027->sisa_cuti);
-        $this->assertEquals(3, $kuota2027->monthly_usage['JAN'] ?? 0);
+        $this->assertEquals(1, $kuota2027->cuti_diambil);
+        $this->assertEquals(11, $kuota2027->sisa_cuti);
+        $this->assertEquals(1, $kuota2027->monthly_usage['JAN'] ?? 0);
 
         // Agent tidak boleh membatalkan sepihak setelah di-ACC DC (422)
         $this->actingAs($agent, 'sanctum')->postJson("/api/cuti/requests/{$mainId}/cancel")->assertStatus(422);
@@ -2703,5 +2713,443 @@ class CutiMonitoringTest extends TestCase
             'total_days'      => 1,
             'alasan'          => 'Bisa cuti saat tanpa batas',
         ])->assertStatus(201);
+    }
+
+    public function test_submission_enforces_two_dates_for_req_off_cuti_ctsk_caps_and_unique_types(): void
+    {
+        Carbon::setTestNow(Carbon::create(2026, 12, 8, 10, 0, 0, 'Asia/Jakarta'));
+
+        $agent = User::factory()->create([
+            'name'      => 'Agent Batas Tanggal',
+            'jabatan'   => 'CSO INBOUND',
+            'join_date' => '2024-01-01',
+        ]);
+        $agent->assignRole('Agent');
+
+        // 1. REQ_OFF & CUTI_TAHUNAN > 2 tanggal dalam satu pengajuan ditolak 422
+        $this->actingAs($agent, 'sanctum')->postJson('/api/cuti/requests', [
+            'nama'            => 'Agent Batas Tanggal',
+            'request_type'    => 'REQ_OFF',
+            'start_date'      => '2027-01-05',
+            'end_date'        => '2027-01-07',
+            'dates_requested' => ['2027-01-05', '2027-01-06', '2027-01-07'],
+            'total_days'      => 3,
+            'alasan'          => 'Minta 3 hari REQ OFF',
+        ])->assertStatus(422);
+
+        $this->actingAs($agent, 'sanctum')->postJson('/api/cuti/requests', [
+            'nama'            => 'Agent Batas Tanggal',
+            'request_type'    => 'CUTI_TAHUNAN',
+            'start_date'      => '2027-01-10',
+            'end_date'        => '2027-01-12',
+            'dates_requested' => ['2027-01-10', '2027-01-11', '2027-01-12'],
+            'total_days'      => 3,
+            'alasan'          => 'Minta 3 hari CUTI',
+        ])->assertStatus(422);
+
+        // 2. Duplikasi jenis permohonan pada items batch (misal dua REQ_OFF) ditolak 422
+        $this->actingAs($agent, 'sanctum')->postJson('/api/cuti/requests', [
+            'nama'   => 'Agent Batas Tanggal',
+            'alasan' => 'Test duplikat jenis',
+            'items'  => [
+                [
+                    'request_type'    => 'REQ_OFF',
+                    'start_date'      => '2027-01-05',
+                    'end_date'        => '2027-01-05',
+                    'dates_requested' => ['2027-01-05'],
+                    'total_days'      => 1,
+                ],
+                [
+                    'request_type'    => 'REQ_OFF',
+                    'start_date'      => '2027-01-08',
+                    'end_date'        => '2027-01-08',
+                    'dates_requested' => ['2027-01-08'],
+                    'total_days'      => 1,
+                ],
+            ],
+        ])->assertStatus(422);
+
+        // 3. CTSK_MENIKAH > 5 hari ditolak 422, tepat 5 hari berhasil 201
+        $this->actingAs($agent, 'sanctum')->postJson('/api/cuti/requests', [
+            'nama'         => 'Agent Batas Tanggal',
+            'request_type' => 'CTSK_MENIKAH',
+            'start_date'   => '2027-02-01',
+            'end_date'     => '2027-02-06',
+            'total_days'   => 6,
+            'alasan'       => 'Menikah 6 hari',
+        ])->assertStatus(422);
+
+        $this->actingAs($agent, 'sanctum')->postJson('/api/cuti/requests', [
+            'nama'         => 'Agent Batas Tanggal',
+            'request_type' => 'CTSK_MENIKAH',
+            'start_date'   => '2027-02-01',
+            'end_date'     => '2027-02-05',
+            'total_days'   => 5,
+            'alasan'       => 'Menikah 5 hari',
+        ])->assertStatus(201);
+
+        // 4. CTSK_MELAHIRKAN > 90 hari ditolak 422
+        $this->actingAs($agent, 'sanctum')->postJson('/api/cuti/requests', [
+            'nama'         => 'Agent Batas Tanggal',
+            'request_type' => 'CTSK_MELAHIRKAN',
+            'start_date'   => '2027-03-01',
+            'end_date'     => '2027-05-30',
+            'total_days'   => 91,
+            'alasan'       => 'Melahirkan 91 hari',
+        ])->assertStatus(422);
+
+        // 5. Mengajukan 2 tanggal REQ_OFF berhasil, lalu pengajuan ke-3 REQ_OFF pada periode yang sama ditolak 422
+        $this->actingAs($agent, 'sanctum')->postJson('/api/cuti/requests', [
+            'nama'            => 'Agent Batas Tanggal',
+            'request_type'    => 'REQ_OFF',
+            'start_date'      => '2027-01-10',
+            'end_date'        => '2027-01-20',
+            'dates_requested' => ['2027-01-10', '2027-01-20'],
+            'total_days'      => 2,
+            'alasan'          => '2 tanggal REQ OFF',
+        ])->assertStatus(201);
+
+        $this->actingAs($agent, 'sanctum')->postJson('/api/cuti/requests', [
+            'nama'            => 'Agent Batas Tanggal',
+            'request_type'    => 'REQ_OFF',
+            'start_date'      => '2027-01-25',
+            'end_date'        => '2027-01-25',
+            'dates_requested' => ['2027-01-25'],
+            'total_days'      => 1,
+            'alasan'          => 'Mencoba tanggal ke-3 REQ OFF di bulan sama',
+        ])->assertStatus(422);
+    }
+
+    public function test_labul_upload_and_manual_attendance_gates_req_off(): void
+    {
+        Storage::fake('local');
+        Carbon::setTestNow(Carbon::create(2026, 12, 8, 10, 0, 0, 'Asia/Jakarta'));
+
+        $dc = User::factory()->create(['name' => 'DC Labul', 'jabatan' => 'DESK CONTROL']);
+        $dc->assignRole('DC');
+
+        $agentA = User::factory()->create(['name' => 'Agent Kurang Hadir', 'jabatan' => 'CSO INBOUND', 'join_date' => '2024-01-01']);
+        $agentA->assignRole('Agent');
+
+        $agentB = User::factory()->create(['name' => 'Agent Kurang Tepat', 'jabatan' => 'CSO INBOUND', 'join_date' => '2024-01-01']);
+        $agentB->assignRole('Agent');
+
+        $agentC = User::factory()->create(['name' => 'Agent Sempurna', 'jabatan' => 'CSO INBOUND', 'join_date' => '2024-01-01']);
+        $agentC->assignRole('Agent');
+
+        // Agent tidak berhak mengakses endpoint upload labul DC; DC bisa membaca index & template CSV
+        $this->actingAs($agentA, 'sanctum')->getJson('/api/cuti/labul')->assertStatus(403);
+        $this->actingAs($dc, 'sanctum')
+            ->getJson('/api/cuti/labul?tahun=2026')
+            ->assertStatus(200)
+            ->assertJsonStructure(['latest_labul', 'labuls', 'tahun', 'nakers']);
+        $this->actingAs($dc, 'sanctum')
+            ->get('/api/cuti/labul/template?tahun=2026')
+            ->assertStatus(200);
+
+        // Siapkan file CSV Labul Desember 2026
+        $csvContent = implode("\n", [
+            'NO,NAMA,LAYANAN,KEHADIRAN (%),KETEPATAN HADIR (%),KETERLAMBATAN (MENIT),CATATAN',
+            '1,Agent Kurang Hadir,CSO INBOUND,95,100,0,Izin sakit 1 hari',
+            '2,Agent Kurang Tepat,CSO INBOUND,100,98,15,Telat masuk 15 menit',
+            '3,Agent Sempurna,CSO INBOUND,100,100,0,Disiplin penuh',
+        ]);
+        $csvFile = UploadedFile::fake()->createWithContent('LABUL_DES_2026.csv', $csvContent);
+
+        // 1. Preview Labul CSV oleh DC
+        $this->actingAs($dc, 'sanctum')
+            ->post('/api/cuti/labul/preview', ['file' => $csvFile])
+            ->assertStatus(200)
+            ->assertJsonPath('detected', true)
+            ->assertJsonPath('preview.nakers_count', 3)
+            ->assertJsonPath('preview.below_hundred', 2);
+
+        // 2. Store Labul CSV periode Desember 2026 oleh DC
+        $csvUpload = UploadedFile::fake()->createWithContent('LABUL_DES_2026.csv', $csvContent);
+        $storeRes = $this->actingAs($dc, 'sanctum')
+            ->post('/api/cuti/labul', [
+                'file'  => $csvUpload,
+                'tahun' => 2026,
+                'bulan' => 12,
+                'title' => 'Labul Des 2026',
+            ])
+            ->assertStatus(201)
+            ->assertJsonPath('data.imported_nakers_count', 3)
+            ->assertJsonPath('data.below_hundred_count', 2);
+
+        $csvLabulId = $storeRes->json('data.id');
+        $this->actingAs($dc, 'sanctum')
+            ->getJson("/api/cuti/labul/{$csvLabulId}")
+            ->assertStatus(200)
+            ->assertJsonPath('labul.imported_nakers_count', 3)
+            ->assertJsonCount(3, 'entries');
+
+        // 3. Cek rekap tahun 2027 membawa status eligible_req_off & latest_labul
+        $agentRekap = $this->actingAs($agentA, 'sanctum')
+            ->getJson('/api/cuti/rekap?tahun=2027')
+            ->assertStatus(200)
+            ->assertJsonPath('latest_labul.tahun', 2026)
+            ->assertJsonPath('latest_labul.bulan', 12)
+            ->assertJsonPath('my_kuota.eligible_req_off', false);
+
+        $rekapRes = $this->actingAs($dc, 'sanctum')
+            ->getJson('/api/cuti/rekap?tahun=2027&per_page=50')
+            ->assertStatus(200);
+
+        $rows = collect($rekapRes->json('data'))->keyBy('nama');
+        $this->assertFalse($rows['Agent Kurang Hadir']['eligible_req_off']);
+        $this->assertFalse($rows['Agent Kurang Tepat']['eligible_req_off']);
+        $this->assertTrue($rows['Agent Sempurna']['eligible_req_off']);
+
+        // 4. Pengajuan REQ_OFF oleh Agent A & Agent B ditolak 422, tapi CUTI_TAHUNAN diizinkan 201
+        $this->actingAs($agentA, 'sanctum')->postJson('/api/cuti/requests', [
+            'nama'            => 'Agent Kurang Hadir',
+            'request_type'    => 'REQ_OFF',
+            'start_date'      => '2027-01-12',
+            'end_date'        => '2027-01-12',
+            'dates_requested' => ['2027-01-12'],
+            'total_days'      => 1,
+            'alasan'          => 'Coba REQ OFF saat kehadiran 95%',
+        ])->assertStatus(422);
+
+        $this->actingAs($agentB, 'sanctum')->postJson('/api/cuti/requests', [
+            'nama'            => 'Agent Kurang Tepat',
+            'request_type'    => 'REQ_OFF',
+            'start_date'      => '2027-01-13',
+            'end_date'        => '2027-01-13',
+            'dates_requested' => ['2027-01-13'],
+            'total_days'      => 1,
+            'alasan'          => 'Coba REQ OFF saat ketepatan 98%',
+        ])->assertStatus(422);
+
+        $this->actingAs($agentA, 'sanctum')->postJson('/api/cuti/requests', [
+            'nama'            => 'Agent Kurang Hadir',
+            'request_type'    => 'CUTI_TAHUNAN',
+            'start_date'      => '2027-01-14',
+            'end_date'        => '2027-01-14',
+            'dates_requested' => ['2027-01-14'],
+            'total_days'      => 1,
+            'alasan'          => 'Ambil Cuti Tahunan meski kehadiran 95%',
+        ])->assertStatus(201);
+
+        $this->actingAs($agentC, 'sanctum')->postJson('/api/cuti/requests', [
+            'nama'            => 'Agent Sempurna',
+            'request_type'    => 'REQ_OFF',
+            'start_date'      => '2027-01-15',
+            'end_date'        => '2027-01-15',
+            'dates_requested' => ['2027-01-15'],
+            'total_days'      => 1,
+            'alasan'          => 'Ambil REQ OFF dengan kehadiran 100%',
+        ])->assertStatus(201);
+
+        // 5. DC koreksi manual ke 100% / 100% membuka kembali akses REQ_OFF
+        $manualRes = $this->actingAs($dc, 'sanctum')
+            ->postJson('/api/cuti/labul/manual', [
+                'tahun'   => 2026,
+                'bulan'   => 12,
+                'entries' => [
+                    [
+                        'nama'                => 'Agent Kurang Hadir',
+                        'user_id'             => $agentA->id,
+                        'layanan'             => 'CSO INBOUND',
+                        'kehadiran_pct'       => 100,
+                        'ketepatan_hadir_pct' => 100,
+                        'total_late_minutes'  => 0,
+                    ],
+                    [
+                        'nama'                => 'Agent Kurang Tepat',
+                        'user_id'             => $agentB->id,
+                        'layanan'             => 'CSO INBOUND',
+                        'kehadiran_pct'       => 100,
+                        'ketepatan_hadir_pct' => 100,
+                        'total_late_minutes'  => 0,
+                    ],
+                ],
+            ])
+            ->assertStatus(200);
+
+        $manualLabulId = $manualRes->json('data.id');
+
+        $this->actingAs($agentA, 'sanctum')->postJson('/api/cuti/requests', [
+            'nama'            => 'Agent Kurang Hadir',
+            'request_type'    => 'REQ_OFF',
+            'start_date'      => '2027-01-16',
+            'end_date'        => '2027-01-16',
+            'dates_requested' => ['2027-01-16'],
+            'total_days'      => 1,
+            'alasan'          => 'Ambil REQ OFF setelah koreksi DC 100%',
+        ])->assertStatus(201);
+
+        // 6. Hapus arsip manual Labul merekalkulasi dari arsip CSV sebelumnya (Agent B kembali terblokir)
+        $this->actingAs($dc, 'sanctum')
+            ->deleteJson("/api/cuti/labul/{$manualLabulId}")
+            ->assertStatus(200);
+
+        $this->actingAs($agentB, 'sanctum')->postJson('/api/cuti/requests', [
+            'nama'            => 'Agent Kurang Tepat',
+            'request_type'    => 'REQ_OFF',
+            'start_date'      => '2027-01-18',
+            'end_date'        => '2027-01-18',
+            'dates_requested' => ['2027-01-18'],
+            'total_days'      => 1,
+            'alasan'          => 'Coba REQ OFF lagi setelah arsip manual dihapus',
+        ])->assertStatus(422);
+    }
+
+    public function test_agent_submits_current_month_ctd_and_dc_approves_updates_quota_and_final_schedule(): void
+    {
+        Carbon::setTestNow(Carbon::create(2026, 12, 15, 10, 0, 0, 'Asia/Jakarta'));
+
+        $dc = User::factory()->create(['name' => 'DC Approver CTD', 'jabatan' => 'DC']);
+        $dc->assignRole('DC');
+
+        $agent = User::factory()->create([
+            'name'      => 'Agent Mengajukan CTD',
+            'jabatan'   => 'CSO DIGILIVE CHAT - MYICON+ (ICHAT)',
+            'join_date' => '2024-01-01',
+        ]);
+        $agent->assignRole('Agent');
+
+        $otherAgent = User::factory()->create([
+            'name'      => 'Agent Rekan Lain',
+            'jabatan'   => 'CSO DIGILIVE CHAT - MYICON+ (ICHAT)',
+            'join_date' => '2024-01-01',
+        ]);
+        $otherAgent->assignRole('Agent');
+
+        $schedule = CutiFinalSchedule::create([
+            'tahun'                  => 2026,
+            'bulan'                  => 12,
+            'layanan'                => 'ALL LAYANAN',
+            'source_sheet'           => 'GABUNGAN',
+            'title'                  => 'Jadwal Final Desember 2026',
+            'file_path'              => 'cuti_final_schedules/agent_ctd.xlsx',
+            'original_filename'      => 'jadwal_des_2026.xlsx',
+            'mime_type'              => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'file_size'              => 1024,
+            'uploaded_by'            => $dc->id,
+            'imported_nakers_count'  => 1,
+            'imported_entries_count' => 1,
+        ]);
+
+        $entry = CutiFinalScheduleEntry::create([
+            'final_schedule_id' => $schedule->id,
+            'tahun'             => 2026,
+            'bulan'             => 12,
+            'user_id'           => $agent->id,
+            'row_order'         => 1,
+            'nama'              => 'Agent Mengajukan CTD',
+            'norm_nama'         => 'agent mengajukan ctd',
+            'username_sip'      => 'agent.ctd',
+            'layanan'           => 'CSO DIGILIVE CHAT - MYICON+ (ICHAT)',
+            'norm_layanan'      => 'cso digilive chat - myicon+ (ichat)',
+            'days'              => ['15' => 'P', '16' => 'A'],
+            'shift_summary'     => ['P' => 1, 'A' => 1],
+            'total_hari_kerja'  => 2,
+            'total_hari'        => 2,
+        ]);
+
+        // 1. Agent tidak boleh mengajukan CTD untuk agent lain (403)
+        $this->actingAs($agent, 'sanctum')->postJson('/api/cuti/ctd', [
+            'nama'    => 'Agent Rekan Lain',
+            'tanggal' => '2026-12-15',
+            'alasan'  => 'Coba input untuk orang lain',
+        ])->assertStatus(403);
+
+        // 2. Agent hanya bisa mengajukan CTD di bulan berjalan (Desember 2026) -> luar bulan ditolak 422
+        $this->actingAs($agent, 'sanctum')->postJson('/api/cuti/ctd', [
+            'tanggal' => '2027-01-05',
+            'alasan'  => 'Coba CTD bulan depan',
+        ])->assertStatus(422);
+
+        $this->actingAs($agent, 'sanctum')->postJson('/api/cuti/ctd', [
+            'tanggal' => '2026-11-20',
+            'alasan'  => 'Coba CTD bulan lalu',
+        ])->assertStatus(422);
+
+        // 3. Agent ajukan CTD di hari-H bulan berjalan (meski tgl 15 di luar window tgl 5-10) -> PENDING
+        $subRes = $this->actingAs($agent, 'sanctum')->postJson('/api/cuti/ctd', [
+            'tanggal' => '2026-12-15',
+            'alasan'  => 'Demam tinggi hari-H duty',
+        ])->assertStatus(201)
+          ->assertJsonPath('pending_approval', true)
+          ->assertJsonPath('data.status', 'PENDING');
+
+        $ctdReqId = $subRes->json('data.id');
+
+        // Pengajuan CTD ganda di tanggal yang sama saat masih PENDING ditolak 422
+        $this->actingAs($agent, 'sanctum')->postJson('/api/cuti/ctd', [
+            'tanggal' => '2026-12-15',
+            'alasan'  => 'Double submit',
+        ])->assertStatus(422);
+
+        // Selama masih PENDING, kuota belum terpotong dan Jadwal Bulanan belum berubah
+        $kuota = CutiKuota::where('nama', 'Agent Mengajukan CTD')->where('tahun', 2026)->firstOrFail();
+        $this->assertEquals(0, $kuota->cuti_diambil);
+        $this->assertEquals(12, $kuota->sisa_cuti);
+        $this->assertEquals(0, $kuota->total_ctd);
+        $entry->refresh();
+        $this->assertEquals('P', $entry->days['15'] ?? $entry->days[15]);
+
+        // Daftar validasi CTD DC menampilkan counter pending
+        $this->actingAs($dc, 'sanctum')
+            ->getJson('/api/cuti/requests?request_type=CTD&status=PENDING')
+            ->assertStatus(200)
+            ->assertJsonPath('ctd_pending_count', 1)
+            ->assertJsonPath('counts.pending', 1);
+
+        // 4. Agent ajukan CTD lain tgl 16 Des -> DC Tolak (REJECT) -> kuota tetap utuh & Jadwal Bulanan tetap 'A'
+        $subReject = $this->actingAs($agent, 'sanctum')->postJson('/api/cuti/ctd', [
+            'tanggal' => '2026-12-16',
+            'alasan'  => 'Keperluan mendadak tgl 16',
+        ])->assertStatus(201);
+
+        $this->actingAs($dc, 'sanctum')
+            ->postJson('/api/cuti/requests/' . $subReject->json('data.id') . '/approve', [
+                'action'       => 'REJECT',
+                'switch_notes' => 'Agent tetap masuk setelah koordinasi',
+            ])
+            ->assertStatus(200)
+            ->assertJsonPath('data.status', 'REJECTED');
+
+        $kuota->refresh();
+        $this->assertEquals(12, $kuota->sisa_cuti);
+        $entry->refresh();
+        $this->assertEquals('A', $entry->days['16'] ?? $entry->days[16]);
+
+        // 5. DC Setujui (ACC) pengajuan CTD tgl 15 Des -> kuota berkurang 1 & Jadwal Bulanan berubah menjadi CTD
+        $this->actingAs($dc, 'sanctum')
+            ->postJson("/api/cuti/requests/{$ctdReqId}/approve", [
+                'action' => 'APPROVE_SESUAI',
+            ])
+            ->assertStatus(200)
+            ->assertJsonPath('data.status', 'APPROVED_SESUAI')
+            ->assertJsonPath('final_schedule_updated', true);
+
+        $kuota->refresh();
+        $this->assertEquals(1, $kuota->cuti_diambil);
+        $this->assertEquals(11, $kuota->sisa_cuti);
+        $this->assertEquals(1, $kuota->total_ctd);
+
+        $entry->refresh();
+        $this->assertEquals('CTD', $entry->days['15'] ?? $entry->days[15]);
+
+        // Jadwal Matriks & Request tetap tidak memuat CTD
+        $matrix = $this->actingAs($dc, 'sanctum')
+            ->getJson('/api/cuti/schedule-matrix?month=12&year=2026&only_requested=true')
+            ->assertStatus(200);
+        $this->assertEquals(0, $matrix->json('summary.total_ctd'));
+
+        // 6. Pembatalan CTD mengembalikan kuota & memulihkan shift semula ('P') pada Jadwal Bulanan
+        $this->actingAs($dc, 'sanctum')
+            ->postJson("/api/cuti/requests/{$ctdReqId}/cancel")
+            ->assertStatus(200);
+
+        $kuota->refresh();
+        $this->assertEquals(0, $kuota->cuti_diambil);
+        $this->assertEquals(12, $kuota->sisa_cuti);
+        $this->assertEquals(0, $kuota->total_ctd);
+        $entry->refresh();
+        $this->assertEquals('P', $entry->days['15'] ?? $entry->days[15]);
     }
 }
