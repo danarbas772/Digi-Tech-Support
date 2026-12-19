@@ -32,6 +32,9 @@ class CutiKuota extends Model
         'total_late_minutes',
         'total_ctd',
         'monthly_usage',
+        'is_resigned',
+        'resigned_year',
+        'resigned_month',
     ];
 
     protected function casts(): array
@@ -48,7 +51,18 @@ class CutiKuota extends Model
             'total_late_minutes'  => 'integer',
             'total_ctd'           => 'integer',
             'monthly_usage'       => 'array',
+            'is_resigned'         => 'boolean',
+            'resigned_year'       => 'integer',
+            'resigned_month'      => 'integer',
         ];
+    }
+
+    public function isResignedForPeriod(int $year, int $month): bool
+    {
+        if (!$this->resigned_year || !$this->resigned_month) {
+            return false;
+        }
+        return ($year * 12 + $month) > ($this->resigned_year * 12 + $this->resigned_month);
     }
 
     public function user(): BelongsTo

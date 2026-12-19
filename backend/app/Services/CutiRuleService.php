@@ -593,6 +593,9 @@ class CutiRuleService
         $customHak = $kuota?->custom_hak_cuti !== null
             ? (int)$kuota->custom_hak_cuti
             : ($priorKuota?->custom_hak_cuti !== null ? (int)$priorKuota->custom_hak_cuti : null);
+        $resYear = $matchedUser?->resigned_year ?: ($kuota?->resigned_year ?: $priorKuota?->resigned_year);
+        $resMonth = $matchedUser?->resigned_month ?: ($kuota?->resigned_month ?: $priorKuota?->resigned_month);
+        $isResigned = (bool)($resYear && $resMonth);
 
         $eval = $this->evaluateEligibility($resolvedJoinDate, $rules, null, $isBelowManual, $customHak);
         $expectedHak = (int)$eval['hak_cuti'];
@@ -620,6 +623,9 @@ class CutiRuleService
                 'ketepatan_hadir_pct' => $priorKuota?->ketepatan_hadir_pct ?? 100.00,
                 'total_late_minutes'  => $priorKuota?->total_late_minutes ?? 0,
                 'total_ctd'           => 0,
+                'is_resigned'         => $isResigned,
+                'resigned_year'       => $resYear ?: null,
+                'resigned_month'      => $resMonth ?: null,
             ]);
         }
 
@@ -664,6 +670,12 @@ class CutiRuleService
         }
         if ($matchedUser && !empty(trim((string)$matchedUser->jabatan)) && $kuota->layanan !== trim((string)$matchedUser->jabatan)) {
             $kuota->layanan = trim((string)$matchedUser->jabatan);
+            $dirty = true;
+        }
+        if ($isResigned && (!(bool)$kuota->is_resigned || (int)$kuota->resigned_year !== (int)$resYear || (int)$kuota->resigned_month !== (int)$resMonth)) {
+            $kuota->is_resigned = true;
+            $kuota->resigned_year = (int)$resYear;
+            $kuota->resigned_month = (int)$resMonth;
             $dirty = true;
         }
         if ($dirty) {
@@ -733,6 +745,23 @@ class CutiRuleService
                 $k->keterangan = $expectedStatus;
                 $dirty = true;
             }
+            if ($matchedUser && $matchedUser->resigned_year && $matchedUser->resigned_month) {
+                if (!(bool)$k->is_resigned || (int)$k->resigned_year !== (int)$matchedUser->resigned_year || (int)$k->resigned_month !== (int)$matchedUser->resigned_month) {
+                    $k->is_resigned = true;
+                    $k->resigned_year = (int)$matchedUser->resigned_year;
+                    $k->resigned_month = (int)$matchedUser->resigned_month;
+                    $dirty = true;
+                }
+            } elseif ($matchedUser && $k->is_resigned && $k->resigned_year && $k->resigned_month && !$matchedUser->resigned_year) {
+                $matchedUser->resigned_year = (int)$k->resigned_year;
+                $matchedUser->resigned_month = (int)$k->resigned_month;
+                $matchedUser->resigned_at = $matchedUser->resigned_at ?: now();
+                $matchedUser->save();
+            }
+            if ($matchedUser && !empty(trim((string)$matchedUser->jabatan)) && $k->layanan !== trim((string)$matchedUser->jabatan)) {
+                $k->layanan = trim((string)$matchedUser->jabatan);
+                $dirty = true;
+            }
             if ($dirty) {
                 $k->save();
             }
@@ -741,10 +770,13 @@ class CutiRuleService
             if ($norm !== '') $seenNormNames[$norm] = true;
         }
 
-        // 2. Pastikan seluruh user naker terdaftar juga memiliki baris kuota
+        // 2. Pastikan seluruh user naker terdaftar (yang belum tereliminasi di awal tahun target) juga memiliki baris kuota
         foreach ($users as $u) {
             $isNaker = $u->hasAnyRole(['DC', 'TS', 'Agent', 'SPV']) || !empty(trim((string)$u->jabatan));
             if (!$isNaker) {
+                continue;
+            }
+            if ($this->isPeriodAfterResign($tahun, 1, $u->resigned_year, $u->resigned_month)) {
                 continue;
             }
             $norm = $this->normalizeName($u->name);
@@ -757,14 +789,20 @@ class CutiRuleService
             if ($norm !== '') $seenNormNames[$norm] = true;
         }
 
-        // 3. Wariskan naker non-user (misal dari import historis tahun sebelumnya) ke tahun target
+        // 3. Wariskan naker non-user aktif (belum tereliminasi sebelum tahun target) dari import historis
         $priorRows = CutiKuota::where('tahun', '<', $tahun)->orderByDesc('tahun')->get();
         foreach ($priorRows as $pr) {
+            if ($this->isPeriodAfterResign($tahun, 1, $pr->resigned_year, $pr->resigned_month)) {
+                continue;
+            }
             $norm = $this->normalizeName($pr->nama);
             if (($pr->user_id && isset($seenUserIds[$pr->user_id])) || ($norm !== '' && isset($seenNormNames[$norm]))) {
                 continue;
             }
             $matchedUser = $pr->user_id ? ($userById[$pr->user_id] ?? null) : ($norm !== '' ? ($userByNormName[$norm] ?? null) : null);
+            if ($matchedUser && $this->isPeriodAfterResign($tahun, 1, $matchedUser->resigned_year, $matchedUser->resigned_month)) {
+                continue;
+            }
             $this->ensureKuotaForNaker($pr->nama, $matchedUser, $pr->layanan, $tahun, $rules);
             if ($pr->user_id) $seenUserIds[$pr->user_id] = true;
             if ($norm !== '') $seenNormNames[$norm] = true;
@@ -814,7 +852,357 @@ class CutiRuleService
             ? null
             : "Kehadiran ({$khdPct}%) & Ketepatan Hadir ({$ktpPct}%) belum 100% — hanya dapat mengajukan Cuti.";
 
+        $resYear = $kuota->resigned_year ?: $user?->resigned_year;
+        $resMonth = $kuota->resigned_month ?: $user?->resigned_month;
+        $isResigned = (bool)($kuota->is_resigned || ($resYear && $resMonth));
+        $history = is_array($user?->ploting_history) ? array_values($user->ploting_history) : [];
+        $reversedHistory = array_reverse($history);
+        $latestMutation = null;
+        foreach ($reversedHistory as $h) {
+            $ev = strtolower((string)($h['event_type'] ?? ''));
+            if (in_array($ev, ['layanan_changed', 'role_changed', 'role_and_layanan_changed', 'resign'], true)
+                || (!empty($h['from_jabatan']) && !empty($h['to_jabatan']) && strcasecmp((string)$h['from_jabatan'], (string)$h['to_jabatan']) !== 0)) {
+                $latestMutation = $h;
+                break;
+            }
+        }
+
+        $resMeta = $this->resolveResignMetadata($user, $kuota);
+
+        $arr['is_resigned'] = $resMeta['is_resigned'];
+        $arr['eliminated_now'] = $resMeta['eliminated_now'];
+        $arr['resign_category'] = $resMeta['resign_category'];
+        $arr['resign_reason'] = $resMeta['resign_reason'];
+        $arr['effective_date'] = $resMeta['effective_date'];
+        $arr['resigned_year'] = $resMeta['resigned_year'];
+        $arr['resigned_month'] = $resMeta['resigned_month'];
+        $arr['resign_effective_label'] = $resMeta['resign_effective_label'];
+        $arr['mutation_count'] = count($history);
+        $arr['latest_mutation'] = $latestMutation;
+        $arr['ploting_history_preview'] = array_slice($reversedHistory, 0, 5);
+
         return $arr;
+    }
+
+    /**
+     * Ringkasan metadata status resign / akan resign / pemutusan mendadak milik naker.
+     */
+    public function resolveResignMetadata(?User $user, ?CutiKuota $kuota = null, ?Carbon $nowWib = null): array
+    {
+        $now = ($nowWib ?? Carbon::now('Asia/Jakarta'))->copy()->timezone('Asia/Jakarta');
+        $resYear = $kuota?->resigned_year ?: $user?->resigned_year;
+        $resMonth = $kuota?->resigned_month ?: $user?->resigned_month;
+        $isResigned = (bool)(($kuota && $kuota->is_resigned) || ($resYear && $resMonth));
+        $eliminatedNow = ($resYear && $resMonth)
+            ? $this->isPeriodAfterResign((int)$now->year, (int)$now->month, (int)$resYear, (int)$resMonth)
+            : false;
+
+        $category = null;
+        $effectiveDate = null;
+        if ($isResigned) {
+            $history = is_array($user?->ploting_history) ? array_values($user->ploting_history) : [];
+            for ($i = count($history) - 1; $i >= 0; $i--) {
+                $h = $history[$i];
+                $ev = strtolower((string)($h['event_type'] ?? ''));
+                if ($ev === 'reactivated') {
+                    break;
+                }
+                if ($ev === 'pemutusan_mendadak') {
+                    $category = 'pemutusan_mendadak';
+                    $effectiveDate = $h['effective_date'] ?? null;
+                    break;
+                }
+                if ($ev === 'resign') {
+                    $storedCat = $h['resign_category'] ?? null;
+                    $effectiveDate = $h['effective_date'] ?? null;
+                    if ($storedCat === 'pemutusan_mendadak') {
+                        $category = 'pemutusan_mendadak';
+                    } elseif ($storedCat === 'akan_resign') {
+                        $category = $eliminatedNow ? 'sudah_resign' : 'akan_resign';
+                    } elseif ($storedCat === 'sudah_resign') {
+                        $category = 'sudah_resign';
+                    }
+                    break;
+                }
+            }
+
+            if ($category === null) {
+                $reasonUpper = strtoupper((string)($user?->resign_reason ?? ''));
+                if (str_contains($reasonUpper, 'PEMUTUSAN')) {
+                    $category = 'pemutusan_mendadak';
+                } else {
+                    $category = $eliminatedNow ? 'sudah_resign' : 'akan_resign';
+                }
+            }
+        }
+
+        return [
+            'is_resigned'            => $isResigned,
+            'eliminated_now'         => $eliminatedNow,
+            'resign_category'        => $category,
+            'resigned_year'          => $resYear ? (int)$resYear : null,
+            'resigned_month'         => $resMonth ? (int)$resMonth : null,
+            'resign_effective_label' => ($resYear && $resMonth)
+                ? $this->formatNextMonthLabel((int)$resYear, (int)$resMonth)
+                : null,
+            'resign_reason'          => $user?->resign_reason,
+            'effective_date'         => $effectiveDate,
+        ];
+    }
+
+    /**
+     * Cek apakah target (year, month) berada sesudah bulan resign (sehingga naker tereliminasi).
+     */
+    public function isPeriodAfterResign(int $targetYear, int $targetMonth, ?int $resignedYear, ?int $resignedMonth): bool
+    {
+        if (!$resignedYear || !$resignedMonth) {
+            return false;
+        }
+        return ($targetYear * 12 + $targetMonth) > ($resignedYear * 12 + $resignedMonth);
+    }
+
+    /**
+     * Cek apakah CutiKuota tereliminasi untuk monitoring tahun target berdasarkan tanggal WIB saat ini.
+     */
+    public function isKuotaEliminatedForMonitoringYear(
+        CutiKuota $kuota,
+        ?User $matchedUser,
+        int $tahun,
+        ?Carbon $nowWib = null
+    ): bool {
+        $resYear = $kuota->resigned_year ?: $matchedUser?->resigned_year;
+        $resMonth = $kuota->resigned_month ?: $matchedUser?->resigned_month;
+        if (!$resYear || !$resMonth) {
+            return false;
+        }
+
+        if ($tahun > $resYear) {
+            return true;
+        }
+        if ($tahun < $resYear) {
+            return false;
+        }
+
+        $now = ($nowWib ?? Carbon::now('Asia/Jakarta'))->copy()->timezone('Asia/Jakarta');
+        return ($now->year * 12 + $now->month) > ($resYear * 12 + $resMonth);
+    }
+
+    /**
+     * Tambahkan entri event mutasi/layanan/resign ke JSON ploting_history milik User.
+     */
+    public function appendUserPlotingHistory(User $user, array $entry, bool $saveImmediately = false): void
+    {
+        $history = is_array($user->ploting_history) ? array_values($user->ploting_history) : [];
+
+        $normalized = [
+            'event_type'      => $entry['event_type'] ?? 'layanan_changed',
+            'resign_category' => $entry['resign_category'] ?? null,
+            'source'          => $entry['source'] ?? 'system',
+            'from_jabatan'    => $entry['from_jabatan'] ?? null,
+            'to_jabatan'      => $entry['to_jabatan'] ?? null,
+            'from_role'       => $entry['from_role'] ?? null,
+            'to_role'         => $entry['to_role'] ?? null,
+            'from_tl'         => $entry['from_tl'] ?? null,
+            'to_tl'           => $entry['to_tl'] ?? null,
+            'resigned_year'   => $entry['resigned_year'] ?? null,
+            'resigned_month'  => $entry['resigned_month'] ?? null,
+            'period_label'    => $entry['period_label'] ?? null,
+            'effective_from'  => $entry['effective_from'] ?? null,
+            'effective_date'  => $entry['effective_date'] ?? null,
+            'schedule_id'     => $entry['schedule_id'] ?? null,
+            'notes'           => $entry['notes'] ?? null,
+            'changed_by'      => $entry['changed_by'] ?? null,
+            'changed_at'      => $entry['changed_at'] ?? now()->toIso8601String(),
+        ];
+
+        // Hindari duplikasi persis untuk event resign/jadwal pada periode & kategori yang sama
+        $last = end($history);
+        if (is_array($last)
+            && ($last['event_type'] ?? '') === $normalized['event_type']
+            && ($last['resign_category'] ?? null) === $normalized['resign_category']
+            && ($last['period_label'] ?? null) === $normalized['period_label']
+            && ($last['effective_from'] ?? null) === $normalized['effective_from']
+            && ($last['from_jabatan'] ?? null) === $normalized['from_jabatan']
+            && ($last['to_jabatan'] ?? null) === $normalized['to_jabatan']
+            && (int)($last['schedule_id'] ?? 0) === (int)($normalized['schedule_id'] ?? 0)) {
+            return;
+        }
+
+        $history[] = $normalized;
+        $user->ploting_history = $history;
+        if ($saveImmediately) {
+            $user->save();
+        }
+    }
+
+    /**
+     * Tandai naker sebagai RESIGN / AKAN RESIGN / PEMUTUSAN MENDADAK dan tereliminasi mulai bulan target.
+     */
+    public function markNakerResigned(
+        ?User $user,
+        string $nama,
+        int $resYear,
+        int $resMonth,
+        string $source = 'jadwal_final',
+        ?int $scheduleId = null,
+        ?string $changedBy = null,
+        ?string $notes = null,
+        ?string $resignCategory = null,
+        ?string $effectiveDate = null
+    ): void {
+        $curLabel = $this->formatMonthYearLabel($resYear, $resMonth);
+        $effLabel = $this->formatNextMonthLabel($resYear, $resMonth);
+        $category = in_array($resignCategory, ['sudah_resign', 'akan_resign', 'pemutusan_mendadak'], true)
+            ? $resignCategory
+            : null;
+        $isManual = $source === 'manual_dc';
+
+        if ($notes !== null && trim($notes) !== '') {
+            $reason = trim($notes);
+        } elseif ($category === 'pemutusan_mendadak') {
+            $reason = "Pemutusan mendadak oleh perusahaan; efektif non-aktif mulai {$effLabel}.";
+        } elseif ($category === 'sudah_resign') {
+            $reason = "Sudah resign; non-aktif dan tereliminasi mulai {$effLabel}.";
+        } elseif ($category === 'akan_resign') {
+            $reason = "Akan resign (terjadwal); tereliminasi otomatis mulai {$effLabel}.";
+        } else {
+            $reason = "Tertanda RESIGN pada {$curLabel}; tereliminasi otomatis mulai {$effLabel}.";
+        }
+
+        $eventType = $category === 'pemutusan_mendadak' ? 'pemutusan_mendadak' : 'resign';
+        $toJabatanLabel = $category === 'pemutusan_mendadak' ? 'PEMUTUSAN MENDADAK' : 'RESIGN';
+        $toRoleLabel = $category === 'pemutusan_mendadak' ? 'PEMUTUSAN MENDADAK' : 'RESIGN';
+        $nowWib = Carbon::now('Asia/Jakarta');
+        $eliminatedNow = $this->isPeriodAfterResign((int)$nowWib->year, (int)$nowWib->month, $resYear, $resMonth);
+
+        if ($user) {
+            $existingYm = ($user->resigned_year && $user->resigned_month)
+                ? ($user->resigned_year * 12 + $user->resigned_month)
+                : 0;
+            $newYm = $resYear * 12 + $resMonth;
+
+            if ($isManual || $existingYm === 0 || $newYm <= $existingYm || $existingYm < $newYm) {
+                $user->resigned_year = $resYear;
+                $user->resigned_month = $resMonth;
+                $user->resigned_at = now();
+                $user->resign_reason = $reason;
+            }
+
+            $alreadyLogged = !$isManual && collect($user->ploting_history ?? [])->contains(function ($h) use ($resYear, $resMonth, $eventType) {
+                return ($h['event_type'] ?? '') === $eventType
+                    && (int)($h['resigned_year'] ?? 0) === $resYear
+                    && (int)($h['resigned_month'] ?? 0) === $resMonth;
+            });
+
+            if (!$alreadyLogged) {
+                $this->appendUserPlotingHistory($user, [
+                    'event_type'      => $eventType,
+                    'resign_category' => $category,
+                    'source'          => $source,
+                    'from_jabatan'    => $user->jabatan,
+                    'to_jabatan'      => $toJabatanLabel,
+                    'from_role'       => $user->roles()->first()?->name,
+                    'to_role'         => $toRoleLabel,
+                    'resigned_year'   => $resYear,
+                    'resigned_month'  => $resMonth,
+                    'period_label'    => $curLabel,
+                    'effective_from'  => $effLabel,
+                    'effective_date'  => $effectiveDate,
+                    'schedule_id'     => $scheduleId,
+                    'notes'           => $reason,
+                    'changed_by'      => $changedBy,
+                ], false);
+            }
+
+            $user->save();
+
+            // Jika sudah efektif non-aktif di bulan berjalan, cabut token aktif seketika
+            if ($eliminatedNow) {
+                $user->tokens()->delete();
+            }
+        }
+
+        $norm = $this->normalizeName($user?->name ?: $nama);
+        $minKuotaYear = min($resYear, (int)$nowWib->year);
+        CutiKuota::where('tahun', '>=', $minKuotaYear)
+            ->where(function ($q) use ($user, $norm) {
+                if ($user) {
+                    $q->where('user_id', $user->id);
+                    if ($norm !== '') {
+                        $q->orWhereRaw('LOWER(TRIM(nama)) = ?', [$norm]);
+                    }
+                } elseif ($norm !== '') {
+                    $q->whereRaw('LOWER(TRIM(nama)) = ?', [$norm]);
+                }
+            })
+            ->update([
+                'is_resigned'    => true,
+                'resigned_year'  => $resYear,
+                'resigned_month' => $resMonth,
+            ]);
+    }
+
+    /**
+     * Aktifkan kembali naker yang sebelumnya ditandai RESIGN.
+     */
+    public function reactivateResignedNaker(?User $user, string $nama, ?string $changedBy = null, ?string $layanan = null): void
+    {
+        if ($user) {
+            $oldRes = $user->resignEffectiveLabel();
+            $user->resigned_year = null;
+            $user->resigned_month = null;
+            $user->resigned_at = null;
+            $user->resign_reason = null;
+            if ($layanan !== null && trim($layanan) !== '') {
+                $user->jabatan = trim($layanan);
+            }
+            $this->appendUserPlotingHistory($user, [
+                'event_type'   => 'reactivated',
+                'source'       => 'manual_dc',
+                'from_jabatan' => $oldRes ? "RESIGN ({$oldRes})" : 'RESIGN',
+                'to_jabatan'   => $user->jabatan,
+                'notes'        => 'Akun diaktifkan kembali oleh Desk Control.',
+                'changed_by'   => $changedBy,
+            ], true);
+        }
+
+        $norm = $this->normalizeName($user?->name ?: $nama);
+        $kuotaUpdate = [
+            'is_resigned'    => false,
+            'resigned_year'  => null,
+            'resigned_month' => null,
+        ];
+        if ($layanan !== null && trim($layanan) !== '') {
+            $kuotaUpdate['layanan'] = trim($layanan);
+        }
+
+        CutiKuota::where(function ($q) use ($user, $norm) {
+            if ($user) {
+                $q->where('user_id', $user->id);
+                if ($norm !== '') {
+                    $q->orWhereRaw('LOWER(TRIM(nama)) = ?', [$norm]);
+                }
+            } elseif ($norm !== '') {
+                $q->whereRaw('LOWER(TRIM(nama)) = ?', [$norm]);
+            }
+        })->update($kuotaUpdate);
+    }
+
+    public function formatMonthYearLabel(int $year, int $month): string
+    {
+        $months = [
+            1 => 'Januari', 2 => 'Februari', 3 => 'Maret', 4 => 'April',
+            5 => 'Mei', 6 => 'Juni', 7 => 'Juli', 8 => 'Agustus',
+            9 => 'September', 10 => 'Oktober', 11 => 'November', 12 => 'Desember',
+        ];
+        return ($months[$month] ?? $month) . ' ' . $year;
+    }
+
+    public function formatNextMonthLabel(int $year, int $month): string
+    {
+        $nextYear = $month === 12 ? $year + 1 : $year;
+        $nextMonth = $month === 12 ? 1 : $month + 1;
+        return $this->formatMonthYearLabel($nextYear, $nextMonth);
     }
 
     private function calcCompletedMonths(string $joinStr, Carbon $asOf): int

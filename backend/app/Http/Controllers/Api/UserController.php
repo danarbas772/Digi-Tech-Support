@@ -117,7 +117,8 @@ class UserController extends Controller
         string $password,
         mixed $rawJoinDate,
         string $fingerId,
-        string $teamLeader
+        string $teamLeader,
+        string $statusText = ''
     ): ?array {
         $cleanName = trim($name);
         if ($cleanName === '' || strtoupper($cleanName) === 'NAMA') {
@@ -140,6 +141,11 @@ class UserController extends Controller
 
         $cleanLayanan = trim($layanan);
         $upperLay = strtoupper($cleanLayanan);
+        $upperStat = strtoupper(trim($statusText));
+        $isResign = str_contains($upperLay, 'RESIGN')
+            || str_contains($upperStat, 'RESIGN')
+            || in_array($upperStat, ['NON-AKTIF', 'NON AKTIF', 'KELUAR', 'OFFBOARD'], true);
+
         if (str_contains($upperLay, 'DESK CONTROL')) {
             $role = 'DC';
         } elseif (str_contains($upperLay, 'TECHNICAL SUPPORT')) {
@@ -149,16 +155,17 @@ class UserController extends Controller
         }
 
         return [
-            'name'        => $cleanName,
-            'gender'      => trim($gender),
-            'jabatan'     => $cleanLayanan,
-            'account'     => $localPart,
-            'email'       => $email,
-            'role'        => $role,
-            'join_date'   => $this->ruleService->parseJoinDate($rawJoinDate),
-            'finger_id'   => trim($fingerId) ?: null,
-            'team_leader' => trim($teamLeader) ?: null,
-            'password'    => trim($password) !== '' ? trim($password) : '12345',
+            'name'          => $cleanName,
+            'gender'        => trim($gender),
+            'jabatan'       => $isResign && $upperLay === 'RESIGN' ? '' : $cleanLayanan,
+            'account'       => $localPart,
+            'email'         => $email,
+            'role'          => $role,
+            'join_date'     => $this->ruleService->parseJoinDate($rawJoinDate),
+            'finger_id'     => trim($fingerId) ?: null,
+            'team_leader'   => trim($teamLeader) ?: null,
+            'password'      => trim($password) !== '' ? trim($password) : '12345',
+            'is_resign_row' => $isResign,
         ];
     }
 
@@ -435,7 +442,7 @@ class UserController extends Controller
         }
 
         // 3. Detect column indices in target sheet
-        $colMap = ['nama' => null, 'jk' => null, 'layanan' => null, 'account' => null, 'password' => null, 'join_date' => null, 'finger_id' => null, 'team_leader' => null];
+        $colMap = ['nama' => null, 'jk' => null, 'layanan' => null, 'account' => null, 'password' => null, 'join_date' => null, 'finger_id' => null, 'team_leader' => null, 'status' => null];
         $headerRowIdx = 0;
         $maxHeaderScan = min(5, count($targetRows));
         for ($r = 0; $r < $maxHeaderScan; $r++) {
@@ -449,6 +456,7 @@ class UserController extends Controller
                 if (in_array($val, ['TMT', 'TANGGAL MASUK', 'TGL MASUK', 'JOIN DATE', 'JOIN_DATE', 'MULAI KERJA', 'TANGGAL BERGABUNG'])) $colMap['join_date'] = $cIdx;
                 if (in_array($val, ['FINGER', 'NO AKUN FINGER', 'NO FINGER', 'FINGER ID', 'ID FINGER'])) $colMap['finger_id'] = $cIdx;
                 if (in_array($val, ['TEAM LEADER', 'TL', 'TEAM_LEADER'])) $colMap['team_leader'] = $cIdx;
+                if (in_array($val, ['STATUS', 'KETERANGAN', 'STATUS NAKER', 'KEAKTIFAN'])) $colMap['status'] = $cIdx;
             }
             if ($colMap['nama'] !== null) break;
         }
@@ -471,6 +479,7 @@ class UserController extends Controller
             $rawJoinDate = $colMap['join_date'] !== null ? ($row[$colMap['join_date']] ?? null) : null;
             $fingerId = $colMap['finger_id'] !== null ? trim((string)($row[$colMap['finger_id']] ?? '')) : '';
             $teamLeader = $colMap['team_leader'] !== null ? trim((string)($row[$colMap['team_leader']] ?? '')) : '';
+            $statusText = $colMap['status'] !== null ? trim((string)($row[$colMap['status']] ?? '')) : '';
 
             $rawAccount = $customAccount !== ''
                 ? $customAccount
@@ -484,7 +493,8 @@ class UserController extends Controller
                 $customPassword,
                 $rawJoinDate,
                 $fingerId,
-                $teamLeader
+                $teamLeader,
+                $statusText
             );
             if ($normalized !== null) {
                 $parsed[] = $normalized;
@@ -530,7 +540,7 @@ class UserController extends Controller
 
         $parsedUsers = [];
         $isFirstLine = true;
-        $map = ['name' => -1, 'gender' => -1, 'jabatan' => -1, 'account' => -1, 'password' => -1, 'join_date' => -1, 'finger_id' => -1, 'team_leader' => -1];
+        $map = ['name' => -1, 'gender' => -1, 'jabatan' => -1, 'account' => -1, 'password' => -1, 'join_date' => -1, 'finger_id' => -1, 'team_leader' => -1, 'status' => -1];
 
         while (($row = fgetcsv($handle, 10000, $delimiter)) !== false) {
             if (empty(array_filter($row))) continue;
@@ -549,12 +559,13 @@ class UserController extends Controller
                         elseif (in_array($col, ['TMT', 'TANGGAL MASUK', 'TGL MASUK', 'JOIN DATE', 'JOIN_DATE', 'MULAI KERJA', 'TANGGAL BERGABUNG'])) $map['join_date'] = $idx;
                         elseif (in_array($col, ['FINGER', 'NO AKUN FINGER', 'NO FINGER', 'FINGER ID', 'ID FINGER'])) $map['finger_id'] = $idx;
                         elseif (in_array($col, ['TEAM LEADER', 'TL', 'TEAM_LEADER'])) $map['team_leader'] = $idx;
+                        elseif (in_array($col, ['STATUS', 'KETERANGAN', 'STATUS NAKER', 'KEAKTIFAN'])) $map['status'] = $idx;
                     }
                     continue;
                 }
             }
 
-            $name = ''; $gender = ''; $jabatan = ''; $account = ''; $password = ''; $rawJoinDate = null; $fingerId = ''; $teamLeader = '';
+            $name = ''; $gender = ''; $jabatan = ''; $account = ''; $password = ''; $rawJoinDate = null; $fingerId = ''; $teamLeader = ''; $statusText = '';
 
             if ($map['name'] !== -1) {
                 $name        = trim($row[$map['name']] ?? '');
@@ -566,6 +577,7 @@ class UserController extends Controller
                 $rawJoinDate = $map['join_date'] !== -1 ? trim($row[$map['join_date']] ?? '') : null;
                 $fingerId    = $map['finger_id'] !== -1 ? trim($row[$map['finger_id']] ?? '') : '';
                 $teamLeader  = $map['team_leader'] !== -1 ? trim($row[$map['team_leader']] ?? '') : '';
+                $statusText  = $map['status'] !== -1 ? trim($row[$map['status']] ?? '') : '';
             } else {
                 if (count($row) >= 5 && (is_numeric($row[0]) || empty($row[0]))) {
                     [$_, $name, $gender, $jabatan, $account] = $row;
@@ -590,7 +602,8 @@ class UserController extends Controller
                 $password,
                 $rawJoinDate,
                 $fingerId,
-                $teamLeader
+                $teamLeader,
+                $statusText
             );
             if ($normalized !== null) {
                 $parsedUsers[] = $normalized;
@@ -656,6 +669,7 @@ class UserController extends Controller
         $spvCount = 0;
         $layananChangedCount = 0;
         $roleChangedCount = 0;
+        $resignCount = 0;
         $newCount = 0;
 
         foreach ($result as &$row) {
@@ -678,10 +692,11 @@ class UserController extends Controller
                 $existingCount++;
                 $row['exists'] = true;
                 $row['matched_by'] = $matchedBy;
+                $row['preserved_email'] = $existingUser->email;
 
                 $prevRole = $existingUser->roles->first()?->name ?? 'Agent';
                 $prevJabatan = trim($existingUser->jabatan ?? '');
-                $targetRole = $row['role']; // 'TS' atau 'Agent' dari sheet
+                $targetRole = $row['role']; // 'TS', 'DC', atau 'Agent' dari sheet
 
                 $row['prev_role'] = $prevRole;
                 $row['prev_jabatan'] = $prevJabatan;
@@ -690,19 +705,31 @@ class UserController extends Controller
                     $row['join_date'] = $row['prev_join_date'];
                 }
 
-                // Cek apakah user adalah SPV / Admin (role terlindungi)
-                if ($existingUser->hasRole('SPV') || $existingUser->hasRole('Admin')) {
+                $alreadyResigned = (bool)($existingUser->resigned_year && $existingUser->resigned_month);
+                $row['already_resigned'] = $alreadyResigned;
+
+                if (!empty($row['is_resign_row'])) {
+                    $resignCount++;
+                    $row['is_spv'] = false;
+                    $row['role'] = $prevRole;
+                    $row['jabatan'] = $row['jabatan'] ?: $prevJabatan;
+                    $row['is_layanan_changed'] = false;
+                    $row['is_role_changed'] = false;
+                    $row['status'] = 'resign';
+                    $row['status_label'] = 'Resign (Non-Aktif bln depan)';
+                    $row['status_desc'] = 'Ditandai resign; tereliminasi otomatis mulai bulan berikutnya & arsip tetap utuh.';
+                } elseif ($existingUser->hasRole('SPV') || $existingUser->hasRole('Admin')) {
                     $row['is_spv'] = true;
                     $row['role'] = $existingUser->hasRole('SPV') ? 'SPV' : 'Admin';
                     $spvCount++;
                     $row['status'] = 'spv_tetap';
                     $row['status_label'] = 'SPV (Tetap)';
-                    $row['status_desc'] = 'Role SPV/Admin terlindungi & tidak diubah.';
+                    $row['status_desc'] = 'Role SPV/Admin & kredensial login terlindungi.';
                 } else {
                     $row['is_spv'] = false;
                     $row['role'] = $targetRole;
 
-                    $isLayananChanged = (!empty($prevJabatan) && strcasecmp($prevJabatan, trim($row['jabatan'])) !== 0);
+                    $isLayananChanged = (!empty($prevJabatan) && !empty(trim((string)$row['jabatan'])) && strcasecmp($prevJabatan, trim($row['jabatan'])) !== 0);
                     $isRoleChanged = ($prevRole !== $targetRole);
 
                     $row['is_layanan_changed'] = $isLayananChanged;
@@ -714,7 +741,7 @@ class UserController extends Controller
                     if ($isRoleChanged && $isLayananChanged) {
                         $row['status'] = 'role_and_layanan_changed';
                         $row['status_label'] = "Assesment & Pindah ({$prevRole} → {$targetRole})";
-                        $row['status_desc'] = "Dari {$prevJabatan} ke {$row['jabatan']}";
+                        $row['status_desc'] = "Dari {$prevJabatan} ke {$row['jabatan']} (kredensial, link eskalasi & template tetap aman)";
                     } elseif ($isRoleChanged) {
                         $row['status'] = 'role_changed';
                         $row['status_label'] = "Assesment ({$prevRole} → {$targetRole})";
@@ -722,15 +749,19 @@ class UserController extends Controller
                     } elseif ($isLayananChanged) {
                         $row['status'] = 'layanan_changed';
                         $row['status_label'] = 'Pindah Layanan';
-                        $row['status_desc'] = "Pindah dari {$prevJabatan} ke {$row['jabatan']}";
+                        $row['status_desc'] = "Pindah dari {$prevJabatan} ke {$row['jabatan']} (kredensial, link eskalasi & template tetap aman)";
                     } else {
                         $row['status'] = 'tetap';
                         $row['status_label'] = 'Tetap';
-                        $row['status_desc'] = 'Layanan dan role tetap sama';
+                        $row['status_desc'] = 'Layanan & role sama; data login/template/link aman';
                     }
                 }
             } else {
-                $newCount++;
+                if (!empty($row['is_resign_row'])) {
+                    $resignCount++;
+                } else {
+                    $newCount++;
+                }
                 $row['exists'] = false;
                 $row['is_spv'] = false;
                 $row['matched_by'] = null;
@@ -738,9 +769,11 @@ class UserController extends Controller
                 $row['prev_jabatan'] = null;
                 $row['is_layanan_changed'] = false;
                 $row['is_role_changed'] = false;
-                $row['status'] = 'baru';
-                $row['status_label'] = 'Baru';
-                $row['status_desc'] = 'Naker baru terdaftar di sistem';
+                $row['status'] = !empty($row['is_resign_row']) ? 'resign' : 'baru';
+                $row['status_label'] = !empty($row['is_resign_row']) ? 'Resign' : 'Baru';
+                $row['status_desc'] = !empty($row['is_resign_row'])
+                    ? 'Ditandai resign (non-aktif bulan depan)'
+                    : 'Naker baru terdaftar di sistem';
             }
 
             if ($row['role'] === 'TS') $tsCount++;
@@ -755,6 +788,7 @@ class UserController extends Controller
             'new_count'             => $newCount,
             'layanan_changed_count' => $layananChangedCount,
             'role_changed_count'    => $roleChangedCount,
+            'resign_count'          => $resignCount,
             'spv_count'             => $spvCount,
             'ts_count'              => $tsCount,
             'dc_count'              => $dcCount,
@@ -768,28 +802,36 @@ class UserController extends Controller
     public function importAgents(Request $request): JsonResponse
     {
         $request->validate([
-            'users'             => ['required', 'array', 'min:1'],
-            'users.*.name'      => ['required', 'string'],
-            'users.*.email'     => ['required', 'string', 'min:3'],  // tidak pakai rule 'email' agar @ts.internal lolos
-            'users.*.gender'    => ['nullable', 'string'],
-            'users.*.jabatan'   => ['nullable', 'string'],
-            'users.*.role'        => ['nullable', 'string'],
-            'users.*.join_date'   => ['nullable', 'date'],
-            'users.*.finger_id'   => ['nullable', 'string', 'max:50'],
-            'users.*.team_leader' => ['nullable', 'string', 'max:255'],
-            'users.*.password'    => ['nullable', 'string'],
+            'users'                 => ['required', 'array', 'min:1'],
+            'users.*.name'          => ['required', 'string'],
+            'users.*.email'         => ['required', 'string', 'min:3'],  // tidak pakai rule 'email' agar @ts.internal lolos
+            'users.*.gender'        => ['nullable', 'string'],
+            'users.*.jabatan'       => ['nullable', 'string'],
+            'users.*.role'          => ['nullable', 'string'],
+            'users.*.join_date'     => ['nullable', 'date'],
+            'users.*.finger_id'     => ['nullable', 'string', 'max:50'],
+            'users.*.team_leader'   => ['nullable', 'string', 'max:255'],
+            'users.*.password'      => ['nullable', 'string'],
+            'users.*.is_resign_row' => ['nullable', 'boolean'],
         ]);
+
+        $actorName = $request->user()?->name ?: 'Import Data Naker';
+        $nowWib = \Carbon\Carbon::now('Asia/Jakarta');
 
         DB::beginTransaction();
         try {
             $count = 0;
             $updatedCount = 0;
             $insertedCount = 0;
+            $mutatedCount = 0;
+            $resignedCount = 0;
 
             foreach ($request->input('users') as $userData) {
                 $email = strtolower(trim($userData['email']));
                 $rawName = trim($userData['name']);
                 $normName = strtolower(preg_replace('/\s+/', ' ', $rawName));
+                $isResignRow = filter_var($userData['is_resign_row'] ?? false, FILTER_VALIDATE_BOOLEAN)
+                    || strtoupper(trim((string)($userData['jabatan'] ?? ''))) === 'RESIGN';
 
                 // 1. Cari user existing: utamakan Nama Lengkap (identitas fisik utama), lalu fallback ke Email
                 $user = User::with('roles')
@@ -809,10 +851,13 @@ class UserController extends Controller
 
                 $oldJabatan = $user->jabatan;
                 $oldRole = $user->roles->first()?->name ?? 'Agent';
+                $oldTl = $user->team_leader;
 
                 $user->name = $rawName;
                 $user->gender = $userData['gender'] ?? $user->gender;
-                $user->jabatan = $userData['jabatan'] ?? $user->jabatan;
+                if (!$isResignRow && isset($userData['jabatan']) && trim((string)$userData['jabatan']) !== '') {
+                    $user->jabatan = trim((string)$userData['jabatan']);
+                }
                 if (!empty($userData['join_date'])) {
                     $parsedJd = $this->ruleService->parseJoinDate($userData['join_date']);
                     if ($parsedJd !== null) {
@@ -826,31 +871,25 @@ class UserController extends Controller
                     $user->team_leader = trim((string)$userData['team_leader']);
                 }
 
-                // Jika user lama dan email baru berbeda (misal format SIP baru saat TS),
-                // sinkronkan email jika email baru belum dipakai user lain
-                if (!$isNew && strtolower($user->email) !== $email) {
-                    $emailConflict = User::where('id', '!=', $user->id)
-                        ->whereRaw('LOWER(email) = ?', [$email])
-                        ->exists();
-                    if (!$emailConflict) {
-                        $user->email = $email;
-                    }
+                // JAGA KREDENSIAL LOGIN & DATA TERKAIT USER EXISTING:
+                // Jangan menimpa email/SIP login maupun password user yang sudah terdaftar agar Link Eskalasi,
+                // Template, dan sesi/kredensial login tetap utuh saat upload plottingan bulanan.
+                if ($isNew || empty(trim((string)$user->email))) {
+                    $user->email = $email;
                 }
-
-                // Password handling:
-                // Jangan reset password user yang sudah ada ke '12345' jika mereka sudah memiliki password aktif,
-                // kecuali ada password kustom khusus yang diinputkan selain '12345'.
-                if (!empty($userData['password']) && $userData['password'] !== '12345') {
-                    $user->password = Hash::make($userData['password']);
-                } elseif ($isNew) {
+                if ($isNew) {
                     $user->password = Hash::make(!empty($userData['password']) ? $userData['password'] : '12345');
+                } elseif (empty($user->password)) {
+                    $user->password = Hash::make('12345');
                 }
 
                 // Role handling:
                 // "role yang tidak berubah adalah spv":
-                // If user is SPV or Admin, do NOT overwrite their role!
+                // If user is SPV or Admin (atau baris resign), do NOT overwrite their role!
                 if ($user->hasRole('SPV') || $user->hasRole('Admin')) {
                     $newRole = $user->hasRole('SPV') ? 'SPV' : 'Admin';
+                } elseif ($isResignRow && !$isNew) {
+                    $newRole = $oldRole;
                 } else {
                     $targetRole = !empty($userData['role']) ? trim($userData['role']) : null;
                     if (!$targetRole) {
@@ -868,20 +907,74 @@ class UserController extends Controller
                     $newRole = $targetRole;
                 }
 
-                // Catat audit trail ploting_history jika ada perubahan layanan atau role pada naker existing
-                if (!$isNew && ($oldJabatan !== $user->jabatan || $oldRole !== $newRole)) {
-                    $history = $user->ploting_history ?? [];
-                    $history[] = [
+                // Catat audit trail ploting_history jika ada perubahan layanan / role / TL pada naker existing
+                $layananChanged = !$isNew && !$isResignRow && !empty($user->jabatan) && strcasecmp((string)$oldJabatan, (string)$user->jabatan) !== 0;
+                $roleChanged = !$isNew && !$isResignRow && ($oldRole !== $newRole);
+                $tlChanged = !$isNew && !$isResignRow && !empty($user->team_leader) && strcasecmp((string)$oldTl, (string)$user->team_leader) !== 0;
+
+                if ($layananChanged || $roleChanged || $tlChanged) {
+                    $eventType = ($layananChanged && $roleChanged)
+                        ? 'role_and_layanan_changed'
+                        : ($roleChanged ? 'role_changed' : ($layananChanged ? 'layanan_changed' : 'tl_changed'));
+
+                    $descParts = [];
+                    if ($layananChanged) {
+                        $descParts[] = "Layanan: " . ($oldJabatan ?: '-') . " → {$user->jabatan}";
+                    }
+                    if ($roleChanged) {
+                        $descParts[] = "Role: {$oldRole} → {$newRole}";
+                    }
+                    if ($tlChanged) {
+                        $descParts[] = "TL: " . ($oldTl ?: '-') . " → {$user->team_leader}";
+                    }
+
+                    $this->ruleService->appendUserPlotingHistory($user, [
+                        'event_type'   => $eventType,
+                        'source'       => 'import_naker',
                         'from_jabatan' => $oldJabatan,
                         'to_jabatan'   => $user->jabatan,
                         'from_role'    => $oldRole,
                         'to_role'      => $newRole,
-                        'changed_at'   => now()->toIso8601String(),
-                    ];
-                    $user->ploting_history = $history;
+                        'from_tl'      => $oldTl,
+                        'to_tl'        => $user->team_leader,
+                        'period_label' => $this->ruleService->formatMonthYearLabel((int)$nowWib->year, (int)$nowWib->month),
+                        'notes'        => implode(' • ', $descParts) . ' (Upload Data Naker)',
+                        'changed_by'   => $actorName,
+                    ], false);
+
+                    if ($layananChanged || $roleChanged) {
+                        $mutatedCount++;
+                    }
+                } elseif ($isNew) {
+                    $this->ruleService->appendUserPlotingHistory($user, [
+                        'event_type'   => 'baru',
+                        'source'       => 'import_naker',
+                        'from_jabatan' => null,
+                        'to_jabatan'   => $user->jabatan,
+                        'from_role'    => null,
+                        'to_role'      => $newRole,
+                        'to_tl'        => $user->team_leader,
+                        'period_label' => $this->ruleService->formatMonthYearLabel((int)$nowWib->year, (int)$nowWib->month),
+                        'notes'        => "Terdaftar di layanan {$user->jabatan} melalui Upload Data Naker",
+                        'changed_by'   => $actorName,
+                    ], false);
                 }
 
                 $user->save();
+
+                if ($isResignRow) {
+                    $this->ruleService->markNakerResigned(
+                        $user,
+                        $user->name,
+                        (int)$nowWib->year,
+                        (int)$nowWib->month,
+                        'import_naker',
+                        null,
+                        $actorName
+                    );
+                    $resignedCount++;
+                }
+
                 $this->syncUserCutiKuota($user);
                 $count++;
             }
@@ -892,10 +985,12 @@ class UserController extends Controller
         }
 
         return response()->json([
-            'message'        => "Berhasil memproses {$count} data naker ({$insertedCount} baru, {$updatedCount} diperbarui/dimutasi).",
+            'message'        => "Berhasil memproses {$count} data naker ({$insertedCount} baru, {$updatedCount} diperbarui, {$mutatedCount} mutasi layanan, {$resignedCount} resign). Kredensial, Link Eskalasi & Template tetap utuh.",
             'count'          => $count,
             'inserted_count' => $insertedCount,
             'updated_count'  => $updatedCount,
+            'mutated_count'  => $mutatedCount,
+            'resigned_count' => $resignedCount,
         ]);
     }
 

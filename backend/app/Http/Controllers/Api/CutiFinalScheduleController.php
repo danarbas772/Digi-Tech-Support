@@ -118,6 +118,7 @@ class CutiFinalScheduleController extends Controller
                 $prefMonth,
                 true
             );
+            $changeSummary = $this->importService->analyzeAndSyncScheduleChanges($parsed, false, $user);
         } catch (\Throwable $e) {
             return response()->json([
                 'success'        => false,
@@ -145,6 +146,7 @@ class CutiFinalScheduleController extends Controller
             'layanans'            => $parsed['layanans'],
             'layanans_breakdown'  => $parsed['layanans_breakdown'],
             'shift_summary'       => $parsed['shift_summary'],
+            'change_summary'      => $changeSummary,
             'preview_nakers'      => $parsed['nakers'],
         ]);
     }
@@ -275,6 +277,14 @@ class CutiFinalScheduleController extends Controller
             ]);
 
             if ($parsed !== null) {
+                $changeSummary = $this->importService->analyzeAndSyncScheduleChanges($parsed, true, $user, $record);
+                $record->imported_nakers_count = $parsed['nakers_count'] ?? 0;
+                $record->imported_entries_count = $parsed['entries_count'] ?? 0;
+                $record->imported_layanans = $parsed['layanans'] ?? null;
+                $record->shift_summary = $parsed['shift_summary'] ?? null;
+                $record->change_summary = $changeSummary;
+                $record->save();
+
                 $this->importService->persistParsedEntries($record, $parsed);
             }
 
@@ -293,6 +303,16 @@ class CutiFinalScheduleController extends Controller
         $parts = [];
         if ($parsed !== null) {
             $parts[] = "{$parsed['nakers_count']} naker ({$parsed['layanans_count']} layanan, {$parsed['entries_count']} sel jadwal) berhasil diimpor";
+            $cs = $parsed['change_summary'] ?? [];
+            if (!empty($cs['layanan_changed_count'])) {
+                $parts[] = "{$cs['layanan_changed_count']} perubahan layanan dicatat";
+            }
+            if (!empty($cs['eliminated_resign_count'])) {
+                $parts[] = "{$cs['eliminated_resign_count']} naker resign tereliminasi";
+            }
+            if (!empty($cs['resign_count'])) {
+                $parts[] = "{$cs['resign_count']} tertanda RESIGN untuk bulan depan";
+            }
         }
         if ($markCompanyApproved && $approvedCount > 0) {
             $parts[] = "{$approvedCount} pengajuan ACC DC ikut disahkan";
@@ -468,6 +488,10 @@ class CutiFinalScheduleController extends Controller
                 'shift_summary'    => $e->shift_summary ?? [],
                 'total_hari_kerja' => $e->total_hari_kerja,
                 'total_hari'       => $e->total_hari,
+                'is_resigned'      => (bool)$e->is_resigned,
+                'prev_layanan'     => $e->prev_layanan,
+                'change_status'    => $e->change_status,
+                'change_notes'     => $e->change_notes,
             ];
         };
 
@@ -522,6 +546,7 @@ class CutiFinalScheduleController extends Controller
                 'source_sheet'          => $schedule->source_sheet,
                 'original_filename'     => $schedule->original_filename,
                 'imported_nakers_count' => $schedule->imported_nakers_count,
+                'change_summary'        => $schedule->change_summary ?? null,
                 'uploader_name'         => $schedule->uploader?->name ?? 'Desk Control',
                 'uploaded_at'           => $schedule->created_at?->toIso8601String(),
             ],

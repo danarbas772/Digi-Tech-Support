@@ -3,6 +3,8 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\CutiFinalSchedule;
+use App\Models\CutiFinalScheduleEntry;
 use App\Models\CutiKuota;
 use App\Models\CutiRequest;
 use App\Models\User;
@@ -255,27 +257,42 @@ class CutiController extends Controller
     {
         $layananLabel = trim($layanan);
         $normLayanan = $this->normalizeName($layananLabel);
+        $nowWib = Carbon::now('Asia/Jakarta');
+        $checkYear = $tahun;
+        $checkMonth = (int)$nowWib->month;
+        if (!empty($dates)) {
+            $firstDt = Carbon::parse((string)$dates[0]);
+            $checkYear = (int)$firstDt->year;
+            $checkMonth = (int)$firstDt->month;
+        } elseif ($tahun > (int)$nowWib->year) {
+            $checkMonth = 1;
+        }
 
-        // Hitung jumlah unik naker pada layanan target (gabungan CutiKuota tahun target & User aktif)
+        // Hitung jumlah unik naker aktif pada layanan target (keluarkan naker yang sudah resign untuk periode target)
         $uniqueNakers = [];
         if ($normLayanan !== '') {
-            $kuotaNames = CutiKuota::where('tahun', $tahun)
+            $kuotaRows = CutiKuota::where('tahun', $tahun)
                 ->whereRaw('LOWER(TRIM(layanan)) = ?', [$normLayanan])
-                ->pluck('nama');
-            foreach ($kuotaNames as $nm) {
-                $n = $this->normalizeName($nm);
-                if ($n !== '') {
+                ->get(['nama', 'is_resigned', 'resigned_year', 'resigned_month']);
+            foreach ($kuotaRows as $kr) {
+                $n = $this->normalizeName($kr->nama);
+                if ($n !== '' && !$this->ruleService->isPeriodAfterResign($checkYear, $checkMonth, $kr->resigned_year, $kr->resigned_month)) {
                     $uniqueNakers[$n] = true;
                 }
             }
 
-            $userNames = User::whereRaw('LOWER(TRIM(jabatan)) = ?', [$normLayanan])
-                ->pluck('name');
-            foreach ($userNames as $nm) {
-                $n = $this->normalizeName($nm);
-                if ($n !== '') {
-                    $uniqueNakers[$n] = true;
+            $userRows = User::whereRaw('LOWER(TRIM(jabatan)) = ?', [$normLayanan])
+                ->get(['name', 'resigned_year', 'resigned_month']);
+            foreach ($userRows as $ur) {
+                $n = $this->normalizeName($ur->name);
+                if ($n === '') {
+                    continue;
                 }
+                if ($this->ruleService->isPeriodAfterResign($checkYear, $checkMonth, $ur->resigned_year, $ur->resigned_month)) {
+                    unset($uniqueNakers[$n]);
+                    continue;
+                }
+                $uniqueNakers[$n] = true;
             }
         }
 
@@ -514,26 +531,78 @@ class CutiController extends Controller
         }
 
         $rules = $this->ruleService->getRules();
+        $nowWib = Carbon::now('Asia/Jakarta');
 
-        if ($request->filled('eligibility')) {
-            $elig = $request->input('eligibility');
-            if ($elig === 'missing_tmt') {
-                $query->whereNull('join_date');
-            } elseif ($elig === 'eligible') {
-                $query->where('hak_cuti', '>', 0);
-            } elseif ($elig === 'ineligible') {
-                $query->where('hak_cuti', '<=', 0);
-            } elseif ($elig === 'custom') {
-                $query->whereNotNull('custom_hak_cuti')
-                    ->where('custom_hak_cuti', '!=', (int)$rules['annual_quota'])
-                    ->where('hak_cuti', '>', 0);
-            } elseif ($elig === 'standar') {
-                $query->where('hak_cuti', '>', 0)->whereNull('custom_hak_cuti')->where('is_below_min_tenure', false);
+        // Summary metrics & deteksi naker resign (tereliminasi) serta mutasi layanan
+        $allRaw = $allQuery->with('user')->get();
+        $eliminatedKuotaIds = [];
+        $mutatedKuotaIds = [];
+        $activeList = collect();
+        $resignedList = collect();
+
+        foreach ($allRaw as $rowK) {
+            $isElim = $this->ruleService->isKuotaEliminatedForMonitoringYear($rowK, $rowK->user, $tahun, $nowWib);
+            $hist = is_array($rowK->user?->ploting_history) ? $rowK->user->ploting_history : [];
+            $hasMutation = false;
+            foreach ($hist as $h) {
+                $ev = strtolower((string)($h['event_type'] ?? ''));
+                if (in_array($ev, ['layanan_changed', 'role_changed', 'role_and_layanan_changed', 'resign'], true)
+                    || (!empty($h['from_jabatan']) && !empty($h['to_jabatan']) && strcasecmp((string)$h['from_jabatan'], (string)$h['to_jabatan']) !== 0)) {
+                    $hasMutation = true;
+                    break;
+                }
+            }
+            if ($hasMutation) {
+                $mutatedKuotaIds[] = $rowK->id;
+            }
+            if ($isElim) {
+                $eliminatedKuotaIds[] = $rowK->id;
+                $resignedList->push($rowK);
+            } else {
+                $activeList->push($rowK);
             }
         }
 
-        // Summary metrics
-        $all = $allQuery->get();
+        $elig = $request->input('eligibility');
+        $includeResigned = $request->boolean('include_resigned', false);
+
+        if ($elig === 'resigned') {
+            if (empty($eliminatedKuotaIds)) {
+                $query->whereRaw('1 = 0');
+            } else {
+                $query->whereIn('id', $eliminatedKuotaIds);
+            }
+        } elseif ($elig === 'mutated') {
+            if (!$includeResigned && !empty($eliminatedKuotaIds)) {
+                $query->whereNotIn('id', $eliminatedKuotaIds);
+            }
+            if (empty($mutatedKuotaIds)) {
+                $query->whereRaw('1 = 0');
+            } else {
+                $query->whereIn('id', $mutatedKuotaIds);
+            }
+        } else {
+            if (!$includeResigned && !empty($eliminatedKuotaIds)) {
+                $query->whereNotIn('id', $eliminatedKuotaIds);
+            }
+            if ($request->filled('eligibility')) {
+                if ($elig === 'missing_tmt') {
+                    $query->whereNull('join_date');
+                } elseif ($elig === 'eligible') {
+                    $query->where('hak_cuti', '>', 0);
+                } elseif ($elig === 'ineligible') {
+                    $query->where('hak_cuti', '<=', 0);
+                } elseif ($elig === 'custom') {
+                    $query->whereNotNull('custom_hak_cuti')
+                        ->where('custom_hak_cuti', '!=', (int)$rules['annual_quota'])
+                        ->where('hak_cuti', '>', 0);
+                } elseif ($elig === 'standar') {
+                    $query->where('hak_cuti', '>', 0)->whereNull('custom_hak_cuti')->where('is_below_min_tenure', false);
+                }
+            }
+        }
+
+        $all = $activeList;
         $totalNaker = $all->count();
         $totalHak = $all->sum('hak_cuti');
         $totalDiambil = $all->sum('cuti_diambil');
@@ -546,18 +615,117 @@ class CutiController extends Controller
         $hampirHabis = $all->filter(fn($c) => (int)$c->hak_cuti > 0 && $c->sisa_cuti <= 2)->count();
         $aman = $all->filter(fn($c) => (int)$c->hak_cuti > 0 && $c->sisa_cuti > 2)->count();
         $totalCtd = $all->sum('total_ctd');
+        $mutatedCount = $all->filter(fn($c) => in_array($c->id, $mutatedKuotaIds, true))->count();
 
-        // Available layanans for filtering
+        // Gabungkan daftar naker resign yg tereliminasi pada tahun target (baik yg punya baris kuota tahun ini maupun belum dibuatkan baris tahun depan)
+        $resignedDecoratedMap = [];
+        foreach ($resignedList as $rk) {
+            $normRk = $this->normalizeName($rk->nama);
+            $resignedDecoratedMap[$normRk ?: ('k-' . $rk->id)] = $this->ruleService->decorateKuotaForApi($rk, $rules);
+        }
+
+        if ($isManager) {
+            $seenActiveOrResignedNorms = $allRaw->map(fn($k) => $this->normalizeName($k->nama))->filter()->flip()->all();
+            $checkPeriodMonth = ($tahun > (int)$nowWib->year) ? 1 : (int)$nowWib->month;
+            $checkPeriodYear = ($tahun > (int)$nowWib->year) ? $tahun : (int)$nowWib->year;
+
+            $resignedUsers = User::whereNotNull('resigned_year')
+                ->whereNotNull('resigned_month')
+                ->get();
+            foreach ($resignedUsers as $ru) {
+                $normRu = $this->normalizeName($ru->name);
+                if ($normRu === '' || isset($seenActiveOrResignedNorms[$normRu])) {
+                    continue;
+                }
+                if (!$this->ruleService->isPeriodAfterResign($checkPeriodYear, $checkPeriodMonth, $ru->resigned_year, $ru->resigned_month)) {
+                    continue;
+                }
+                $history = is_array($ru->ploting_history) ? array_values($ru->ploting_history) : [];
+                $rev = array_reverse($history);
+                $resMeta = $this->ruleService->resolveResignMetadata($ru);
+                $resignedDecoratedMap[$normRu] = [
+                    'id'                     => null,
+                    'kuota_id'               => null,
+                    'user_id'                => $ru->id,
+                    'nama'                   => $ru->name,
+                    'gender'                 => $ru->gender,
+                    'layanan'                => $ru->jabatan,
+                    'finger_id'              => $ru->finger_id,
+                    'team_leader'            => $ru->team_leader,
+                    'join_date'              => $ru->join_date?->format('Y-m-d'),
+                    'username_sip'           => $this->ruleService->resolveUsernameSip($ru, $ru->name),
+                    'level'                  => $this->ruleService->resolveLevel((string)$ru->jabatan),
+                    'tahun'                  => $tahun,
+                    'hak_cuti'               => 0,
+                    'cuti_diambil'           => 0,
+                    'sisa_cuti'              => 0,
+                    'eligible_cuti'          => false,
+                    'eligible_req_off'       => false,
+                    'is_resigned'            => $resMeta['is_resigned'],
+                    'eliminated_now'         => $resMeta['eliminated_now'],
+                    'resign_category'        => $resMeta['resign_category'],
+                    'resign_reason'          => $resMeta['resign_reason'],
+                    'effective_date'         => $resMeta['effective_date'],
+                    'resigned_year'          => $resMeta['resigned_year'],
+                    'resigned_month'         => $resMeta['resigned_month'],
+                    'resign_effective_label' => $resMeta['resign_effective_label'],
+                    'mutation_count'         => count($history),
+                    'latest_mutation'        => $rev[0] ?? null,
+                    'ploting_history_preview'=> array_slice($rev, 0, 5),
+                ];
+            }
+        }
+
+        $resignedDecoratedList = collect(array_values($resignedDecoratedMap))
+            ->sortBy('nama', SORT_NATURAL | SORT_FLAG_CASE)
+            ->values()
+            ->all();
+        $resignedCount = count($resignedDecoratedList);
+
+        // Available layanans for filtering (dari naker aktif)
         $layanans = $all->pluck('layanan')->filter(fn($l) => !empty($l) && !str_starts_with(trim($l), '='))->unique()->sort()->values();
 
         // Pagination
         $perPage = (int)$request->input('per_page', 15);
         if ($perPage <= 0) $perPage = 15;
-        $items = $query->orderBy('nama', 'asc')->paginate($perPage);
-        $decoratedItems = collect($items->items())
-            ->map(fn($k) => $this->ruleService->decorateKuotaForApi($k, $rules))
-            ->values()
-            ->all();
+
+        if ($elig === 'resigned' && $isManager) {
+            $searchQ = strtolower(trim((string)$request->input('search', '')));
+            $layFilter = strtolower(trim((string)$request->input('layanan', '')));
+            $filteredRes = collect($resignedDecoratedList)->filter(function ($row) use ($searchQ, $layFilter) {
+                if ($layFilter !== '' && strtolower(trim((string)($row['layanan'] ?? ''))) !== $layFilter) {
+                    return false;
+                }
+                if ($searchQ !== '') {
+                    $hay = strtolower(($row['nama'] ?? '') . ' ' . ($row['layanan'] ?? ''));
+                    if (!str_contains($hay, $searchQ)) {
+                        return false;
+                    }
+                }
+                return true;
+            })->values();
+
+            $pageNum = max(1, (int)$request->input('page', 1));
+            $totalRes = $filteredRes->count();
+            $lastResPage = max(1, (int)ceil($totalRes / $perPage));
+            $pageSlice = $filteredRes->slice(($pageNum - 1) * $perPage, $perPage)->values()->all();
+
+            $decoratedItems = $pageSlice;
+            $respCurrentPage = $pageNum;
+            $respLastPage = $lastResPage;
+            $respTotal = $totalRes;
+            $respPerPage = $perPage;
+        } else {
+            $items = $query->orderBy('nama', 'asc')->paginate($perPage);
+            $decoratedItems = collect($items->items())
+                ->map(fn($k) => $this->ruleService->decorateKuotaForApi($k, $rules))
+                ->values()
+                ->all();
+            $respCurrentPage = $items->currentPage();
+            $respLastPage = $items->lastPage();
+            $respTotal = $items->total();
+            $respPerPage = $items->perPage();
+        }
 
         $ineligibleList = $ineligibleRows->sortBy('nama')
             ->map(fn($k) => $this->ruleService->decorateKuotaForApi($k, $rules))
@@ -577,20 +745,23 @@ class CutiController extends Controller
                 'custom_count'        => $customCount,
                 'missing_tmt_count'   => $missingTmtCount,
                 'total_ctd'           => $totalCtd,
+                'resigned_count'      => $resignedCount,
+                'mutated_count'       => $mutatedCount,
             ],
             'tahun'             => $tahun,
             'submission_period' => $this->getSubmissionPeriodWib(),
             'latest_labul'      => $this->labulService->getLatestLabulSummary(),
             'rules'             => $rules,
             'ineligible_nakers' => $ineligibleList,
+            'resigned_nakers'   => $isManager ? $resignedDecoratedList : [],
             'my_kuota'          => $myKuota ? $this->ruleService->decorateKuotaForApi($myKuota, $rules) : null,
             'layanans'          => $layanans,
             'team_leaders'      => $isManager ? $this->getTeamLeaderOptions($tahun) : [],
             'data'              => $decoratedItems,
-            'current_page'      => $items->currentPage(),
-            'last_page'         => $items->lastPage(),
-            'total'             => $items->total(),
-            'per_page'          => $items->perPage(),
+            'current_page'      => $respCurrentPage,
+            'last_page'         => $respLastPage,
+            'total'             => $respTotal,
+            'per_page'          => $respPerPage,
         ]);
     }
 
@@ -868,6 +1039,16 @@ class CutiController extends Controller
             }
             $kuota = $kuotaCacheByYear[$targetYear];
             $eval = $evalCacheByYear[$targetYear];
+
+            $resYear = $targetUser?->resigned_year ?: $kuota->resigned_year;
+            $resMonth = $targetUser?->resigned_month ?: $kuota->resigned_month;
+            $checkMonth = !empty($dates) ? (int)date('n', strtotime($dates[0])) : (int)$period['month'];
+            if ($this->ruleService->isPeriodAfterResign($targetYear, $checkMonth, $resYear, $resMonth)) {
+                $effLabel = $this->ruleService->formatNextMonthLabel((int)$resYear, (int)$resMonth);
+                return response()->json([
+                    'message' => "{$kuota->nama} berstatus Resign (tereliminasi mulai {$effLabel}) sehingga tidak dapat mengajukan permohonan jadwal/cuti pada periode tersebut.",
+                ], 422);
+            }
 
             $totalDays = !empty($dates) ? count($dates) : (int)$rawItem['total_days'];
             $startDate = !empty($dates) ? $dates[0] : $rawItem['start_date'];
@@ -1461,6 +1642,16 @@ class CutiController extends Controller
         try {
             $hintUser = $isManager ? null : $currentUser;
             $kuota = $this->ensureKuotaForNaker($namaInput, $hintUser, $request->input('layanan'), $targetYear);
+            $matchedUserCtd = $hintUser ?: $this->ruleService->resolveMatchedUser($namaInput);
+            $ctdResY = $matchedUserCtd?->resigned_year ?: $kuota->resigned_year;
+            $ctdResM = $matchedUserCtd?->resigned_month ?: $kuota->resigned_month;
+            if ($this->ruleService->isPeriodAfterResign($targetYear, (int)$tanggalCarbon->month, $ctdResY, $ctdResM)) {
+                DB::rollBack();
+                $effLabel = $this->ruleService->formatNextMonthLabel((int)$ctdResY, (int)$ctdResM);
+                return response()->json([
+                    'message' => "{$kuota->nama} berstatus Resign (tereliminasi mulai {$effLabel}) sehingga tidak dapat mengajukan/mencatat CTD.",
+                ], 422);
+            }
             $rules = $this->ruleService->getRules();
             $eval = $this->ruleService->evaluateKuota($kuota, $rules);
             if (!$eval['eligible']) {
@@ -1740,22 +1931,30 @@ class CutiController extends Controller
 
         $requests = $reqQuery->get();
 
-        // Get all Kuotas for enriching naker metadata
-        $allKuotas = CutiKuota::where('tahun', $year)->get();
-        $kuotaMap = [];
-        $availableLayanans = $allKuotas->pluck('layanan')->filter(fn($l) => !empty($l) && !str_starts_with(trim($l), '='))->unique()->sort()->values();
-
-        foreach ($allKuotas as $k) {
-            $norm = $this->normalizeName($k->nama);
-            $kuotaMap[$norm] = $k;
-        }
-
         // Get Users for SIP account and gender
         $users = User::with('roles')->get();
         $userMap = [];
         foreach ($users as $u) {
             $norm = $this->normalizeName($u->name);
             $userMap[$norm] = $u;
+        }
+
+        // Get all Kuotas aktif (keluarkan naker yang sudah resign/tereliminasi untuk (year, month) ini)
+        $allKuotasRaw = CutiKuota::where('tahun', $year)->get();
+        $allKuotas = $allKuotasRaw->filter(function ($k) use ($year, $month, $userMap) {
+            $norm = $this->normalizeName($k->nama);
+            $u = $userMap[$norm] ?? null;
+            $resY = $u?->resigned_year ?: $k->resigned_year;
+            $resM = $u?->resigned_month ?: $k->resigned_month;
+            return !$this->ruleService->isPeriodAfterResign($year, $month, $resY, $resM);
+        })->values();
+
+        $kuotaMap = [];
+        $availableLayanans = $allKuotas->pluck('layanan')->filter(fn($l) => !empty($l) && !str_starts_with(trim($l), '='))->unique()->sort()->values();
+
+        foreach ($allKuotasRaw as $k) {
+            $norm = $this->normalizeName($k->nama);
+            $kuotaMap[$norm] = $k;
         }
 
         // Build Nakers Matrix Map
@@ -1879,6 +2078,7 @@ class CutiController extends Controller
             foreach ($users as $u) {
                 $norm = $this->normalizeName($u->name);
                 if (isset($nakersMap[$norm])) continue;
+                if ($this->ruleService->isPeriodAfterResign($year, $month, $u->resigned_year, $u->resigned_month)) continue;
 
                 $uNameLower = strtolower((string)$u->name);
                 $uAccLower = strtolower((string)$u->account);
@@ -2771,6 +2971,7 @@ class CutiController extends Controller
             'gender'       => ['nullable', 'string', 'in:PRIA,WANITA,LAKI-LAKI,PEREMPUAN,'],
             'layanan'      => ['nullable', 'string', 'max:255'],
             'bulk_layanan' => ['nullable', 'string', 'max:255'],
+            'reactivate'   => ['nullable', 'boolean'],
         ]);
 
         $fallbackYear = $this->resolveRequestYear($request);
@@ -2854,6 +3055,10 @@ class CutiController extends Controller
 
         DB::beginTransaction();
         try {
+            $oldLayanan = trim((string)($user?->jabatan ?: $kuota->layanan));
+            $oldTl = trim((string)($user?->team_leader ?: $kuota->team_leader));
+            $oldRole = $user?->roles->first()?->name;
+
             $sharedProfileFields = [];
             if (array_key_exists('finger_id', $validated)) {
                 $finger = trim((string)($validated['finger_id'] ?? '')) ?: null;
@@ -2890,6 +3095,33 @@ class CutiController extends Controller
                 }
             }
 
+            if ($request->boolean('reactivate', false)) {
+                $this->ruleService->reactivateResignedNaker($user, (string)$kuota->nama, $request->user()?->name, $validated['layanan'] ?? null);
+                $kuota->refresh();
+            }
+
+            $newLayanan = trim((string)$kuota->layanan);
+            $newTl = trim((string)$kuota->team_leader);
+            $layChanged = $newLayanan !== '' && strcasecmp($oldLayanan, $newLayanan) !== 0;
+            $tlChanged = $newTl !== '' && strcasecmp($oldTl, $newTl) !== 0;
+
+            if ($user && ($layChanged || $tlChanged) && !$request->boolean('reactivate', false)) {
+                $this->ruleService->appendUserPlotingHistory($user, [
+                    'event_type'   => $layChanged ? 'layanan_changed' : 'tl_changed',
+                    'source'       => 'manual_dc',
+                    'from_jabatan' => $oldLayanan !== '' ? $oldLayanan : null,
+                    'to_jabatan'   => $newLayanan !== '' ? $newLayanan : null,
+                    'from_role'    => $oldRole,
+                    'to_role'      => $oldRole,
+                    'from_tl'      => $oldTl !== '' ? $oldTl : null,
+                    'to_tl'        => $newTl !== '' ? $newTl : null,
+                    'notes'        => $layChanged
+                        ? "Diubah manual DC: {$oldLayanan} → {$newLayanan}"
+                        : "Team Leader diubah DC: {$oldTl} → {$newTl}",
+                    'changed_by'   => $request->user()?->name,
+                ], false);
+            }
+
             if ($user) {
                 if (!$kuota->user_id) {
                     $kuota->user_id = $user->id;
@@ -2910,6 +3142,146 @@ class CutiController extends Controller
             'success' => true,
             'message' => "Data operasional {$kuota->nama} berhasil diperbarui.",
             'data'    => $this->ruleService->decorateKuotaForApi($kuota, null, $user),
+        ]);
+    }
+
+    /**
+     * Pemilihan naker dari list di menu Perubahan & Mutasi untuk menetapkan status:
+     * sudah_resign | akan_resign | pemutusan_mendadak atau mengaktifkan kembali (reactivate).
+     */
+    public function updateNakerResignStatus(Request $request): JsonResponse
+    {
+        if (!$this->isCutiManager($request->user())) {
+            return response()->json([
+                'message' => 'Hanya Desk Control (DC), SPV, atau Admin yang dapat mengubah status resign atau pemutusan naker.',
+            ], 403);
+        }
+
+        $validated = $request->validate([
+            'action'              => ['required', 'in:set_resign,reactivate'],
+            'nakers'              => ['required', 'array', 'min:1', 'max:200'],
+            'nakers.*.user_id'    => ['nullable', 'integer'],
+            'nakers.*.kuota_id'   => ['nullable', 'integer'],
+            'nakers.*.nama'       => ['required', 'string', 'max:255'],
+            'nakers.*.layanan'    => ['nullable', 'string', 'max:255'],
+            'resign_type'         => ['nullable', 'required_if:action,set_resign', 'in:sudah_resign,akan_resign,pemutusan_mendadak'],
+            'effective_year'      => ['nullable', 'integer', 'min:2020', 'max:2100'],
+            'effective_month'     => ['nullable', 'integer', 'min:1', 'max:12'],
+            'effective_date'      => ['nullable', 'date'],
+            'reason'              => ['nullable', 'string', 'max:240'],
+        ]);
+
+        $action = $validated['action'];
+        $resignType = $validated['resign_type'] ?? null;
+        $nowWib = Carbon::now('Asia/Jakarta');
+        $caller = $request->user();
+        $callerName = $caller?->name;
+
+        $effectiveDateStr = !empty($validated['effective_date'])
+            ? Carbon::parse($validated['effective_date'])->format('Y-m-d')
+            : null;
+
+        if (!empty($validated['effective_year']) && !empty($validated['effective_month'])) {
+            $effYear = (int)$validated['effective_year'];
+            $effMonth = (int)$validated['effective_month'];
+        } elseif ($effectiveDateStr) {
+            $parsedDate = Carbon::parse($effectiveDateStr);
+            $effYear = (int)$parsedDate->year;
+            $effMonth = (int)$parsedDate->month;
+        } elseif ($resignType === 'akan_resign') {
+            $next = $nowWib->copy()->startOfMonth()->addMonth();
+            $effYear = (int)$next->year;
+            $effMonth = (int)$next->month;
+        } else {
+            // sudah_resign / pemutusan_mendadak langsung efektif di bulan berjalan
+            $effYear = (int)$nowWib->year;
+            $effMonth = (int)$nowWib->month;
+        }
+
+        // Stored (resigned_year, resigned_month) = bulan sebelum bulan efektif tereliminasi
+        $lastActiveCarbon = Carbon::createFromDate($effYear, $effMonth, 1)->subMonth();
+        $storedYear = (int)$lastActiveCarbon->year;
+        $storedMonth = (int)$lastActiveCarbon->month;
+
+        $reason = isset($validated['reason']) && trim((string)$validated['reason']) !== ''
+            ? trim((string)$validated['reason'])
+            : null;
+
+        $processed = 0;
+        $skippedSelf = 0;
+
+        DB::beginTransaction();
+        try {
+            foreach ($validated['nakers'] as $entry) {
+                $kuota = !empty($entry['kuota_id']) ? CutiKuota::find((int)$entry['kuota_id']) : null;
+                $targetUser = null;
+                if (!empty($entry['user_id'])) {
+                    $targetUser = User::with('roles')->find((int)$entry['user_id']);
+                } elseif ($kuota?->user_id) {
+                    $targetUser = User::with('roles')->find($kuota->user_id);
+                }
+                if (!$targetUser) {
+                    $targetUser = $this->ruleService->resolveMatchedUser((string)$entry['nama']);
+                }
+
+                if ($targetUser && $caller && $targetUser->id === $caller->id && $action === 'set_resign') {
+                    $skippedSelf++;
+                    continue;
+                }
+
+                $namaTarget = $targetUser?->name ?: ($kuota?->nama ?: trim((string)$entry['nama']));
+                $layananTarget = !empty($entry['layanan'])
+                    ? trim((string)$entry['layanan'])
+                    : ($targetUser?->jabatan ?: $kuota?->layanan);
+
+                if ($action === 'reactivate') {
+                    $this->ruleService->reactivateResignedNaker($targetUser, $namaTarget, $callerName, $layananTarget);
+                    $processed++;
+                } else {
+                    $this->ruleService->markNakerResigned(
+                        $targetUser,
+                        $namaTarget,
+                        $storedYear,
+                        $storedMonth,
+                        'manual_dc',
+                        null,
+                        $callerName,
+                        $reason,
+                        $resignType,
+                        $effectiveDateStr
+                    );
+                    $processed++;
+                }
+            }
+            DB::commit();
+        } catch (\Throwable $e) {
+            DB::rollBack();
+            return response()->json([
+                'message' => 'Gagal memperbarui status naker: ' . $e->getMessage(),
+            ], 422);
+        }
+
+        if ($processed === 0 && $skippedSelf > 0) {
+            return response()->json([
+                'message' => 'Akun Anda sendiri tidak dapat ditandai resign atau pemutusan mendadak.',
+            ], 422);
+        }
+
+        $effLabel = $this->ruleService->formatMonthYearLabel($effYear, $effMonth);
+        $statusText = match ($resignType) {
+            'sudah_resign'       => "Sudah Resign (efektif {$effLabel})",
+            'akan_resign'        => "Akan Resign (tereliminasi mulai {$effLabel})",
+            'pemutusan_mendadak' => "Pemutusan Mendadak oleh Perusahaan (efektif {$effLabel})",
+            default              => 'Aktif Kembali',
+        };
+
+        return response()->json([
+            'success'        => true,
+            'affected_count' => $processed,
+            'skipped_self'   => $skippedSelf,
+            'message'        => $action === 'reactivate'
+                ? "{$processed} naker berhasil diaktifkan kembali."
+                : "{$processed} naker berhasil ditetapkan sebagai {$statusText}.",
         ]);
     }
 
@@ -2971,7 +3343,12 @@ class CutiController extends Controller
         $dtEnd = Carbon::createFromDate($year, $month, 1)->endOfMonth();
         $daysInMonth = $dtStart->daysInMonth;
 
-        $allKuotasYear = CutiKuota::where('tahun', $year)->get();
+        $allKuotasYear = CutiKuota::with('user')->where('tahun', $year)->get()
+            ->filter(function ($k) use ($year, $month) {
+                $resY = $k->resigned_year ?: $k->user?->resigned_year;
+                $resM = $k->resigned_month ?: $k->user?->resigned_month;
+                return !$this->ruleService->isPeriodAfterResign($year, $month, $resY, $resM);
+            })->values();
         $rules = $this->ruleService->getRules();
 
         $normCaller = $this->normalizeName($caller->name);
@@ -3480,5 +3857,299 @@ class CutiController extends Controller
             'CTSK_MENIKAH'    => 'CTSK Menikah',
             default           => 'Cuti Tahunan',
         };
+    }
+
+    /**
+     * Ambil profil, history perubahan layanan (ploting_history), dan history setiap jadwal final yg diupload untuk seorang naker.
+     */
+    public function nakerHistory(Request $request): JsonResponse
+    {
+        $caller = $request->user();
+        $isManager = $this->isCutiManager($caller);
+
+        $targetUser = null;
+        $targetKuota = null;
+
+        if ($isManager && ($request->filled('user_id') || $request->filled('kuota_id') || $request->filled('nama'))) {
+            if ($request->filled('kuota_id')) {
+                $targetKuota = CutiKuota::with('user')->find((int)$request->input('kuota_id'));
+                $targetUser = $targetKuota?->user;
+            }
+            if (!$targetUser && $request->filled('user_id')) {
+                $targetUser = User::with('roles')->find((int)$request->input('user_id'));
+            }
+            if (!$targetUser && $request->filled('nama')) {
+                $targetUser = $this->ruleService->resolveMatchedUser((string)$request->input('nama'));
+            }
+            if (!$targetKuota) {
+                $searchNama = $targetUser?->name ?: (string)$request->input('nama', '');
+                $normSearch = $this->normalizeName($searchNama);
+                $targetKuota = CutiKuota::query()
+                    ->where(function ($q) use ($targetUser, $normSearch) {
+                        if ($targetUser) {
+                            $q->where('user_id', $targetUser->id);
+                            if ($normSearch !== '') {
+                                $q->orWhereRaw('LOWER(TRIM(nama)) = ?', [$normSearch]);
+                            }
+                        } elseif ($normSearch !== '') {
+                            $q->whereRaw('LOWER(TRIM(nama)) = ?', [$normSearch]);
+                        }
+                    })
+                    ->orderByDesc('tahun')
+                    ->first();
+            }
+        } else {
+            $targetUser = User::with('roles')->find($caller->id);
+            $normSelf = $this->normalizeName($caller->name);
+            $targetKuota = CutiKuota::where('user_id', $caller->id)
+                ->orWhere(fn($q) => $normSelf !== '' ? $q->whereRaw('LOWER(TRIM(nama)) = ?', [$normSelf]) : null)
+                ->orderByDesc('tahun')
+                ->first();
+        }
+
+        if (!$targetUser && !$targetKuota) {
+            return response()->json(['message' => 'Data naker tidak ditemukan.'], 404);
+        }
+
+        $namaDisplay = $targetUser?->name ?: $targetKuota?->nama;
+        $normNama = $this->normalizeName((string)$namaDisplay);
+        $emailLocal = $targetUser?->email ? strtolower(trim(explode('@', $targetUser->email)[0] ?? '')) : '';
+
+        $rawHistory = is_array($targetUser?->ploting_history) ? array_values($targetUser->ploting_history) : [];
+        $layananHistory = array_reverse($rawHistory);
+
+        // History setiap Jadwal Final yang pernah diupload untuk naker ini
+        $entries = CutiFinalScheduleEntry::with('finalSchedule.uploader:id,name')
+            ->where(function ($q) use ($targetUser, $normNama, $emailLocal) {
+                $hasCond = false;
+                if ($targetUser) {
+                    $q->where('user_id', $targetUser->id);
+                    $hasCond = true;
+                }
+                if ($normNama !== '') {
+                    $hasCond ? $q->orWhere('norm_nama', $normNama) : $q->where('norm_nama', $normNama);
+                    $hasCond = true;
+                }
+                if ($emailLocal !== '') {
+                    $q->orWhereRaw('LOWER(TRIM(username_sip)) = ?', [$emailLocal]);
+                }
+            })
+            ->orderByDesc('tahun')
+            ->orderByDesc('bulan')
+            ->orderByDesc('final_schedule_id')
+            ->get();
+
+        $latestScheduleIdByPeriod = [];
+        $scheduleHistory = [];
+        foreach ($entries as $e) {
+            $ymKey = sprintf('%04d-%02d', $e->tahun, $e->bulan);
+            $sched = $e->finalSchedule;
+            $days = is_array($e->days) ? $e->days : [];
+            $shiftCount = 0;
+            $offCount = 0;
+            $cutiCount = 0;
+            $resignDays = 0;
+            foreach ($days as $code) {
+                $cat = FinalScheduleImportService::classifyShiftCode((string)$code);
+                if ($cat === 'SHIFT' || $cat === 'TRAINING') {
+                    $shiftCount++;
+                } elseif ($cat === 'OFF') {
+                    $offCount++;
+                } elseif (in_array($cat, ['CUTI', 'CTD', 'CTSK'], true)) {
+                    $cutiCount++;
+                } elseif ($cat === 'RESIGN') {
+                    $resignDays++;
+                }
+            }
+
+            $isLatestUploadForPeriod = !isset($latestScheduleIdByPeriod[$ymKey]);
+            $latestScheduleIdByPeriod[$ymKey] = true;
+
+            $scheduleHistory[] = [
+                'entry_id'          => $e->id,
+                'final_schedule_id' => $e->final_schedule_id,
+                'schedule_title'    => $sched?->title ?: ("Jadwal " . $this->ruleService->formatMonthYearLabel((int)$e->tahun, (int)$e->bulan)),
+                'original_filename' => $sched?->original_filename,
+                'uploaded_at'       => $sched?->created_at?->toIso8601String() ?: $e->created_at?->toIso8601String(),
+                'uploader_name'     => $sched?->uploader?->name ?: 'Desk Control',
+                'tahun'             => (int)$e->tahun,
+                'bulan'             => (int)$e->bulan,
+                'periode_label'     => $this->ruleService->formatMonthYearLabel((int)$e->tahun, (int)$e->bulan),
+                'layanan'           => $e->layanan,
+                'prev_layanan'      => $e->prev_layanan,
+                'change_status'     => $e->change_status ?: 'tetap',
+                'change_notes'      => $e->change_notes,
+                'team_leader'       => $e->team_leader,
+                'total_hari_kerja'  => $e->total_hari_kerja,
+                'total_hari'        => $e->total_hari,
+                'off_days'          => $offCount,
+                'cuti_days'         => $cutiCount,
+                'resign_days'       => $resignDays,
+                'is_resigned'       => (bool)$e->is_resigned,
+                'is_latest_period'  => $isLatestUploadForPeriod,
+                'shift_summary'     => $e->shift_summary ?? [],
+                'days'              => $days,
+            ];
+        }
+
+        $resMeta = $this->ruleService->resolveResignMetadata($targetUser, $targetKuota);
+
+        return response()->json([
+            'profile' => [
+                'user_id'                => $targetUser?->id,
+                'nama'                   => $namaDisplay,
+                'username_sip'           => $this->ruleService->resolveUsernameSip($targetUser, (string)$namaDisplay),
+                'email'                  => $targetUser?->email,
+                'role'                   => $targetUser?->roles->first()?->name,
+                'layanan'                => $targetUser?->jabatan ?: $targetKuota?->layanan,
+                'team_leader'            => $this->ruleService->resolveTeamLeader($targetKuota, $targetUser),
+                'finger_id'              => $this->ruleService->resolveFingerId($targetKuota, $targetUser),
+                'join_date'              => $targetUser?->join_date?->format('Y-m-d') ?: $targetKuota?->join_date?->format('Y-m-d'),
+                'gender'                 => $targetUser?->gender ?: $targetKuota?->gender,
+                'is_resigned'            => $resMeta['is_resigned'],
+                'eliminated_now'         => $resMeta['eliminated_now'],
+                'resign_category'        => $resMeta['resign_category'],
+                'effective_date'         => $resMeta['effective_date'],
+                'resigned_year'          => $resMeta['resigned_year'],
+                'resigned_month'         => $resMeta['resigned_month'],
+                'resign_effective_label' => $resMeta['resign_effective_label'],
+                'resign_reason'          => $targetUser?->resign_reason,
+            ],
+            'layanan_history'  => $layananHistory,
+            'schedule_history' => $scheduleHistory,
+        ]);
+    }
+
+    /**
+     * Monitoring DC: daftar seluruh perubahan layanan, assesment role, naker baru, dan resign/tereliminasi.
+     */
+    public function monitoringChanges(Request $request): JsonResponse
+    {
+        if (!$this->isCutiManager($request->user())) {
+            return response()->json([
+                'message' => 'Hanya Desk Control (DC), SPV, atau Admin yang dapat melihat Monitoring Perubahan Naker.',
+            ], 403);
+        }
+
+        $search = strtolower(trim((string)$request->input('search', '')));
+        $changeType = strtolower(trim((string)$request->input('change_type', 'all')));
+        $layananFilter = strtolower(trim((string)$request->input('layanan', '')));
+
+        $users = User::with('roles')->orderBy('name')->get();
+        $changes = [];
+        $seenKeys = [];
+
+        $pindahCount = 0;
+        $resignCount = 0;
+        $baruCount = 0;
+        $roleCount = 0;
+
+        foreach ($users as $u) {
+            $hist = is_array($u->ploting_history) ? $u->ploting_history : [];
+            $uRole = $u->roles->first()?->name ?: 'Agent';
+            $uResMeta = $this->ruleService->resolveResignMetadata($u);
+            foreach ($hist as $idx => $h) {
+                $ev = strtolower(trim((string)($h['event_type'] ?? 'layanan_changed')));
+                if ($ev === 'tl_changed' && empty($h['from_jabatan']) && empty($h['to_jabatan'])) {
+                    continue;
+                }
+
+                $fromLay = $h['from_jabatan'] ?? null;
+                $toLay = $h['to_jabatan'] ?? $u->jabatan;
+
+                if (in_array($ev, ['resign', 'pemutusan_mendadak'], true)) {
+                    $resignCount++;
+                } elseif (in_array($ev, ['role_changed', 'role_and_layanan_changed'], true)) {
+                    $roleCount++;
+                    if (!empty($fromLay) && !empty($toLay) && strcasecmp($fromLay, $toLay) !== 0) {
+                        $pindahCount++;
+                    }
+                } elseif ($ev === 'layanan_changed') {
+                    $pindahCount++;
+                } elseif ($ev === 'baru') {
+                    $baruCount++;
+                }
+
+                $item = [
+                    'id'                      => "u-{$u->id}-{$idx}",
+                    'user_id'                 => $u->id,
+                    'nama'                    => $u->name,
+                    'role'                    => $uRole,
+                    'event_type'              => $ev,
+                    'resign_category'         => $h['resign_category'] ?? null,
+                    'effective_date'          => $h['effective_date'] ?? null,
+                    'source'                  => $h['source'] ?? 'import_naker',
+                    'from_layanan'            => $fromLay,
+                    'to_layanan'              => $toLay,
+                    'from_role'               => $h['from_role'] ?? null,
+                    'to_role'                 => $h['to_role'] ?? null,
+                    'period_label'            => $h['period_label'] ?? null,
+                    'effective_from'          => $h['effective_from'] ?? null,
+                    'notes'                   => $h['notes'] ?? null,
+                    'changed_by'              => $h['changed_by'] ?? 'Sistem',
+                    'changed_at'              => $h['changed_at'] ?? null,
+                    'is_resigned'             => $uResMeta['is_resigned'],
+                    'eliminated_now'          => $uResMeta['eliminated_now'],
+                    'current_resign_category' => $uResMeta['resign_category'],
+                    'resign_effective_label'  => $uResMeta['resign_effective_label'],
+                ];
+
+                $dedupKey = strtolower($u->id . '|' . $ev . '|' . ($h['resign_category'] ?? '') . '|' . ($fromLay ?? '') . '|' . ($toLay ?? '') . '|' . ($h['period_label'] ?? '') . '|' . ($h['effective_from'] ?? ''));
+                if (!isset($seenKeys[$dedupKey])) {
+                    $seenKeys[$dedupKey] = true;
+                    $changes[] = $item;
+                }
+            }
+        }
+
+        // Urutkan terbaru lebih dulu
+        usort($changes, function ($a, $b) {
+            return strcmp((string)($b['changed_at'] ?? ''), (string)($a['changed_at'] ?? ''));
+        });
+
+        // Filter optional
+        $filtered = array_values(array_filter($changes, function ($c) use ($search, $changeType, $layananFilter) {
+            if ($changeType !== '' && $changeType !== 'all') {
+                if ($changeType === 'pindah_layanan' && !in_array($c['event_type'], ['layanan_changed', 'role_and_layanan_changed'], true)) {
+                    return false;
+                } elseif ($changeType === 'resign' && !in_array($c['event_type'], ['resign', 'pemutusan_mendadak'], true)) {
+                    return false;
+                } elseif ($changeType === 'role_changed' && !in_array($c['event_type'], ['role_changed', 'role_and_layanan_changed'], true)) {
+                    return false;
+                } elseif ($changeType === 'baru' && $c['event_type'] !== 'baru') {
+                    return false;
+                }
+            }
+            if ($layananFilter !== '') {
+                $matchesLay = strtolower((string)($c['from_layanan'] ?? '')) === $layananFilter
+                    || strtolower((string)($c['to_layanan'] ?? '')) === $layananFilter;
+                if (!$matchesLay) {
+                    return false;
+                }
+            }
+            if ($search !== '') {
+                $hay = strtolower(
+                    ($c['nama'] ?? '') . ' '
+                    . ($c['from_layanan'] ?? '') . ' '
+                    . ($c['to_layanan'] ?? '') . ' '
+                    . ($c['notes'] ?? '')
+                );
+                if (!str_contains($hay, $search)) {
+                    return false;
+                }
+            }
+            return true;
+        }));
+
+        return response()->json([
+            'summary' => [
+                'total_changes'        => count($changes),
+                'pindah_layanan_count' => $pindahCount,
+                'resign_count'         => $resignCount,
+                'baru_count'           => $baruCount,
+                'role_changed_count'   => $roleCount,
+            ],
+            'data' => $filtered,
+        ]);
     }
 }

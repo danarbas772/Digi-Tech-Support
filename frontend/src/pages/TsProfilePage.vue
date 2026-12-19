@@ -2,12 +2,19 @@
 import { ref, onMounted, computed } from 'vue';
 import api from '../services/api';
 import { useAuthStore } from '../stores/auth';
+import NakerHistoryTimeline from '../components/NakerHistoryTimeline.vue';
 
 const auth = useAuthStore();
 
 const loading = ref(false);
 const error   = ref('');
 const msg     = ref('');
+const myHistoryLoading = ref(false);
+const myHistoryData = ref({
+  profile: null,
+  layanan_history: [],
+  schedule_history: [],
+});
 
 const stats = ref({
   total_handled: 0,
@@ -296,9 +303,26 @@ function exportExcelSingle(item) {
   document.body.removeChild(link);
 }
 
+async function fetchMyNakerHistory() {
+  myHistoryLoading.value = true;
+  try {
+    const { data } = await api.get('/cuti/naker-history');
+    myHistoryData.value = {
+      profile: data?.profile || null,
+      layanan_history: Array.isArray(data?.layanan_history) ? data.layanan_history : [],
+      schedule_history: Array.isArray(data?.schedule_history) ? data.schedule_history : [],
+    };
+  } catch (err) {
+    // Abaikan jika bukan naker operasional
+  } finally {
+    myHistoryLoading.value = false;
+  }
+}
+
 onMounted(() => {
   fetchMyStats();
   fetchBaSettings();
+  fetchMyNakerHistory();
 });
 </script>
 
@@ -520,6 +544,29 @@ onMounted(() => {
       <div v-else style="padding: 40px; text-align: center; color: #94a3b8;">
         Belum ada gangguan yang ditugaskan kepada Anda.
       </div>
+    </div>
+
+    <!-- 4. PROFILE HISTORY LAYANAN & JADWAL FINAL SAYA -->
+    <div class="card" style="padding: 18px 24px; border-radius: 12px; border: 1px solid #e2e8f0; background: #ffffff; box-shadow: 0 4px 12px rgba(0,0,0,0.03);">
+      <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 14px;">
+        <div>
+          <h3 style="margin: 0; font-size: 1rem; font-weight: 700; color: #0f172a;">
+            Profil Layanan &amp; Riwayat Jadwal Terupload
+          </h3>
+          <p style="margin: 3px 0 0; font-size: 0.82rem; color: #64748b;">
+            Layanan aktif: <strong>{{ myHistoryData.profile?.layanan || auth.user?.jabatan || '-' }}</strong>
+            <span v-if="myHistoryData.profile?.team_leader"> &bull; TL: {{ myHistoryData.profile.team_leader }}</span>
+          </p>
+        </div>
+        <button @click="fetchMyNakerHistory" style="padding: 6px 14px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; cursor: pointer; font-size: 0.8rem; font-weight: 600; color: #334155;">
+          Refresh Riwayat
+        </button>
+      </div>
+      <NakerHistoryTimeline
+        :layanan-history="myHistoryData.layanan_history"
+        :schedule-history="myHistoryData.schedule_history"
+        :loading="myHistoryLoading"
+      />
     </div>
 
     <!-- ── PREVIEW & PRINTABLE BERITA ACARA TEMPLATE ── -->

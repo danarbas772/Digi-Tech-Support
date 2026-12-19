@@ -339,6 +339,370 @@ class FinalScheduleImportService
     }
 
     /**
+     * Analisa perubahan naker (pindah layanan, resign/eliminasi, baru, selisih dengan Acuan Data Naker)
+     * menggunakan Master User/Kuota (hasil Upload Data Naker) & Jadwal Final periode sebelumnya.
+     *
+     * @return array<string, mixed>
+     */
+    public function analyzeAndSyncScheduleChanges(
+        array &$parsed,
+        bool $persistChanges = false,
+        ?User $actor = null,
+        ?CutiFinalSchedule $scheduleRecord = null
+    ): array {
+        $targetYear = (int)($parsed['tahun'] ?? 0);
+        $targetMonth = (int)($parsed['bulan'] ?? 0);
+        $curLabel = $this->ruleService->formatMonthYearLabel($targetYear, $targetMonth);
+        $nextLabel = $this->ruleService->formatNextMonthLabel($targetYear, $targetMonth);
+        $actorName = $actor?->name ?: 'Desk Control';
+
+        $users = User::with('roles')->get();
+        $userByNormName = [];
+        $userByEmail = [];
+        $userBySip = [];
+        foreach ($users as $u) {
+            $norm = $this->ruleService->normalizeName($u->name);
+            if ($norm !== '') {
+                $userByNormName[$norm] = $u;
+            }
+            $emailLower = strtolower(trim((string)$u->email));
+            if ($emailLower !== '') {
+                $userByEmail[$emailLower] = $u;
+                $local = trim(explode('@', $emailLower)[0]);
+                if ($local !== '') {
+                    $userBySip[$local] = $u;
+                }
+            }
+        }
+
+        $kuotaByNorm = [];
+        $kuotaByUserId = [];
+        $kuotas = CutiKuota::where('tahun', $targetYear)
+            ->orWhere('tahun', $targetYear - 1)
+            ->orderByDesc('tahun')
+            ->get();
+        foreach ($kuotas as $k) {
+            if ($k->user_id && !isset($kuotaByUserId[$k->user_id])) {
+                $kuotaByUserId[$k->user_id] = $k;
+            }
+            $kn = $this->ruleService->normalizeName($k->nama);
+            if ($kn !== '' && !isset($kuotaByNorm[$kn])) {
+                $kuotaByNorm[$kn] = $k;
+            }
+        }
+
+        // Ambil entri jadwal terbaru sebelumnya (periode < target ATAU upload sebelumnya pada periode yg sama) per naker
+        $targetYm = $targetYear * 12 + $targetMonth;
+        $prevEntries = CutiFinalScheduleEntry::query()
+            ->whereRaw('(tahun * 12 + bulan) <= ?', [$targetYm])
+            ->when($scheduleRecord?->id, fn ($q) => $q->where('final_schedule_id', '!=', $scheduleRecord->id))
+            ->orderByDesc('tahun')
+            ->orderByDesc('bulan')
+            ->orderByDesc('final_schedule_id')
+            ->get();
+
+        $prevEntryByNorm = [];
+        $prevEntryByUserId = [];
+        foreach ($prevEntries as $pe) {
+            if (($pe->tahun * 12 + $pe->bulan) === $targetYm && $pe->final_schedule_id === ($scheduleRecord?->id)) {
+                continue;
+            }
+            if ($pe->user_id && !isset($prevEntryByUserId[$pe->user_id])) {
+                $prevEntryByUserId[$pe->user_id] = $pe;
+            }
+            if (!empty($pe->norm_nama) && !isset($prevEntryByNorm[$pe->norm_nama])) {
+                $prevEntryByNorm[$pe->norm_nama] = $pe;
+            }
+        }
+
+        $activeNakers = [];
+        $eliminatedResignNakers = [];
+        $mutatedNakers = [];
+        $resignMarkedNakers = [];
+        $acuanMismatches = [];
+        $baruCount = 0;
+        $layananChangedCount = 0;
+        $resignCount = 0;
+        $matchedActiveUserIds = [];
+
+        foreach ($parsed['nakers'] as $nk) {
+            $norm = $nk['norm_nama'];
+            $emailLower = strtolower(trim((string)($nk['email_corpo'] ?? '')));
+            $sipLower = strtolower(trim((string)($nk['username_sip'] ?? '')));
+
+            /** @var ?User $matchedUser */
+            $matchedUser = $userByNormName[$norm]
+                ?? ($emailLower !== '' ? ($userByEmail[$emailLower] ?? null) : null)
+                ?? ($sipLower !== '' ? ($userBySip[$sipLower] ?? null) : null);
+
+            /** @var ?CutiKuota $matchedKuota */
+            $matchedKuota = ($matchedUser ? ($kuotaByUserId[$matchedUser->id] ?? null) : null)
+                ?? ($kuotaByNorm[$norm] ?? null);
+
+            /** @var ?CutiFinalScheduleEntry $prevEntry */
+            $prevEntry = ($matchedUser ? ($prevEntryByUserId[$matchedUser->id] ?? null) : null)
+                ?? ($prevEntryByNorm[$norm] ?? null);
+
+            $resYear = $matchedUser?->resigned_year ?: $matchedKuota?->resigned_year ?: ($prevEntry?->is_resigned ? $prevEntry->tahun : null);
+            $resMonth = $matchedUser?->resigned_month ?: $matchedKuota?->resigned_month ?: ($prevEntry?->is_resigned ? $prevEntry->bulan : null);
+
+            $hasResignCodeInFile = in_array('RESIGN', array_values((array)($nk['days'] ?? [])), true)
+                || strtoupper(trim((string)($nk['layanan'] ?? ''))) === 'RESIGN';
+            $isPreviouslyEliminated = $this->ruleService->isPeriodAfterResign($targetYear, $targetMonth, $resYear, $resMonth);
+
+            // Jika naker sudah tertanda RESIGN di bulan sebelumnya -> tereliminasi otomatis pada bulan berikutnya
+            if ($isPreviouslyEliminated) {
+                $eliminatedResignNakers[] = [
+                    'nama'            => $nk['nama'],
+                    'layanan'         => $nk['layanan'] ?: ($matchedUser?->jabatan ?: '-'),
+                    'resigned_period' => $this->ruleService->formatMonthYearLabel((int)$resYear, (int)$resMonth),
+                    'effective_from'  => $this->ruleService->formatNextMonthLabel((int)$resYear, (int)$resMonth),
+                ];
+                continue;
+            }
+
+            if ($matchedUser) {
+                $matchedActiveUserIds[$matchedUser->id] = true;
+            }
+
+            $newSchedLayanan = trim((string)($nk['layanan'] ?? ''));
+            $masterLayanan = trim((string)($matchedUser?->jabatan ?: $matchedKuota?->layanan ?: ''));
+            $prevSchedLayanan = ($prevEntry && (($prevEntry->tahun * 12 + $prevEntry->bulan) < $targetYm))
+                ? trim((string)$prevEntry->layanan)
+                : '';
+
+            $changeStatus = 'tetap';
+            $prevLayananOut = null;
+            $changeNotes = null;
+            $acuanMismatch = false;
+            $isResignedNow = $hasResignCodeInFile;
+
+            if ($isResignedNow) {
+                $resignCount++;
+                $changeStatus = 'resign';
+                $changeNotes = "Tertanda RESIGN di {$curLabel}; tereliminasi otomatis mulai {$nextLabel}.";
+                $resignMarkedNakers[] = [
+                    'nama'           => $nk['nama'],
+                    'layanan'        => $newSchedLayanan ?: ($masterLayanan ?: '-'),
+                    'effective_from' => $nextLabel,
+                ];
+
+                if ($persistChanges) {
+                    $this->ruleService->markNakerResigned(
+                        $matchedUser,
+                        $nk['nama'],
+                        $targetYear,
+                        $targetMonth,
+                        'jadwal_final',
+                        $scheduleRecord?->id,
+                        $actorName,
+                        $changeNotes
+                    );
+                }
+            } elseif (!$matchedUser && !$matchedKuota && !$prevEntry) {
+                $baruCount++;
+                $changeStatus = 'baru';
+                $changeNotes = "Naker baru terjadwal di {$curLabel} ({$newSchedLayanan}).";
+                $mutatedNakers[] = [
+                    'nama'          => $nk['nama'],
+                    'prev_layanan'  => null,
+                    'to_layanan'    => $newSchedLayanan,
+                    'change_status' => 'baru',
+                    'change_notes'  => $changeNotes,
+                ];
+            } else {
+                $prevLayananChanged = $prevSchedLayanan !== ''
+                    && $newSchedLayanan !== ''
+                    && $this->normalizeLayananKey($prevSchedLayanan) !== $this->normalizeLayananKey($newSchedLayanan);
+
+                $masterDiffersFromSched = $masterLayanan !== ''
+                    && $newSchedLayanan !== ''
+                    && $this->normalizeLayananKey($masterLayanan) !== $this->normalizeLayananKey($newSchedLayanan)
+                    && $this->canonicalLayananAlias($masterLayanan) !== $this->canonicalLayananAlias($newSchedLayanan);
+
+                // Deteksi apakah Acuan Data Naker diubah belakangan daripada jadwal sebelumnya
+                if ($prevLayananChanged) {
+                    $layananChangedCount++;
+                    $changeStatus = 'pindah_layanan';
+                    $prevLayananOut = $prevSchedLayanan;
+                    $changeNotes = "Pindah layanan dari {$prevSchedLayanan} → {$newSchedLayanan}";
+                    $mutatedNakers[] = [
+                        'nama'          => $nk['nama'],
+                        'prev_layanan'  => $prevSchedLayanan,
+                        'to_layanan'    => $newSchedLayanan,
+                        'change_status' => 'pindah_layanan',
+                        'change_notes'  => $changeNotes,
+                    ];
+
+                    if ($masterDiffersFromSched) {
+                        $acuanMismatch = true;
+                        $acuanMismatches[] = [
+                            'nama'             => $nk['nama'],
+                            'acuan_layanan'    => $masterLayanan,
+                            'schedule_layanan' => $newSchedLayanan,
+                        ];
+                    }
+                } elseif ($masterDiffersFromSched) {
+                    $layananChangedCount++;
+                    $changeStatus = 'pindah_layanan';
+                    $prevLayananOut = $masterLayanan;
+                    $changeNotes = "Mutasi layanan (Acuan Data Naker: {$masterLayanan} → Jadwal: {$newSchedLayanan})";
+                    $acuanMismatch = true;
+                    $acuanMismatches[] = [
+                        'nama'             => $nk['nama'],
+                        'acuan_layanan'    => $masterLayanan,
+                        'schedule_layanan' => $newSchedLayanan,
+                    ];
+                    $mutatedNakers[] = [
+                        'nama'          => $nk['nama'],
+                        'prev_layanan'  => $masterLayanan,
+                        'to_layanan'    => $newSchedLayanan,
+                        'change_status' => 'pindah_layanan',
+                        'change_notes'  => $changeNotes,
+                    ];
+                }
+
+                // Sinkronkan perpindahan layanan & TL ke User/Kuota + ploting_history saat upload Jadwal Final
+                // tanpa mengubah kredensial login (email/password), link eskalasi, atau template
+                if ($persistChanges && $matchedUser && $newSchedLayanan !== '') {
+                    $oldJab = trim((string)$matchedUser->jabatan);
+                    $oldRole = $matchedUser->roles->first()?->name ?? 'Agent';
+                    $oldTl = trim((string)$matchedUser->team_leader);
+                    $newTl = trim((string)($nk['team_leader'] ?? ''));
+
+                    $jabChanged = $oldJab === '' || $this->normalizeLayananKey($oldJab) !== $this->normalizeLayananKey($newSchedLayanan);
+                    $tlChanged = $newTl !== '' && strcasecmp($oldTl, $newTl) !== 0;
+
+                    if ($jabChanged) {
+                        $matchedUser->jabatan = $newSchedLayanan;
+                    }
+                    if ($tlChanged) {
+                        $matchedUser->team_leader = $newTl;
+                    }
+
+                    if ($jabChanged) {
+                        $this->ruleService->appendUserPlotingHistory($matchedUser, [
+                            'event_type'   => $oldJab !== '' ? 'layanan_changed' : 'baru',
+                            'source'       => 'jadwal_final',
+                            'from_jabatan' => $oldJab !== '' ? $oldJab : null,
+                            'to_jabatan'   => $newSchedLayanan,
+                            'from_role'    => $oldRole,
+                            'to_role'      => $oldRole,
+                            'from_tl'      => $oldTl !== '' ? $oldTl : null,
+                            'to_tl'        => $newTl !== '' ? $newTl : ($oldTl !== '' ? $oldTl : null),
+                            'period_label' => $curLabel,
+                            'schedule_id'  => $scheduleRecord?->id,
+                            'notes'        => $oldJab !== ''
+                                ? "Perubahan layanan {$oldJab} → {$newSchedLayanan} pada Jadwal Final {$curLabel}"
+                                : "Terjadwal pada {$newSchedLayanan} ({$curLabel})",
+                            'changed_by'   => $actorName,
+                        ], false);
+                    }
+
+                    if ($jabChanged || $tlChanged) {
+                        $matchedUser->save();
+                    }
+
+                    if ($matchedKuota && $jabChanged) {
+                        CutiKuota::where('user_id', $matchedUser->id)
+                            ->where('tahun', '>=', $targetYear)
+                            ->update([
+                                'layanan'     => $newSchedLayanan,
+                                'team_leader' => $newTl !== '' ? $newTl : $matchedKuota->team_leader,
+                            ]);
+                    }
+                }
+            }
+
+            $nk['is_resigned'] = $isResignedNow;
+            $nk['prev_layanan'] = $prevLayananOut;
+            $nk['change_status'] = $changeStatus;
+            $nk['change_notes'] = $changeNotes;
+            $nk['acuan_layanan'] = $masterLayanan ?: null;
+            $nk['acuan_mismatch'] = $acuanMismatch;
+            $activeNakers[] = $nk;
+        }
+
+        // Deteksi naker aktif dari Acuan Data Naker yang tidak ada di file ALL LAYANAN
+        $missingActiveFromSchedule = [];
+        if (!empty($parsed['is_combined'])) {
+            foreach ($users as $u) {
+                $isNaker = $u->hasAnyRole(['DC', 'TS', 'Agent']) || !empty(trim((string)$u->jabatan));
+                if (!$isNaker) {
+                    continue;
+                }
+                if ($this->ruleService->isPeriodAfterResign($targetYear, $targetMonth, $u->resigned_year, $u->resigned_month)) {
+                    continue;
+                }
+                if (!isset($matchedActiveUserIds[$u->id])) {
+                    $missingActiveFromSchedule[] = [
+                        'nama'    => $u->name,
+                        'layanan' => $u->jabatan ?: '-',
+                    ];
+                }
+            }
+        }
+
+        $parsed['nakers'] = $activeNakers;
+        $this->recomputeParsedTotals($parsed);
+
+        $changeSummary = [
+            'layanan_changed_count'     => $layananChangedCount,
+            'baru_count'                => $baruCount,
+            'resign_count'              => $resignCount,
+            'eliminated_resign_count'   => count($eliminatedResignNakers),
+            'acuan_mismatch_count'      => count($acuanMismatches),
+            'missing_schedule_count'    => count($missingActiveFromSchedule),
+            'eliminated_resign_nakers'  => array_slice($eliminatedResignNakers, 0, 50),
+            'resign_marked_nakers'      => array_slice($resignMarkedNakers, 0, 50),
+            'mutated_nakers'            => array_slice($mutatedNakers, 0, 50),
+            'acuan_mismatches'          => array_slice($acuanMismatches, 0, 30),
+            'missing_from_schedule'     => array_slice($missingActiveFromSchedule, 0, 30),
+        ];
+        $parsed['change_summary'] = $changeSummary;
+
+        return $changeSummary;
+    }
+
+    /**
+     * Hitung ulang metrik agregat parsed schedule setelah filtering/eliminasi naker resign.
+     */
+    private function recomputeParsedTotals(array &$parsed): void
+    {
+        $layananCounts = [];
+        $globalShiftSummary = [];
+        $totalCells = 0;
+
+        foreach ($parsed['nakers'] as $nk) {
+            $lay = $nk['layanan'] ?: 'Tanpa Layanan';
+            $layananCounts[$lay] = ($layananCounts[$lay] ?? 0) + 1;
+            $totalCells += count((array)($nk['days'] ?? []));
+            foreach ((array)($nk['shift_summary'] ?? []) as $code => $cnt) {
+                $globalShiftSummary[$code] = ($globalShiftSummary[$code] ?? 0) + $cnt;
+            }
+        }
+
+        ksort($layananCounts);
+        arsort($globalShiftSummary);
+
+        $layanansBreakdown = [];
+        foreach ($layananCounts as $layName => $cnt) {
+            $layanansBreakdown[] = [
+                'layanan' => $layName,
+                'count'   => $cnt,
+            ];
+        }
+
+        $distinctLayanans = array_keys($layananCounts);
+        $parsed['nakers_count'] = count($parsed['nakers']);
+        $parsed['entries_count'] = $totalCells;
+        $parsed['layanans_count'] = count($distinctLayanans);
+        $parsed['layanans'] = $distinctLayanans;
+        $parsed['layanans_breakdown'] = $layanansBreakdown;
+        $parsed['shift_summary'] = $globalShiftSummary;
+    }
+
+    /**
      * Simpan baris-baris jadwal final hasil parse ke tabel cuti_final_schedule_entries.
      */
     public function persistParsedEntries(CutiFinalSchedule $schedule, array $parsed): void
@@ -397,6 +761,10 @@ class FinalScheduleImportService
                 'total_hari_kerja'  => $nk['total_hari_kerja'],
                 'total_hari'        => $nk['total_hari'],
                 'kesesuaian'        => $nk['kesesuaian'],
+                'is_resigned'       => (bool)($nk['is_resigned'] ?? false),
+                'prev_layanan'      => $nk['prev_layanan'] ?? null,
+                'change_status'     => $nk['change_status'] ?? 'tetap',
+                'change_notes'      => $nk['change_notes'] ?? null,
                 'created_at'        => $now,
                 'updated_at'        => $now,
             ];
@@ -471,9 +839,29 @@ class FinalScheduleImportService
             }
         }
 
+        $resignedUsers = User::whereNotNull('resigned_year')
+            ->whereNotNull('resigned_month')
+            ->get(['id', 'name', 'resigned_year', 'resigned_month']);
+        $resignedByUserId = [];
+        $resignedByNorm = [];
+        foreach ($resignedUsers as $ru) {
+            if ($this->ruleService->isPeriodAfterResign($tahun, $bulan, $ru->resigned_year, $ru->resigned_month)) {
+                $resignedByUserId[$ru->id] = true;
+                $rn = $this->ruleService->normalizeName($ru->name);
+                if ($rn !== '') {
+                    $resignedByNorm[$rn] = true;
+                }
+            }
+        }
+
         $allEntries = collect();
         foreach ($mergedByLayanan as $rows) {
             foreach ($rows as $r) {
+                $isEliminated = ($r->user_id && isset($resignedByUserId[$r->user_id]))
+                    || (!empty($r->norm_nama) && isset($resignedByNorm[$r->norm_nama]));
+                if ($isEliminated) {
+                    continue;
+                }
                 $allEntries->push($r);
             }
         }

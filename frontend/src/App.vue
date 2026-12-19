@@ -23,10 +23,13 @@ const mobileDrawerOpen = ref(false);
 provide('sidebarCollapsed', sidebarCollapsed);
 provide('hasSidebarShell', showNav);
 
-// Accordion state untuk menu Digi DC (ala SIP)
+// Accordion state untuk 3 menu Digi DC (Monitoring Cuti, Approval & Validasi DC, History Naker)
 const openDigiDcMenu = ref(true);
-const openMonitoringGroup = ref(true);
-const openApprovalGroup = ref(true);
+const openDcGroups = ref({
+  monitoring: true,
+  approval: true,
+  history: true,
+});
 
 const MONITORING_TABS = [
   { tab: 'sisa_cuti', label: 'Sisa Cuti Naker' },
@@ -43,15 +46,28 @@ const APPROVAL_TABS = [
   { tab: 'upload_labul', label: 'Upload Labul' },
 ];
 
+const HISTORY_TABS = [
+  { tab: 'history_mutasi', label: 'Perubahan & Mutasi' },
+  { tab: 'history_resign', label: 'Naker Resign & Eliminasi' },
+  { tab: 'history_jadwal', label: 'Riwayat Layanan & Jadwal' },
+];
+
+const DC_NAV_GROUPS = [
+  { key: 'monitoring', title: '📊 Monitoring Cuti', breadcrumb: 'Monitoring Cuti', tabs: MONITORING_TABS },
+  { key: 'approval', title: '✅ Approval & Validasi DC', breadcrumb: 'Approval & Validasi DC', tabs: APPROVAL_TABS },
+  { key: 'history', title: '📜 History Naker', breadcrumb: 'History Naker', tabs: HISTORY_TABS },
+];
+
 const currentDcTab = computed(() => {
   if (route.path !== '/digi-dc') return '';
   const qTab = String(route.query.tab || '').trim();
-  const validTabs = [...MONITORING_TABS, ...APPROVAL_TABS].map(t => t.tab);
+  const validTabs = DC_NAV_GROUPS.flatMap(g => g.tabs.map(t => t.tab));
   return validTabs.includes(qTab) ? qTab : 'approval_dc';
 });
 
-const isMonitoringTabActive = computed(() => MONITORING_TABS.some(t => t.tab === currentDcTab.value));
-const isApprovalTabActive = computed(() => APPROVAL_TABS.some(t => t.tab === currentDcTab.value));
+function isDcGroupActive(grp) {
+  return grp.tabs.some(t => t.tab === currentDcTab.value);
+}
 
 const bmkgTimeShort = computed(() => {
   return bmkgTime.showSecondsInTitle.value
@@ -99,10 +115,9 @@ watch(
     mobileDrawerOpen.value = false;
     if (route.path === '/digi-dc') {
       openDigiDcMenu.value = true;
-      if (isMonitoringTabActive.value) {
-        openMonitoringGroup.value = true;
-      } else {
-        openApprovalGroup.value = true;
+      const activeGroup = DC_NAV_GROUPS.find(g => isDcGroupActive(g));
+      if (activeGroup) {
+        openDcGroups.value[activeGroup.key] = true;
       }
     }
   },
@@ -161,10 +176,10 @@ const pageBreadcrumb = computed(() => {
         ? 'Cuti & OFF  /  Pengajuan CTD'
         : 'Cuti & OFF';
     }
-    const mon = MONITORING_TABS.find(t => t.tab === currentDcTab.value);
-    if (mon) return `Digi DC  /  Monitoring Cuti  /  ${mon.label}`;
-    const app = APPROVAL_TABS.find(t => t.tab === currentDcTab.value);
-    if (app) return `Digi DC  /  Approval & Validasi DC  /  ${app.label}`;
+    for (const grp of DC_NAV_GROUPS) {
+      const matched = grp.tabs.find(t => t.tab === currentDcTab.value);
+      if (matched) return `Digi DC  /  ${grp.breadcrumb}  /  ${matched.label}`;
+    }
     return 'Digi DC';
   }
   if (route.path === '/dashboard' || route.path === '/agent-dashboard') return 'Dashboard';
@@ -310,18 +325,22 @@ function handleDigiDcParentClick() {
             </button>
 
             <div v-show="openDigiDcMenu" class="sb-submenu-tree">
-              <!-- Sub-Menu 1: Monitoring Cuti -->
-              <div class="sb-subgroup">
+              <div
+                v-for="(grp, idx) in DC_NAV_GROUPS"
+                :key="grp.key"
+                class="sb-subgroup"
+                :class="{ 'sb-subgroup-divided': idx > 0 }"
+              >
                 <button
                   type="button"
                   class="sb-subgroup-btn"
-                  :class="{ 'is-group-active': isMonitoringTabActive }"
-                  @click="openMonitoringGroup = !openMonitoringGroup"
+                  :class="{ 'is-group-active': isDcGroupActive(grp) }"
+                  @click="openDcGroups[grp.key] = !openDcGroups[grp.key]"
                 >
-                  <span>📊 Monitoring Cuti</span>
+                  <span>{{ grp.title }}</span>
                   <svg
                     class="sb-chevron-sm"
-                    :class="{ 'is-open': openMonitoringGroup }"
+                    :class="{ 'is-open': openDcGroups[grp.key] }"
                     width="13"
                     height="13"
                     viewBox="0 0 24 24"
@@ -333,47 +352,9 @@ function handleDigiDcParentClick() {
                   </svg>
                 </button>
 
-                <div v-show="openMonitoringGroup" class="sb-leaf-list">
+                <div v-show="openDcGroups[grp.key]" class="sb-leaf-list">
                   <button
-                    v-for="sub in MONITORING_TABS"
-                    :key="sub.tab"
-                    type="button"
-                    class="sb-leaf-btn"
-                    :class="{ 'is-leaf-active': currentDcTab === sub.tab }"
-                    @click="goDcTab(sub.tab)"
-                  >
-                    <span class="sb-leaf-dot"></span>
-                    <span>{{ sub.label }}</span>
-                  </button>
-                </div>
-              </div>
-
-              <!-- Sub-Menu 2: Approval & Validasi DC -->
-              <div class="sb-subgroup sb-subgroup-divided">
-                <button
-                  type="button"
-                  class="sb-subgroup-btn"
-                  :class="{ 'is-group-active': isApprovalTabActive }"
-                  @click="openApprovalGroup = !openApprovalGroup"
-                >
-                  <span>✅ Approval &amp; Validasi DC</span>
-                  <svg
-                    class="sb-chevron-sm"
-                    :class="{ 'is-open': openApprovalGroup }"
-                    width="13"
-                    height="13"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2.2"
-                  >
-                    <polyline points="15 18 9 12 15 6"></polyline>
-                  </svg>
-                </button>
-
-                <div v-show="openApprovalGroup" class="sb-leaf-list">
-                  <button
-                    v-for="sub in APPROVAL_TABS"
+                    v-for="sub in grp.tabs"
                     :key="sub.tab"
                     type="button"
                     class="sb-leaf-btn"

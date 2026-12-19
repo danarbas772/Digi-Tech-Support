@@ -32,6 +32,10 @@ class CutiFinalScheduleEntry extends Model
         'total_hari_kerja',
         'total_hari',
         'kesesuaian',
+        'is_resigned',
+        'prev_layanan',
+        'change_status',
+        'change_notes',
     ];
 
     protected function casts(): array
@@ -44,6 +48,7 @@ class CutiFinalScheduleEntry extends Model
             'shift_summary'    => 'array',
             'total_hari_kerja' => 'integer',
             'total_hari'       => 'integer',
+            'is_resigned'      => 'boolean',
         ];
     }
 

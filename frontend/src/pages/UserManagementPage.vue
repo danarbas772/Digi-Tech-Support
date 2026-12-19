@@ -2,6 +2,7 @@
 import { ref, onMounted, computed } from 'vue';
 import api from '../services/api';
 import { useAuthStore } from '../stores/auth';
+import NakerHistoryTimeline from '../components/NakerHistoryTimeline.vue';
 
 const auth       = useAuthStore();
 const fileInput  = ref(null);
@@ -21,7 +22,38 @@ const previewExisting            = ref(0);
 const previewNewCount            = ref(0);
 const previewLayananChangedCount = ref(0);
 const previewRoleChangedCount    = ref(0);
+const previewResignCount         = ref(0);
 const previewTsCount             = ref(0);
+
+// Modal History Layanan & Jadwal per User
+const showHistoryModal    = ref(false);
+const historyLoading      = ref(false);
+const historyTargetUser   = ref(null);
+const historyLayananList  = ref([]);
+const historyScheduleList = ref([]);
+
+async function openUserHistoryModal(user) {
+  historyTargetUser.value = user;
+  historyLayananList.value = Array.isArray(user?.ploting_history) ? [...user.ploting_history].reverse() : [];
+  historyScheduleList.value = [];
+  showHistoryModal.value = true;
+  historyLoading.value = true;
+  try {
+    const { data } = await api.get('/cuti/naker-history', {
+      params: { user_id: user.id, nama: user.name },
+    });
+    if (Array.isArray(data?.layanan_history)) {
+      historyLayananList.value = data.layanan_history;
+    }
+    if (Array.isArray(data?.schedule_history)) {
+      historyScheduleList.value = data.schedule_history;
+    }
+  } catch (err) {
+    console.error('Gagal memuat history naker:', err);
+  } finally {
+    historyLoading.value = false;
+  }
+}
 const previewDcCount             = ref(0);
 const previewAgentCount          = ref(0);
 const previewSpvCount            = ref(0);
@@ -349,6 +381,7 @@ function applyPreviewResponse(data) {
   previewNewCount.value            = data.new_count || 0;
   previewLayananChangedCount.value = data.layanan_changed_count || 0;
   previewRoleChangedCount.value    = data.role_changed_count || 0;
+  previewResignCount.value         = data.resign_count || 0;
   previewTsCount.value             = data.ts_count || 0;
   previewDcCount.value             = data.dc_count || 0;
   previewAgentCount.value          = data.agent_count || 0;
@@ -627,6 +660,7 @@ async function deleteUser(user) {
                 <span v-if="previewNewCount > 0" style="background:#dcfce7; color:#166534; padding:2px 8px; border-radius:6px; font-weight:700;">+{{ previewNewCount }} Baru</span>
                 <span v-if="previewLayananChangedCount > 0" style="background:#e0f2fe; color:#0369a1; padding:2px 8px; border-radius:6px; font-weight:700;">🔀 {{ previewLayananChangedCount }} Pindah Layanan</span>
                 <span v-if="previewRoleChangedCount > 0" style="background:#fef3c7; color:#92400e; padding:2px 8px; border-radius:6px; font-weight:700;">⚡ {{ previewRoleChangedCount }} Assesment Role</span>
+                <span v-if="previewResignCount > 0" style="background:#fef2f2; color:#b91c1c; padding:2px 8px; border-radius:6px; font-weight:700;">🚫 {{ previewResignCount }} Resign</span>
                 <span v-if="previewSpvCount > 0" style="background:#f3e8ff; color:#6b21a8; padding:2px 8px; border-radius:6px; font-weight:700;">🛡️ {{ previewSpvCount }} SPV (Tetap)</span>
                 <span style="background:#e0e7ff; color:#3730a3; padding:2px 8px; border-radius:6px; font-weight:700;"><span v-if="previewDcCount > 0">{{ previewDcCount }} DC · </span>{{ previewTsCount }} TS · {{ previewAgentCount }} Agent</span>
               </div>
@@ -638,7 +672,7 @@ async function deleteUser(user) {
           <div style="margin: 12px 24px 6px; padding: 10px 14px; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; display: flex; align-items: flex-start; gap: 10px;">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#16a34a" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0; margin-top:2px;"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
             <div style="font-size: 0.8rem; color: #166534; line-height: 1.45;">
-              <strong>Mitigasi Data Aktif:</strong> Profil dicocokkan otomatis berdasarkan identitas naker (Nama & SIP). Semua riwayat laporan gangguan, bukti lampiran, dan catatan operasional naker lama tetap tersimpan utuh dan tidak akan hilang saat naker pindah layanan atau assesment role.
+              <strong>Mitigasi Data &amp; Kredensial Aktif:</strong> Profil dicocokkan otomatis berdasarkan Nama &amp; SIP sekaligus menjadi acuan pendeteksi saat Upload Jadwal Final. Kredensial login, Link Eskalasi, Template, dan riwayat gangguan naker lama tetap tersimpan utuh dan tidak akan berubah.
             </div>
           </div>
 
@@ -732,6 +766,10 @@ async function deleteUser(user) {
                       <span style="background:#e0f2fe; color:#0369a1; border:1px solid #bae6fd; border-radius:99px; padding:2px 8px; font-size:0.75rem; font-weight:700; width:fit-content;">🔀 Pindah Layanan</span>
                       <span style="font-size:0.72rem; color:#0284c7;">{{ row.prev_jabatan }} → {{ row.jabatan }}</span>
                     </div>
+                    <div v-else-if="row.status === 'resign'" style="display:flex; flex-direction:column; gap:2px;">
+                      <span style="background:#fef2f2; color:#b91c1c; border:1px solid #fecaca; border-radius:99px; padding:2px 8px; font-size:0.75rem; font-weight:700; width:fit-content;">🚫 Resign</span>
+                      <span style="font-size:0.72rem; color:#dc2626;">{{ row.status_desc }}</span>
+                    </div>
                     <span v-else-if="row.status === 'tetap'" style="background:#f1f5f9; color:#475569; border:1px solid #e2e8f0; border-radius:99px; padding:3px 10px; font-size:0.75rem; font-weight:700;">✓ Tetap</span>
                     <span v-else style="background:#d1fae5; color:#065f46; border:1px solid #a7f3d0; border-radius:99px; padding:3px 10px; font-size:0.75rem; font-weight:700;">+ Baru</span>
                   </td>
@@ -755,6 +793,37 @@ async function deleteUser(user) {
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
               Konfirmasi Import ({{ previewTotal }} data)
             </button>
+          </div>
+        </div>
+      </div>
+    </Transition>
+  </Teleport>
+
+  <!-- Modal History Layanan & Jadwal User -->
+  <Teleport to="body">
+    <Transition name="modal-fade">
+      <div v-if="showHistoryModal" class="modal-overlay" @click.self="showHistoryModal = false">
+        <div class="modal-box" style="max-width: 760px;">
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; padding: 18px 22px; border-bottom: 1px solid #e2e8f0;">
+            <div>
+              <h3 style="margin:0; font-size:1.1rem; font-weight:800; color:#0f172a;">
+                Profile History Layanan &amp; Jadwal Naker
+              </h3>
+              <p style="margin:4px 0 0; font-size:0.82rem; color:#64748b;">
+                {{ historyTargetUser?.name }} &bull; {{ historyTargetUser?.jabatan || '-' }}
+              </p>
+            </div>
+            <button @click="showHistoryModal = false" style="background:none; border:none; cursor:pointer; font-size:1.4rem; color:#94a3b8; line-height:1;">&times;</button>
+          </div>
+          <div style="padding: 18px 22px; max-height: 68vh; overflow-y: auto;">
+            <NakerHistoryTimeline
+              :layanan-history="historyLayananList"
+              :schedule-history="historyScheduleList"
+              :loading="historyLoading"
+            />
+          </div>
+          <div style="display:flex; justify-content:flex-end; padding:12px 22px; border-top:1px solid #e2e8f0;">
+            <button @click="showHistoryModal = false" style="background:#f1f5f9; border:none; border-radius:8px; padding:8px 18px; font-weight:600; color:#475569; cursor:pointer;">Tutup</button>
           </div>
         </div>
       </div>
@@ -944,9 +1013,14 @@ async function deleteUser(user) {
                 <div class="user-name-cell">
                   <span class="user-name-text">{{ user.name }}</span>
                   <span v-if="auth.user?.id === user.id" class="self-badge">Anda</span>
+                  <span v-if="user.resigned_year" class="resign-user-badge">
+                    Resign (Mulai {{ user.resign_effective_label || '-' }})
+                  </span>
                 </div>
-                <div v-if="user.join_date" style="font-size: 0.72rem; color: #64748b; margin-top: 2px;">
-                  TMT: {{ user.join_date }}
+                <div v-if="user.join_date || (user.ploting_history && user.ploting_history.length)" style="font-size: 0.72rem; color: #64748b; margin-top: 2px;">
+                  <span v-if="user.join_date">TMT: {{ user.join_date }}</span>
+                  <span v-if="user.join_date && user.ploting_history?.length"> &bull; </span>
+                  <span v-if="user.ploting_history?.length" style="color:#0369a1; font-weight:600;">{{ user.ploting_history.length }} riwayat layanan</span>
                 </div>
               </td>
               <td class="utd utd-center">
@@ -971,17 +1045,27 @@ async function deleteUser(user) {
                 <span v-if="!user.roles?.length" class="role-chip default">Tanpa Role</span>
               </td>
               <td class="utd utd-right">
-                <span v-if="auth.user?.id === user.id" class="self-protected-label" title="Tidak dapat menghapus akun yang sedang digunakan">Aktif</span>
-                <button
-                  v-else
-                  @click="deleteUser(user)"
-                  :disabled="deleting === user.id"
-                  class="btn-table-del"
-                  title="Hapus akun user ini"
-                >
-                  <svg v-if="deleting !== user.id" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
-                  <span>{{ deleting === user.id ? '...' : 'Hapus' }}</span>
-                </button>
+                <div style="display:inline-flex; align-items:center; gap:6px; justify-content:flex-end;">
+                  <button
+                    type="button"
+                    @click="openUserHistoryModal(user)"
+                    class="btn-table-hist"
+                    title="Lihat History Layanan & Jadwal Terupload"
+                  >
+                    Riwayat
+                  </button>
+                  <span v-if="auth.user?.id === user.id" class="self-protected-label" title="Tidak dapat menghapus akun yang sedang digunakan">Aktif</span>
+                  <button
+                    v-else
+                    @click="deleteUser(user)"
+                    :disabled="deleting === user.id"
+                    class="btn-table-del"
+                    title="Hapus akun user ini"
+                  >
+                    <svg v-if="deleting !== user.id" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+                    <span>{{ deleting === user.id ? '...' : 'Hapus' }}</span>
+                  </button>
+                </div>
               </td>
             </tr>
           </tbody>
@@ -2063,5 +2147,33 @@ async function deleteUser(user) {
     font-size: 0.72rem;
     color: #64748b;
   }
+}
+
+.resign-user-badge {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 99px;
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+  font-size: 0.68rem;
+  font-weight: 700;
+}
+
+.btn-table-hist {
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #1e293b;
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.btn-table-hist:hover {
+  background: #eff6ff;
+  border-color: #93c5fd;
+  color: #1d4ed8;
 }
 </style>

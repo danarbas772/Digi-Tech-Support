@@ -703,6 +703,47 @@ watch(
             </div>
           </div>
 
+          <!-- Panel Deteksi Perubahan & Eliminasi Naker (Acuan Data Naker) -->
+          <div
+            v-if="previewData.change_summary && (
+              previewData.change_summary.layanan_changed_count > 0
+              || previewData.change_summary.eliminated_resign_count > 0
+              || previewData.change_summary.resign_count > 0
+              || previewData.change_summary.baru_count > 0
+              || previewData.change_summary.acuan_mismatch_count > 0
+            )"
+            class="uf-change-detect-box"
+          >
+            <div class="uf-change-detect-head">
+              <strong>Deteksi Plotting &amp; Acuan Data Naker:</strong>
+              <span v-if="previewData.change_summary.layanan_changed_count > 0" class="uf-chg-chip is-layanan">
+                {{ previewData.change_summary.layanan_changed_count }} Pindah Layanan
+              </span>
+              <span v-if="previewData.change_summary.baru_count > 0" class="uf-chg-chip is-baru">
+                +{{ previewData.change_summary.baru_count }} Baru
+              </span>
+              <span v-if="previewData.change_summary.resign_count > 0" class="uf-chg-chip is-resign">
+                {{ previewData.change_summary.resign_count }} Bertanda RESIGN (Eliminasi bln depan)
+              </span>
+              <span v-if="previewData.change_summary.eliminated_resign_count > 0" class="uf-chg-chip is-elim">
+                {{ previewData.change_summary.eliminated_resign_count }} Resign Lama Tereliminasi Otomatis
+              </span>
+              <span v-if="previewData.change_summary.acuan_mismatch_count > 0" class="uf-chg-chip is-warn">
+                {{ previewData.change_summary.acuan_mismatch_count }} Selisih dg Acuan Data Naker
+              </span>
+            </div>
+
+            <div v-if="previewData.change_summary.eliminated_resign_nakers?.length" class="uf-chg-detail-line is-elim">
+              <strong>Tereliminasi otomatis (sudah resign bulan sebelumnya):</strong>
+              {{ previewData.change_summary.eliminated_resign_nakers.map(x => `${x.nama} (${x.resigned_period})`).join(', ') }}
+            </div>
+            <div v-if="previewData.change_summary.mutated_nakers?.length" class="uf-chg-detail-line">
+              <strong>Mutasi / Perubahan Terdeteksi:</strong>
+              {{ previewData.change_summary.mutated_nakers.slice(0, 8).map(m => m.prev_layanan ? `${m.nama}: ${m.prev_layanan} -> ${m.to_layanan}` : `${m.nama} (${m.to_layanan})`).join(' | ') }}
+              <span v-if="previewData.change_summary.mutated_nakers.length > 8"> (+{{ previewData.change_summary.mutated_nakers.length - 8 }} lainnya)</span>
+            </div>
+          </div>
+
           <!-- Drawer Rincian Kode Shift Terdeteksi (Opsional / Collapsible) -->
           <div v-if="showCodeBreakdown && previewShiftTags.length" class="uf-shift-strip">
             <span class="uf-strip-lbl">Rincian Kode di File:</span>
@@ -837,6 +878,15 @@ watch(
                     <div class="uf-p-meta">
                       <span class="uf-lay-tag" :title="nk.layanan">{{ nk.layanan }}</span>
                       <span v-if="nk.team_leader" class="uf-tl-txt">&bull; TL: {{ nk.team_leader }}</span>
+                    </div>
+                    <div v-if="nk.change_status === 'resign'" class="uf-row-chg-tag is-resign">
+                      RESIGN (Tereliminasi bln depan)
+                    </div>
+                    <div v-else-if="nk.change_status === 'pindah_layanan'" class="uf-row-chg-tag is-layanan" :title="nk.change_notes || ''">
+                      Pindah dari: {{ nk.prev_layanan }}
+                    </div>
+                    <div v-else-if="nk.change_status === 'baru'" class="uf-row-chg-tag is-baru">
+                      Baru di jadwal
                     </div>
                   </td>
                   <td
@@ -1129,6 +1179,12 @@ watch(
             <span class="uf-det-pill">📅 {{ monthlyData.month_name }}</span>
             <span v-if="monthlyData.schedule?.source_sheet" class="uf-det-pill">📄 Sheet: {{ monthlyData.schedule.source_sheet }}</span>
             <span v-if="monthlyData.schedule?.uploader_name" class="uf-det-pill">👤 {{ monthlyData.schedule.uploader_name }}</span>
+            <span v-if="monthlyData.schedule?.change_summary?.eliminated_resign_count > 0" class="uf-det-pill is-elim-pill">
+              {{ monthlyData.schedule.change_summary.eliminated_resign_count }} Resign Tereliminasi
+            </span>
+            <span v-if="monthlyData.schedule?.change_summary?.layanan_changed_count > 0" class="uf-det-pill is-chg-pill">
+              {{ monthlyData.schedule.change_summary.layanan_changed_count }} Pindah Layanan
+            </span>
           </div>
           <div class="uf-preview-metrics">
             <div class="uf-kpi-mini">
@@ -1276,6 +1332,12 @@ watch(
                   <div class="uf-p-meta">
                     <span class="uf-lay-tag" :title="nk.layanan">{{ nk.layanan }}</span>
                     <span v-if="nk.team_leader" class="uf-tl-txt">&bull; TL: {{ nk.team_leader }}</span>
+                  </div>
+                  <div v-if="nk.change_status === 'pindah_layanan' && nk.prev_layanan" class="uf-row-chg-tag is-layanan" :title="nk.change_notes || ''">
+                    Mutasi dari: {{ nk.prev_layanan }}
+                  </div>
+                  <div v-else-if="nk.is_resigned" class="uf-row-chg-tag is-resign">
+                    RESIGN (Tereliminasi bln depan)
                   </div>
                 </td>
                 <td
@@ -2506,6 +2568,57 @@ watch(
   font-size: 0.8rem;
   color: #64748b;
 }
+
+.uf-change-detect-box {
+  margin: 10px 0 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.78rem;
+  color: #1e293b;
+}
+.uf-change-detect-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.uf-chg-chip {
+  padding: 2px 8px;
+  border-radius: 99px;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+.uf-chg-chip.is-layanan { background: #e0f2fe; color: #0369a1; }
+.uf-chg-chip.is-baru { background: #dcfce7; color: #166534; }
+.uf-chg-chip.is-resign { background: #fef2f2; color: #b91c1c; }
+.uf-chg-chip.is-elim { background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; }
+.uf-chg-chip.is-warn { background: #fef3c7; color: #92400e; }
+.uf-chg-detail-line {
+  font-size: 0.74rem;
+  color: #475569;
+  line-height: 1.4;
+}
+.uf-chg-detail-line.is-elim {
+  color: #b91c1c;
+}
+.uf-row-chg-tag {
+  display: inline-block;
+  margin-top: 3px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 0.67rem;
+  font-weight: 700;
+}
+.uf-row-chg-tag.is-layanan { background: #e0f2fe; color: #0369a1; }
+.uf-row-chg-tag.is-resign { background: #fef2f2; color: #b91c1c; }
+.uf-row-chg-tag.is-baru { background: #dcfce7; color: #166534; }
+.uf-det-pill.is-elim-pill { background: #fef2f2; color: #b91c1c; border-color: #fecaca; }
+.uf-det-pill.is-chg-pill { background: #e0f2fe; color: #0369a1; border-color: #bae6fd; }
 
 @media (max-width: 768px) {
   .uf-form-grid {

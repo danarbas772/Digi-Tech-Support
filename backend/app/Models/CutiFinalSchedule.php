@@ -26,6 +26,7 @@ class CutiFinalSchedule extends Model
         'imported_entries_count',
         'imported_layanans',
         'shift_summary',
+        'change_summary',
         'approved_requests_count',
         'uploaded_by',
     ];
@@ -40,6 +41,7 @@ class CutiFinalSchedule extends Model
             'imported_entries_count'  => 'integer',
             'imported_layanans'       => 'array',
             'shift_summary'           => 'array',
+            'change_summary'          => 'array',
             'approved_requests_count' => 'integer',
         ];
     }

@@ -2,6 +2,12 @@
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue';
 import { useAuthStore } from '../stores/auth';
 import { scrapeLinkMetadata, getGoogleFavicon, extractDomain, normalizeUrl } from '../utils/linkIconHelper';
+import {
+  fetchAgentShortcuts,
+  createAgentShortcut,
+  updateAgentShortcut,
+  deleteAgentShortcut,
+} from '../services/agentShortcuts';
 
 const auth = useAuthStore();
 
@@ -39,51 +45,39 @@ const categories = [
   { value: 'Lainnya', label: 'Lainnya', icon: 'link', color: 'slate' }
 ];
 
-// Default starter shortcuts: kosong
-const defaultShortcuts = [];
-
-// Reactive list shortcuts
+// Reactive list shortcuts dari database server
 const shortcuts = ref([]);
+const isSaving = ref(false);
+let activeLoadToken = 0;
 
-// Storage key dinamis per user ID agent
-const storageKey = computed(() => `agent_shortcuts_${auth.user?.id || 'default'}`);
-
-function loadShortcuts() {
+async function loadShortcuts() {
+  if (!auth.token || !auth.user?.id) {
+    return;
+  }
+  const token = ++activeLoadToken;
   try {
-    const raw = localStorage.getItem(storageKey.value);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      const cleaned = Array.isArray(parsed)
-        ? parsed.filter(s => !['sc-1', 'sc-2', 'sc-3', 'sc-4', 'sc-5'].includes(s.id))
-        : [];
-      shortcuts.value = cleaned;
-      if (cleaned.length !== (Array.isArray(parsed) ? parsed.length : 0)) {
-        saveShortcuts();
-      }
-    } else {
-      shortcuts.value = [];
+    const items = await fetchAgentShortcuts(auth.user.id);
+    if (token === activeLoadToken) {
+      shortcuts.value = items;
     }
   } catch (err) {
-    console.error('Gagal membaca shortcut dari localStorage:', err);
-    shortcuts.value = [];
-  }
-}
-
-function saveShortcuts() {
-  try {
-    localStorage.setItem(storageKey.value, JSON.stringify(shortcuts.value));
-  } catch (err) {
-    console.error('Gagal menyimpan shortcut ke localStorage:', err);
+    console.error('Gagal memuat shortcut dari server:', err);
   }
 }
 
 // Reload jika user berganti
-watch(() => auth.user?.id, () => {
-  loadShortcuts();
+watch(() => auth.user?.id, (newUserId) => {
+  if (newUserId) {
+    loadShortcuts();
+  } else {
+    shortcuts.value = [];
+  }
 });
 
 onMounted(() => {
-  loadShortcuts();
+  if (auth.user?.id) {
+    loadShortcuts();
+  }
   document.addEventListener('click', handleOutsideClick);
   document.addEventListener('keydown', handleKeyDown);
 });
@@ -196,8 +190,9 @@ function openEditModal(shortcut, event) {
   isModalOpen.value = true;
 }
 
-// Simpan Tambah / Edit
-function saveShortcut() {
+// Simpan Tambah / Edit ke database
+async function saveShortcut() {
+  if (isSaving.value) return;
   formError.value = '';
 
   const name = formName.value.trim();
@@ -224,37 +219,38 @@ function saveShortcut() {
   }
 
   const iconToSave = formIconUrl.value || getGoogleFavicon(finalUrl);
+  const payload = {
+    name,
+    url: finalUrl,
+    iconUrl: iconToSave,
+    category: formCategory.value,
+    description: formDescription.value.trim(),
+  };
 
-  if (isEditing.value && currentEditingId.value) {
-    // Mode Update
-    const idx = shortcuts.value.findIndex(s => s.id === currentEditingId.value);
-    if (idx !== -1) {
-      shortcuts.value[idx] = {
-        ...shortcuts.value[idx],
-        name,
-        url: finalUrl,
-        iconUrl: iconToSave,
-        category: formCategory.value,
-        description: formDescription.value.trim(),
-        updatedAt: new Date().toISOString()
-      };
+  isSaving.value = true;
+  try {
+    if (isEditing.value && currentEditingId.value) {
+      const updated = await updateAgentShortcut(currentEditingId.value, payload);
+      const idx = shortcuts.value.findIndex(s => s.id === currentEditingId.value);
+      if (idx !== -1 && updated) {
+        shortcuts.value[idx] = updated;
+      }
+    } else {
+      const created = await createAgentShortcut(payload);
+      if (created) {
+        shortcuts.value.unshift(created);
+      }
     }
-  } else {
-    // Mode Tambah Baru
-    const newShortcut = {
-      id: `sc-${Date.now()}`,
-      name,
-      url: finalUrl,
-      iconUrl: iconToSave,
-      category: formCategory.value,
-      description: formDescription.value.trim(),
-      createdAt: new Date().toISOString()
-    };
-    shortcuts.value.unshift(newShortcut);
+    closeModal();
+  } catch (err) {
+    console.error('Gagal menyimpan shortcut ke database:', err);
+    formError.value =
+      err?.response?.data?.errors?.url?.[0] ||
+      err?.response?.data?.message ||
+      'Gagal menyimpan link shortcut ke server.';
+  } finally {
+    isSaving.value = false;
   }
-
-  saveShortcuts();
-  closeModal();
 }
 
 // State Konfirmasi Kustom (Menggantikan window.confirm)
@@ -295,23 +291,13 @@ function deleteShortcut(shortcut, event) {
     message: `Apakah Anda yakin ingin menghapus tautan shortcut "${shortcut.name}"?`,
     confirmText: 'Ya, Hapus',
     cancelText: 'Batal',
-    onConfirm: () => {
-      shortcuts.value = shortcuts.value.filter(s => s.id !== shortcut.id);
-      saveShortcuts();
-    }
-  });
-}
-
-// Reset ke preset default
-function resetToDefaults() {
-  openConfirmDialog({
-    title: 'Reset ke Bawaan?',
-    message: 'Reset daftar shortcut kembali ke link contoh bawaan?',
-    confirmText: 'Ya, Reset',
-    cancelText: 'Batal',
-    onConfirm: () => {
-      shortcuts.value = [...defaultShortcuts];
-      saveShortcuts();
+    onConfirm: async () => {
+      try {
+        await deleteAgentShortcut(shortcut.id);
+        shortcuts.value = shortcuts.value.filter(s => s.id !== shortcut.id);
+      } catch (err) {
+        console.error('Gagal menghapus shortcut dari database:', err);
+      }
     }
   });
 }
@@ -533,9 +519,6 @@ function extractDomain(url) {
               <button type="button" class="btn-primary btn-sm" @click="openAddModal">
                 + Tambah Link
               </button>
-              <button v-if="!searchQuery && shortcuts.length === 0" type="button" class="btn-link-reset" @click="resetToDefaults">
-                Muat Link Contoh
-              </button>
             </div>
           </div>
         </div>
@@ -543,8 +526,8 @@ function extractDomain(url) {
         <!-- Panel Footer -->
         <div class="panel-footer">
           <span class="footer-count">{{ shortcuts.length }} tautan tersimpan</span>
-          <button type="button" class="btn-reset-text" @click="resetToDefaults" title="Pulihkan link bawaan">
-            Reset Bawaan
+          <button type="button" class="btn-reset-text" @click="loadShortcuts" title="Muat ulang daftar tautan">
+            Muat Ulang
           </button>
         </div>
       </div>
@@ -676,14 +659,14 @@ function extractDomain(url) {
 
               <!-- Modal Actions -->
               <div class="modal-card-footer">
-                <button type="button" class="btn-cancel" @click="closeModal">
+                <button type="button" class="btn-cancel" :disabled="isSaving" @click="closeModal">
                   Batal
                 </button>
-                <button type="submit" class="btn-primary btn-save">
+                <button type="submit" class="btn-primary btn-save" :disabled="isSaving">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3">
                     <polyline points="20 6 9 17 4 12"></polyline>
                   </svg>
-                  <span>{{ isEditing ? 'Simpan Perubahan' : 'Tambahkan Link' }}</span>
+                  <span>{{ isSaving ? 'Menyimpan...' : (isEditing ? 'Simpan Perubahan' : 'Tambahkan Link') }}</span>
                 </button>
               </div>
             </form>

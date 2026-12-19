@@ -18,6 +18,13 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/me', [AuthController::class, 'me']);
     Route::get('/scrape-link-icon', [\App\Http\Controllers\Api\LinkScraperController::class, 'scrape']);
 
+    // Link Eskalasi & Shortcut Operasional (tersimpan di database per akun user)
+    Route::get('/agent-shortcuts', [\App\Http\Controllers\Api\AgentShortcutController::class, 'index']);
+    Route::post('/agent-shortcuts/sync', [\App\Http\Controllers\Api\AgentShortcutController::class, 'sync']);
+    Route::post('/agent-shortcuts', [\App\Http\Controllers\Api\AgentShortcutController::class, 'store']);
+    Route::put('/agent-shortcuts/{agentShortcut}', [\App\Http\Controllers\Api\AgentShortcutController::class, 'update']);
+    Route::delete('/agent-shortcuts/{agentShortcut}', [\App\Http\Controllers\Api\AgentShortcutController::class, 'destroy']);
+
     Route::middleware('role:Agent,sanctum')->group(function () {
         Route::get('/agent/dashboard', [AuthController::class, 'agentDashboard']);
         Route::get('/agent/laporan/{gangguan}', [GangguanController::class, 'showForAgent']);
@@ -35,6 +42,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/cuti/settings', [\App\Http\Controllers\Api\CutiController::class, 'getSettings']);
         Route::get('/cuti/daily-quota', [\App\Http\Controllers\Api\CutiController::class, 'dailyQuota']);
         Route::get('/cuti/rekap', [\App\Http\Controllers\Api\CutiController::class, 'rekap']);
+        Route::get('/cuti/naker-history', [\App\Http\Controllers\Api\CutiController::class, 'nakerHistory']);
         Route::get('/cuti/requests', [\App\Http\Controllers\Api\CutiController::class, 'listRequests']);
         Route::get('/cuti/schedule-matrix', [\App\Http\Controllers\Api\CutiController::class, 'scheduleMatrix']);
         Route::get('/cuti/final-schedules', [\App\Http\Controllers\Api\CutiFinalScheduleController::class, 'index']);
@@ -52,8 +60,9 @@ Route::middleware('auth:sanctum')->group(function () {
     });
 
     Route::middleware('role:Admin|SPV|DC,sanctum')->group(function () {
-        // Dashboard Statistik Digi DC (khusus DC / SPV / Admin)
+        // Dashboard Statistik & Monitoring Perubahan Naker Digi DC (khusus DC / SPV / Admin)
         Route::get('/cuti/dc-dashboard', [\App\Http\Controllers\Api\CutiController::class, 'dcDashboard']);
+        Route::get('/cuti/monitoring-changes', [\App\Http\Controllers\Api\CutiController::class, 'monitoringChanges']);
         // Upload & Hapus Jadwal Final (khusus DC / SPV / Admin)
         Route::post('/cuti/final-schedules/preview', [\App\Http\Controllers\Api\CutiFinalScheduleController::class, 'preview']);
         Route::post('/cuti/final-schedules', [\App\Http\Controllers\Api\CutiFinalScheduleController::class, 'store']);
@@ -70,6 +79,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/cuti/settings', [\App\Http\Controllers\Api\CutiController::class, 'updateSettings']);
         Route::post('/cuti/naker-tenure', [\App\Http\Controllers\Api\CutiController::class, 'updateNakerTenure']);
         Route::post('/cuti/naker-profile', [\App\Http\Controllers\Api\CutiController::class, 'updateNakerProfile']);
+        Route::post('/cuti/naker-resign-status', [\App\Http\Controllers\Api\CutiController::class, 'updateNakerResignStatus']);
         // Approval & Switch Jadwal Cuti oleh DC
         Route::post('/cuti/requests/{cutiRequest}/approve', [\App\Http\Controllers\Api\CutiController::class, 'approveRequest']);
         // Edit / Custom Jadwal Per Kolom (Sel Matriks)

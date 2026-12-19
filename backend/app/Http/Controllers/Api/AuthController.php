@@ -102,6 +102,15 @@ class AuthController extends Controller
             ], 422);
         }
 
+        $nowWib = Carbon::now('Asia/Jakarta');
+        if ($user->isResignedForPeriod((int)$nowWib->year, (int)$nowWib->month)) {
+            $user->tokens()->delete();
+            $effLabel = $user->resignEffectiveLabel() ?: 'bulan ini';
+            return response()->json([
+                'message' => "Akun {$user->name} berstatus Resign / Non-Aktif mulai {$effLabel} sehingga tidak dapat login. Data riwayat operasional tetap tersimpan.",
+            ], 403);
+        }
+
         $remember = $request->boolean('remember');
         $tokenDuration = $remember ? now()->addDays(60) : now()->addDays(30);
         $token = $user->createToken('api-token', ['*'], $tokenDuration)->plainTextToken;
@@ -109,13 +118,19 @@ class AuthController extends Controller
         return response()->json([
             'token' => $token,
             'user'  => [
-                'id'       => $user->id,
-                'name'     => $user->name,
-                'email'    => $user->email,
-                'gender'   => $user->gender,
-                'jabatan'  => $user->jabatan,
-                'layanan'  => $user->jabatan,
-                'roles'    => $user->getRoleNames()->values(),
+                'id'                     => $user->id,
+                'name'                   => $user->name,
+                'email'                  => $user->email,
+                'gender'                 => $user->gender,
+                'jabatan'                => $user->jabatan,
+                'layanan'                => $user->jabatan,
+                'finger_id'              => $user->finger_id,
+                'team_leader'            => $user->team_leader,
+                'resigned_year'          => $user->resigned_year,
+                'resigned_month'         => $user->resigned_month,
+                'resign_effective_label' => $user->resignEffectiveLabel(),
+                'ploting_history'        => $user->ploting_history ?? [],
+                'roles'                  => $user->getRoleNames()->values(),
             ],
         ]);
     }
@@ -132,15 +147,29 @@ class AuthController extends Controller
     public function me(Request $request): JsonResponse
     {
         $user = $request->user();
+        $nowWib = Carbon::now('Asia/Jakarta');
+        if ($user && $user->isResignedForPeriod((int)$nowWib->year, (int)$nowWib->month)) {
+            $user->currentAccessToken()?->delete();
+            $effLabel = $user->resignEffectiveLabel() ?: 'bulan ini';
+            return response()->json([
+                'message' => "Akun {$user->name} berstatus Resign / Non-Aktif mulai {$effLabel}.",
+            ], 403);
+        }
 
         return response()->json([
-            'id'       => $user->id,
-            'name'     => $user->name,
-            'email'    => $user->email,
-            'gender'   => $user->gender,
-            'jabatan'  => $user->jabatan,
-            'layanan'  => $user->jabatan,
-            'roles'    => $user->getRoleNames()->values(),
+            'id'                     => $user->id,
+            'name'                   => $user->name,
+            'email'                  => $user->email,
+            'gender'                 => $user->gender,
+            'jabatan'                => $user->jabatan,
+            'layanan'                => $user->jabatan,
+            'finger_id'              => $user->finger_id,
+            'team_leader'            => $user->team_leader,
+            'resigned_year'          => $user->resigned_year,
+            'resigned_month'         => $user->resigned_month,
+            'resign_effective_label' => $user->resignEffectiveLabel(),
+            'ploting_history'        => $user->ploting_history ?? [],
+            'roles'                  => $user->getRoleNames()->values(),
         ]);
     }
 

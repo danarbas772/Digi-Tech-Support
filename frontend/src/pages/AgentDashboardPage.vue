@@ -6,6 +6,7 @@ import { useAuthStore } from '../stores/auth';
 import { useBmkgTime } from '../composables/useBmkgTime';
 import NakerCutiDashboardSection from '../components/NakerCutiDashboardSection.vue';
 import AgentWeeklySchedulePanel from '../components/AgentWeeklySchedulePanel.vue';
+import NakerHistoryTimeline from '../components/NakerHistoryTimeline.vue';
 import { classifyFinalShiftCode, getFinalShiftBadgeClass } from '../utils/finalScheduleHelper';
 
 const route = useRoute();
@@ -16,6 +17,13 @@ const bmkgTime = useBmkgTime();
 const weeklyScheduleRef = ref(null);
 const dashboard = ref(null);
 const loading = ref(false);
+const myHistoryLoading = ref(false);
+const myHistoryData = ref({
+  profile: null,
+  layanan_history: [],
+  schedule_history: [],
+});
+const showMyHistorySection = ref(false);
 const weeklyState = ref({
   loading: true,
   loadedOnce: false,
@@ -82,12 +90,26 @@ function formatDateTime(value) {
 
 onMounted(async () => {
   loading.value = true;
+  myHistoryLoading.value = true;
 
   try {
-    const { data } = await api.get('/agent/dashboard');
-    dashboard.value = data;
+    const [dashRes, histRes] = await Promise.allSettled([
+      api.get('/agent/dashboard'),
+      api.get('/cuti/naker-history'),
+    ]);
+    if (dashRes.status === 'fulfilled') {
+      dashboard.value = dashRes.value.data;
+    }
+    if (histRes.status === 'fulfilled' && histRes.value.data) {
+      myHistoryData.value = {
+        profile: histRes.value.data.profile || null,
+        layanan_history: Array.isArray(histRes.value.data.layanan_history) ? histRes.value.data.layanan_history : [],
+        schedule_history: Array.isArray(histRes.value.data.schedule_history) ? histRes.value.data.schedule_history : [],
+      };
+    }
   } finally {
     loading.value = false;
+    myHistoryLoading.value = false;
   }
 });
 </script>
@@ -281,6 +303,31 @@ onMounted(async () => {
       @refreshed="handleChildRefreshed"
       style="grid-column: 1 / -1;"
     />
+
+    <!-- Profil & Riwayat Layanan / Jadwal Saya -->
+    <article class="card history-section-card" style="grid-column: 1 / -1;">
+      <div class="history-header-row">
+        <div>
+          <h3 class="history-title">Profil Layanan &amp; Riwayat Jadwal Saya</h3>
+          <p class="history-caption">
+            Layanan aktif: <strong>{{ myHistoryData.profile?.layanan || auth.user?.jabatan || '-' }}</strong>
+            <span v-if="myHistoryData.profile?.team_leader"> &bull; TL: {{ myHistoryData.profile.team_leader }}</span>
+            &bull; {{ myHistoryData.layanan_history.length }} mutasi layanan &bull; {{ myHistoryData.schedule_history.length }} jadwal terupload
+          </p>
+        </div>
+        <button type="button" class="btn-outline-action" @click="showMyHistorySection = !showMyHistorySection">
+          {{ showMyHistorySection ? 'Tutup History' : 'Lihat History Layanan & Jadwal' }}
+        </button>
+      </div>
+
+      <NakerHistoryTimeline
+        v-if="showMyHistorySection"
+        :layanan-history="myHistoryData.layanan_history"
+        :schedule-history="myHistoryData.schedule_history"
+        :loading="myHistoryLoading"
+        style="margin-top: 12px;"
+      />
+    </article>
 
     <!-- Riwayat Laporan Terakhir -->
     <article class="card history-section-card" style="grid-column: 1 / -1;">

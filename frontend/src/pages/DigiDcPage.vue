@@ -9,6 +9,7 @@ import UploadJadwalFinalPanel from '../components/UploadJadwalFinalPanel.vue';
 import UploadLabulPanel from '../components/UploadLabulPanel.vue';
 import SearchableCombobox from '../components/SearchableCombobox.vue';
 import ActionDialogModal from '../components/ActionDialogModal.vue';
+import NakerHistoryTimeline from '../components/NakerHistoryTimeline.vue';
 import { exportDigiDcMatrixExcel, exportRekapCutiExcel } from '../utils/digiDcExcelExport';
 
 const route = useRoute();
@@ -24,12 +25,15 @@ const isDcOrAdmin = computed(() => {
 });
 
 // ─── ACTIVE MAIN MENU & SUB TAB ──────────────────────────────────
-// 2 Sub-Menu Utama:
+// 3 Menu Navigasi Digi DC:
 // a. Monitoring Cuti: sisa_cuti | rekap_bulan | input_request | cuti_settings
 // b. Approval & Validasi DC: approval_dc | jadwal_matriks | input_ctd | upload_final | upload_labul
+// c. History Naker: history_mutasi | history_resign | history_jadwal
 const MONITORING_TABS = ['sisa_cuti', 'rekap_bulan', 'input_request', 'cuti_settings'];
+const APPROVAL_TABS = ['approval_dc', 'jadwal_matriks', 'input_ctd', 'upload_final', 'upload_labul'];
+const HISTORY_TABS = ['history_mutasi', 'history_resign', 'history_jadwal'];
 const NAKER_TABS = ['input_request', 'input_ctd'];
-const ALL_DC_TABS = [...MONITORING_TABS, 'approval_dc', 'jadwal_matriks', 'input_ctd', 'upload_final', 'upload_labul'];
+const ALL_DC_TABS = [...MONITORING_TABS, ...APPROVAL_TABS, ...HISTORY_TABS];
 
 function resolveInitialTab() {
   const qTab = String(route.query.tab || '').trim();
@@ -40,7 +44,11 @@ function resolveInitialTab() {
 }
 
 const activeTab = ref(resolveInitialTab());
-const activeMainMenu = computed(() => (MONITORING_TABS.includes(activeTab.value) ? 'monitoring' : 'approval'));
+const activeMainMenu = computed(() => {
+  if (MONITORING_TABS.includes(activeTab.value)) return 'monitoring';
+  if (HISTORY_TABS.includes(activeTab.value)) return 'history';
+  return 'approval';
+});
 
 watch(
   () => route.query.tab,
@@ -145,6 +153,8 @@ const summary = ref({
 const nakerList = ref([]);
 const layanansList = ref([]);
 const teamLeadersList = ref([]);
+const loadingAllNakers = ref(false);
+let inFlightAllNakersPromise = null;
 const currentPage = ref(1);
 const totalPages = ref(1);
 const totalRecords = ref(0);
@@ -152,11 +162,59 @@ const perPage = ref(15);
 const filterNama = ref('');
 const filterLayanan = ref('');
 const filterStatus = ref('');
+const filterEligibility = ref('');
 const exportingExcel = ref(false);
 
-// Modal Edit Profil Operasional Naker (Finger ID, Team Leader, Gender, Layanan)
+// Panel Monitoring & History Naker DC (pindah layanan, role, baru, resign, riwayat jadwal)
+const monitoringChanges = ref([]);
+const monitoringChangesSummary = ref({
+  total_changes: 0,
+  pindah_layanan_count: 0,
+  resign_count: 0,
+  baru_count: 0,
+  role_changed_count: 0,
+});
+const loadingMonitoringChanges = ref(false);
+const monitoringChangeType = ref('all');
+const monitoringChangeSearch = ref('');
+const resignedNakersList = ref([]);
+const historyResignSearch = ref('');
+const historyResignLayanan = ref('');
+const historyExplorerSearch = ref('');
+const selectedHistoryNakerKey = ref('');
+const loadingHistoryExplorer = ref(false);
+const historyExplorerData = ref({
+  profile: null,
+  layanan_history: [],
+  schedule_history: [],
+});
+const reactivatingNakerKey = ref('');
+
+// Sub-menu di Perubahan & Mutasi: 'log' (Log Perubahan) | 'resign_selector' (Pemilihan Naker Resign / Pemutusan)
+const mutasiSubTab = ref('log');
+const mutasiDirectorySearch = ref('');
+const mutasiDirectoryLayanan = ref('');
+const mutasiDirectoryStatus = ref('all');
+const selectedMutasiNakerKeys = ref([]);
+const savingMutasiResignStatus = ref(false);
+const mutasiResignForm = ref({
+  resign_type: 'sudah_resign',
+  effective_year: new Date().getFullYear(),
+  effective_month: new Date().getMonth() + 1,
+  effective_date: '',
+  reason: '',
+});
+
+// Modal Edit Profil Operasional & History Layanan/Jadwal Naker
 const showProfileModal = ref(false);
+const profileModalTab = ref('profil');
 const savingProfile = ref(false);
+const loadingProfileHistory = ref(false);
+const profileHistoryData = ref({
+  profile: null,
+  layanan_history: [],
+  schedule_history: [],
+});
 const profileForm = ref({
   kuota_id: null,
   user_id: null,
@@ -831,6 +889,7 @@ async function fetchRekap() {
     if (filterNama.value) params.search = filterNama.value;
     if (filterLayanan.value) params.layanan = filterLayanan.value;
     if (filterStatus.value) params.status = filterStatus.value;
+    if (filterEligibility.value) params.eligibility = filterEligibility.value;
 
     const { data } = await api.get('/cuti/rekap', { params });
     if (data.submission_period) {
@@ -860,6 +919,7 @@ async function fetchRekap() {
 
     summary.value      = data.summary;
     nakerList.value    = data.data;
+    resignedNakersList.value = Array.isArray(data.resigned_nakers) ? data.resigned_nakers : [];
     myKuota.value      = data.my_kuota || null;
     latestLabulInfo.value = data.latest_labul || null;
     if (!isDcOrAdmin.value) {
@@ -892,9 +952,12 @@ async function fetchRekap() {
     }
     fetchDailyQuota();
 
-    // Simpan semua naker untuk dropdown form pengelola (DC/SPV/Admin)
+    // Simpan semua naker untuk dropdown form pengelola & explorer history (DC/SPV/Admin)
     if (isDcOrAdmin.value && allNakersForSelect.value.length === 0) {
       fetchAllNakersList();
+    }
+    if (isDcOrAdmin.value && activeTab.value === 'history_mutasi') {
+      fetchMonitoringChanges();
     }
   } catch (err) {
     console.error('Failed to fetch rekap cuti:', err);
@@ -904,41 +967,51 @@ async function fetchRekap() {
   }
 }
 
-async function fetchAllNakersList() {
-  try {
-    const subYear = Number(submissionPeriod.value.year);
-    const reqs = [
-      api.get('/cuti/rekap', { params: { tahun: currentYearDefault, per_page: 1000 } }),
-    ];
-    if (subYear !== currentYearDefault) {
-      reqs.push(api.get('/cuti/rekap', { params: { tahun: subYear, per_page: 1000 } }));
-    }
-    const responses = await Promise.all(reqs);
-    allNakersForSelect.value = responses[0]?.data?.data || [];
-    nakersForSubmission.value = subYear !== currentYearDefault
-      ? (responses[1]?.data?.data || [])
-      : allNakersForSelect.value;
-
-    // Samakan reqForm.nama & ctdForm.nama secara case-insensitive agar akun DC/naker langsung terpilih
-    if (submissionNakerOptions.value.length && reqForm.value.nama) {
-      const targetNorm = reqForm.value.nama.trim().toLowerCase();
-      const matched = submissionNakerOptions.value.find(n => (n.nama || '').trim().toLowerCase() === targetNorm);
-      if (matched) {
-        reqForm.value.nama = matched.nama;
-        reqForm.value.layanan = matched.layanan || reqForm.value.layanan;
-      }
-    }
-    if (allNakersForSelect.value.length && ctdForm.value.nama) {
-      const ctdNorm = ctdForm.value.nama.trim().toLowerCase();
-      const matchedCtd = allNakersForSelect.value.find(n => (n.nama || '').trim().toLowerCase() === ctdNorm);
-      if (matchedCtd) {
-        ctdForm.value.nama = matchedCtd.nama;
-        ctdForm.value.layanan = matchedCtd.layanan || ctdForm.value.layanan;
-      }
-    }
-  } catch (err) {
-    console.error('Failed to load all nakers list:', err);
+async function fetchAllNakersList(force = false) {
+  if (inFlightAllNakersPromise && !force) {
+    return inFlightAllNakersPromise;
   }
+  loadingAllNakers.value = true;
+  inFlightAllNakersPromise = (async () => {
+    try {
+      const subYear = Number(submissionPeriod.value.year);
+      const reqs = [
+        api.get('/cuti/rekap', { params: { tahun: currentYearDefault, per_page: 1000 } }),
+      ];
+      if (subYear !== currentYearDefault) {
+        reqs.push(api.get('/cuti/rekap', { params: { tahun: subYear, per_page: 1000 } }));
+      }
+      const responses = await Promise.all(reqs);
+      allNakersForSelect.value = responses[0]?.data?.data || [];
+      nakersForSubmission.value = subYear !== currentYearDefault
+        ? (responses[1]?.data?.data || [])
+        : allNakersForSelect.value;
+
+      // Samakan reqForm.nama & ctdForm.nama secara case-insensitive agar akun DC/naker langsung terpilih
+      if (submissionNakerOptions.value.length && reqForm.value.nama) {
+        const targetNorm = reqForm.value.nama.trim().toLowerCase();
+        const matched = submissionNakerOptions.value.find(n => (n.nama || '').trim().toLowerCase() === targetNorm);
+        if (matched) {
+          reqForm.value.nama = matched.nama;
+          reqForm.value.layanan = matched.layanan || reqForm.value.layanan;
+        }
+      }
+      if (allNakersForSelect.value.length && ctdForm.value.nama) {
+        const ctdNorm = ctdForm.value.nama.trim().toLowerCase();
+        const matchedCtd = allNakersForSelect.value.find(n => (n.nama || '').trim().toLowerCase() === ctdNorm);
+        if (matchedCtd) {
+          ctdForm.value.nama = matchedCtd.nama;
+          ctdForm.value.layanan = matchedCtd.layanan || ctdForm.value.layanan;
+        }
+      }
+    } catch (err) {
+      console.error('Failed to load all nakers list:', err);
+    } finally {
+      loadingAllNakers.value = false;
+      inFlightAllNakersPromise = null;
+    }
+  })();
+  return inFlightAllNakersPromise;
 }
 
 async function fetchMyRequests() {
@@ -1101,7 +1174,11 @@ function selectMainMenu(group) {
     if (!MONITORING_TABS.includes(activeTab.value)) {
       handleTabChange('sisa_cuti');
     }
-  } else if (MONITORING_TABS.includes(activeTab.value)) {
+  } else if (group === 'history') {
+    if (!HISTORY_TABS.includes(activeTab.value)) {
+      handleTabChange('history_mutasi');
+    }
+  } else if (!APPROVAL_TABS.includes(activeTab.value)) {
     handleTabChange('approval_dc');
   }
 }
@@ -1139,6 +1216,19 @@ function handleTabChange(tab, syncRoute = true) {
     if (isDcOrAdmin.value) {
       fetchAllNakersList();
     }
+  } else if (targetTab === 'history_mutasi') {
+    fetchMonitoringChanges();
+    if (allNakersForSelect.value.length === 0) {
+      fetchAllNakersList();
+    }
+  } else if (targetTab === 'history_resign') {
+    fetchRekap();
+    fetchMonitoringChanges();
+    if (allNakersForSelect.value.length === 0) {
+      fetchAllNakersList();
+    }
+  } else if (targetTab === 'history_jadwal') {
+    initHistoryJadwalTab();
   }
 }
 
@@ -2016,12 +2106,520 @@ function jumpToNextMonth() {
   fetchScheduleMatrix();
 }
 
-// ─── METHODS: PROFIL OPERASIONAL NAKER (FINGER & TEAM LEADER) ────
+// ─── METHODS: PROFIL OPERASIONAL & HISTORY LAYANAN NAKER ─────────
 
-function openProfileModal(item) {
+async function fetchMonitoringChanges() {
+  if (!isDcOrAdmin.value) return;
+  loadingMonitoringChanges.value = true;
+  try {
+    const params = {};
+    if (monitoringChangeType.value && monitoringChangeType.value !== 'all') {
+      params.change_type = monitoringChangeType.value;
+    }
+    if (monitoringChangeSearch.value.trim()) {
+      params.search = monitoringChangeSearch.value.trim();
+    }
+    const { data } = await api.get('/cuti/monitoring-changes', { params });
+    monitoringChanges.value = Array.isArray(data?.data) ? data.data : [];
+    if (data?.summary) {
+      monitoringChangesSummary.value = data.summary;
+    }
+  } catch (err) {
+    console.error('Failed to load monitoring changes:', err);
+  } finally {
+    loadingMonitoringChanges.value = false;
+  }
+}
+
+async function fetchNakerHistoryPayload(item) {
+  const params = {};
+  if (item.kuota_id || item.id) params.kuota_id = item.kuota_id || item.id;
+  if (item.user_id) params.user_id = item.user_id;
+  if (item.nama) params.nama = item.nama;
+  const { data } = await api.get('/cuti/naker-history', { params });
+  return {
+    profile: data?.profile || null,
+    layanan_history: Array.isArray(data?.layanan_history) ? data.layanan_history : [],
+    schedule_history: Array.isArray(data?.schedule_history) ? data.schedule_history : [],
+  };
+}
+
+async function loadProfileHistory(item) {
+  loadingProfileHistory.value = true;
+  profileHistoryData.value = { profile: null, layanan_history: [], schedule_history: [] };
+  try {
+    profileHistoryData.value = await fetchNakerHistoryPayload(item);
+  } catch (err) {
+    console.error('Failed to load naker history:', err);
+  } finally {
+    loadingProfileHistory.value = false;
+  }
+}
+
+const combinedResignedNakers = computed(() => {
+  const byName = new Map();
+  const nakerLookup = new Map();
+  for (const n of allNakersForSelect.value) {
+    const key = String(n?.nama || '').trim().toLowerCase();
+    if (key) nakerLookup.set(key, n);
+  }
+
+  for (const r of resignedNakersList.value) {
+    const key = String(r?.nama || '').trim().toLowerCase();
+    if (!key) continue;
+    byName.set(key, r);
+  }
+
+  for (const chg of monitoringChanges.value) {
+    if (!chg?.is_resigned) continue;
+    const key = String(chg.nama || '').trim().toLowerCase();
+    if (!key || byName.has(key)) continue;
+    const kuotaMatch = nakerLookup.get(key);
+    const lastLayanan = (chg.from_layanan && chg.from_layanan !== 'RESIGN')
+      ? chg.from_layanan
+      : (kuotaMatch?.layanan || '-');
+    byName.set(key, {
+      id: kuotaMatch?.id || null,
+      kuota_id: kuotaMatch?.id || null,
+      user_id: chg.user_id || kuotaMatch?.user_id || null,
+      nama: chg.nama,
+      layanan: lastLayanan,
+      username_sip: kuotaMatch?.username_sip || '',
+      team_leader: kuotaMatch?.team_leader || '',
+      hak_cuti: kuotaMatch?.hak_cuti ?? 0,
+      cuti_diambil: kuotaMatch?.cuti_diambil ?? 0,
+      sisa_cuti: kuotaMatch?.sisa_cuti ?? 0,
+      is_resigned: true,
+      resign_effective_label: chg.resign_effective_label || chg.effective_from || '-',
+      mutation_count: kuotaMatch?.mutation_count ?? 1,
+    });
+  }
+
+  return Array.from(byName.values()).sort((a, b) => String(a.nama || '').localeCompare(String(b.nama || ''), 'id'));
+});
+
+const historyResignLayananOptions = computed(() => {
+  const set = new Set();
+  for (const r of combinedResignedNakers.value) {
+    if (r?.layanan) set.add(r.layanan);
+  }
+  return Array.from(set).sort((a, b) => a.localeCompare(b));
+});
+
+const filteredResignedNakers = computed(() => {
+  const q = historyResignSearch.value.trim().toLowerCase();
+  const lay = historyResignLayanan.value;
+  return combinedResignedNakers.value.filter((item) => {
+    if (lay && item.layanan !== lay) return false;
+    if (!q) return true;
+    return (
+      String(item.nama || '').toLowerCase().includes(q)
+      || String(item.layanan || '').toLowerCase().includes(q)
+      || String(item.username_sip || '').toLowerCase().includes(q)
+      || String(item.team_leader || '').toLowerCase().includes(q)
+    );
+  });
+});
+
+const historyExplorerAllCandidates = computed(() => {
+  const map = new Map();
+  const upsert = (item, isResignedFallback) => {
+    const nama = String(item?.nama || '').trim();
+    if (!nama) return;
+    const key = nama.toLowerCase();
+    const existing = map.get(key);
+    const merged = {
+      key,
+      id: item.id || existing?.id || null,
+      kuota_id: item.kuota_id || item.id || existing?.kuota_id || null,
+      user_id: item.user_id || existing?.user_id || null,
+      nama,
+      layanan: item.layanan || existing?.layanan || '-',
+      team_leader: item.team_leader || existing?.team_leader || '',
+      username_sip: item.username_sip || existing?.username_sip || '',
+      gender: item.gender || existing?.gender || 'PRIA',
+      finger_id: item.finger_id || existing?.finger_id || '',
+      is_resigned: Boolean(item.is_resigned || isResignedFallback || existing?.is_resigned),
+      resign_effective_label: item.resign_effective_label || existing?.resign_effective_label || '',
+      mutation_count: Number(item.mutation_count ?? existing?.mutation_count ?? 0),
+    };
+    map.set(key, merged);
+  };
+  for (const n of allNakersForSelect.value) upsert(n, false);
+  for (const r of combinedResignedNakers.value) upsert(r, true);
+  return Array.from(map.values()).sort((a, b) => a.nama.localeCompare(b.nama, 'id'));
+});
+
+const historyExplorerCandidates = computed(() => {
+  const q = historyExplorerSearch.value.trim().toLowerCase();
+  if (!q) return historyExplorerAllCandidates.value;
+  return historyExplorerAllCandidates.value.filter((item) => (
+    item.nama.toLowerCase().includes(q)
+    || String(item.layanan || '').toLowerCase().includes(q)
+    || String(item.username_sip || '').toLowerCase().includes(q)
+  ));
+});
+
+const selectedHistoryCandidate = computed(() => {
+  if (!selectedHistoryNakerKey.value) return null;
+  return historyExplorerAllCandidates.value.find(c => c.key === selectedHistoryNakerKey.value) || null;
+});
+
+async function selectHistoryExplorerNaker(item) {
+  if (!item) return;
+  const key = String(item.key || item.nama || '').trim().toLowerCase();
+  if (!key) return;
+  selectedHistoryNakerKey.value = key;
+  loadingHistoryExplorer.value = true;
+  historyExplorerData.value = { profile: null, layanan_history: [], schedule_history: [] };
+  try {
+    historyExplorerData.value = await fetchNakerHistoryPayload(item);
+  } catch (err) {
+    console.error('Failed to load naker history explorer:', err);
+  } finally {
+    loadingHistoryExplorer.value = false;
+  }
+}
+
+function autoSelectDefaultHistoryCandidate() {
+  if (activeTab.value !== 'history_jadwal' || selectedHistoryNakerKey.value) return;
+  if (historyExplorerAllCandidates.value.length === 0) return;
+  const preferred = historyExplorerAllCandidates.value.find(c => c.mutation_count > 0 || c.is_resigned)
+    || historyExplorerAllCandidates.value[0];
+  if (preferred) {
+    selectHistoryExplorerNaker(preferred);
+  }
+}
+
+watch(historyExplorerAllCandidates, () => {
+  autoSelectDefaultHistoryCandidate();
+});
+
+async function initHistoryJadwalTab() {
+  if (!isDcOrAdmin.value) return;
+  if (allNakersForSelect.value.length === 0) {
+    await fetchAllNakersList();
+  }
+  autoSelectDefaultHistoryCandidate();
+}
+
+function openExplorerFromChange(chg) {
+  if (!chg) return;
+  const target = {
+    key: String(chg.nama || '').trim().toLowerCase(),
+    user_id: chg.user_id || null,
+    nama: chg.nama || '',
+    layanan: chg.to_layanan || '',
+  };
+  historyExplorerSearch.value = '';
+  handleTabChange('history_jadwal');
+  selectHistoryExplorerNaker(target);
+}
+
+const CHANGE_TYPE_META = {
+  pemutusan_mendadak: { label: 'PEMUTUSAN MENDADAK', chipClass: 'chip-phk' },
+  sudah_resign: { label: 'SUDAH RESIGN', chipClass: 'chip-resigned' },
+  akan_resign: { label: 'AKAN RESIGN', chipClass: 'chip-hampir-habis' },
+  resign: { label: 'RESIGN / ELIMINASI', chipClass: 'chip-resigned' },
+  role_and_layanan_changed: { label: 'MUTASI & ASSESMENT', chipClass: 'chip-hampir-habis' },
+  role_changed: { label: 'ASSESMENT ROLE', chipClass: 'chip-hampir-habis' },
+  baru: { label: 'NAKER BARU', chipClass: 'chip-aman' },
+  pindah_layanan: { label: 'PINDAH LAYANAN', chipClass: 'chip-hampir-habis' },
+};
+
+function getChangeTypeMeta(chgOrType) {
+  if (chgOrType && typeof chgOrType === 'object') {
+    if (chgOrType.event_type === 'pemutusan_mendadak' || chgOrType.resign_category === 'pemutusan_mendadak') {
+      return CHANGE_TYPE_META.pemutusan_mendadak;
+    }
+    if (chgOrType.resign_category && CHANGE_TYPE_META[chgOrType.resign_category]) {
+      return CHANGE_TYPE_META[chgOrType.resign_category];
+    }
+    return CHANGE_TYPE_META[chgOrType.event_type] || CHANGE_TYPE_META.pindah_layanan;
+  }
+  return CHANGE_TYPE_META[chgOrType] || CHANGE_TYPE_META.pindah_layanan;
+}
+
+const MUTASI_RESIGN_STATUS_META = {
+  aktif: { label: 'AKTIF', chipClass: 'chip-aman' },
+  sudah_resign: { label: 'SUDAH RESIGN', chipClass: 'chip-resigned' },
+  akan_resign: { label: 'AKAN RESIGN', chipClass: 'chip-hampir-habis' },
+  pemutusan_mendadak: { label: 'PEMUTUSAN MENDADAK', chipClass: 'chip-phk' },
+};
+
+function resolveMutasiDirectoryCategory(item) {
+  if (!item?.is_resigned) return 'aktif';
+  if (item.resign_category === 'pemutusan_mendadak') return 'pemutusan_mendadak';
+  if (item.resign_category === 'akan_resign' && !item.eliminated_now) return 'akan_resign';
+  return 'sudah_resign';
+}
+
+function getMutasiResignStatusMeta(statusKey) {
+  return MUTASI_RESIGN_STATUS_META[statusKey] || MUTASI_RESIGN_STATUS_META.aktif;
+}
+
+const mutasiNakerDirectory = computed(() => {
+  const byName = new Map();
+  const selfNameNorm = String(auth.user?.name || '').trim().toLowerCase();
+  const selfId = auth.user?.id || null;
+
+  const mergeEntry = (src, isResFallback = false) => {
+    const nama = String(src?.nama || '').trim();
+    if (!nama) return;
+    const key = nama.toLowerCase();
+    const prev = byName.get(key) || {};
+    const isResigned = Boolean(src.is_resigned ?? isResFallback ?? prev.is_resigned);
+    const eliminatedNow = Boolean(src.eliminated_now ?? prev.eliminated_now);
+    const rawCat = src.resign_category || prev.resign_category || null;
+    const userId = src.user_id || prev.user_id || null;
+    const nextItem = {
+      key,
+      id: src.id || prev.id || null,
+      kuota_id: src.kuota_id || src.id || prev.kuota_id || null,
+      user_id: userId,
+      nama,
+      layanan: (src.layanan && src.layanan !== 'RESIGN' && src.layanan !== 'PEMUTUSAN MENDADAK')
+        ? src.layanan
+        : (prev.layanan || '-'),
+      username_sip: src.username_sip || prev.username_sip || '',
+      team_leader: src.team_leader || prev.team_leader || '',
+      is_resigned: isResigned,
+      eliminated_now: eliminatedNow,
+      resign_category: rawCat,
+      resign_effective_label: src.resign_effective_label || prev.resign_effective_label || '',
+      resign_reason: src.resign_reason || src.notes || prev.resign_reason || '',
+      effective_date: src.effective_date || prev.effective_date || '',
+      is_self: Boolean((selfId && userId && Number(selfId) === Number(userId)) || (selfNameNorm && key === selfNameNorm)),
+    };
+    nextItem.resign_status = resolveMutasiDirectoryCategory(nextItem);
+    byName.set(key, nextItem);
+  };
+
+  for (const n of allNakersForSelect.value) mergeEntry(n, false);
+  for (const r of combinedResignedNakers.value) mergeEntry(r, true);
+
+  return Array.from(byName.values()).sort((a, b) => a.nama.localeCompare(b.nama, 'id'));
+});
+
+const mutasiNakerCounts = computed(() => {
+  const counts = { total: mutasiNakerDirectory.value.length, aktif: 0, sudah_resign: 0, akan_resign: 0, pemutusan_mendadak: 0 };
+  for (const item of mutasiNakerDirectory.value) {
+    counts[item.resign_status] = (counts[item.resign_status] || 0) + 1;
+  }
+  return counts;
+});
+
+const mutasiDirectoryLayananOptions = computed(() => {
+  const set = new Set();
+  for (const item of mutasiNakerDirectory.value) {
+    if (item.layanan && item.layanan !== '-') set.add(item.layanan);
+  }
+  return Array.from(set).sort((a, b) => a.localeCompare(b));
+});
+
+const filteredMutasiDirectory = computed(() => {
+  const q = mutasiDirectorySearch.value.trim().toLowerCase();
+  const lay = mutasiDirectoryLayanan.value;
+  const st = mutasiDirectoryStatus.value;
+  return mutasiNakerDirectory.value.filter((item) => {
+    if (st !== 'all' && item.resign_status !== st) return false;
+    if (lay && item.layanan !== lay) return false;
+    if (!q) return true;
+    return (
+      item.nama.toLowerCase().includes(q)
+      || String(item.layanan || '').toLowerCase().includes(q)
+      || String(item.username_sip || '').toLowerCase().includes(q)
+      || String(item.team_leader || '').toLowerCase().includes(q)
+    );
+  });
+});
+
+const selectedMutasiNakerItems = computed(() => {
+  const set = new Set(selectedMutasiNakerKeys.value);
+  return mutasiNakerDirectory.value.filter(item => set.has(item.key));
+});
+
+const selectableFilteredMutasiKeys = computed(() => {
+  return filteredMutasiDirectory.value.filter(item => !item.is_self).map(item => item.key);
+});
+
+const allFilteredMutasiSelected = computed(() => {
+  if (selectableFilteredMutasiKeys.value.length === 0) return false;
+  const set = new Set(selectedMutasiNakerKeys.value);
+  return selectableFilteredMutasiKeys.value.every(k => set.has(k));
+});
+
+function toggleMutasiSelectAll() {
+  const currentSet = new Set(selectedMutasiNakerKeys.value);
+  if (allFilteredMutasiSelected.value) {
+    for (const k of selectableFilteredMutasiKeys.value) currentSet.delete(k);
+  } else {
+    for (const k of selectableFilteredMutasiKeys.value) currentSet.add(k);
+  }
+  selectedMutasiNakerKeys.value = Array.from(currentSet);
+}
+
+function toggleMutasiNakerSelection(item) {
+  if (!item || item.is_self) return;
+  const idx = selectedMutasiNakerKeys.value.indexOf(item.key);
+  if (idx >= 0) {
+    selectedMutasiNakerKeys.value = selectedMutasiNakerKeys.value.filter(k => k !== item.key);
+  } else {
+    selectedMutasiNakerKeys.value = [...selectedMutasiNakerKeys.value, item.key];
+  }
+}
+
+function switchMutasiSubTab(subTab) {
+  mutasiSubTab.value = subTab;
+  if (subTab === 'resign_selector') {
+    if (allNakersForSelect.value.length === 0) fetchAllNakersList();
+    if (monitoringChanges.value.length === 0) fetchMonitoringChanges();
+    syncDefaultResignFormDates(mutasiResignForm.value.resign_type);
+  }
+}
+
+function syncDefaultResignFormDates(resignType) {
+  const curY = Number(submissionPeriod.value?.current_year || new Date().getFullYear());
+  const curM = Number(submissionPeriod.value?.current_month || (new Date().getMonth() + 1));
+  const nextY = Number(submissionPeriod.value?.year || (curM === 12 ? curY + 1 : curY));
+  const nextM = Number(submissionPeriod.value?.month || (curM === 12 ? 1 : curM + 1));
+  const todayIso = submissionPeriod.value?.today_wib || getLocalTodayIso();
+
+  if (resignType === 'akan_resign') {
+    mutasiResignForm.value.effective_year = nextY;
+    mutasiResignForm.value.effective_month = nextM;
+    mutasiResignForm.value.effective_date = '';
+  } else if (resignType === 'pemutusan_mendadak') {
+    mutasiResignForm.value.effective_year = curY;
+    mutasiResignForm.value.effective_month = curM;
+    mutasiResignForm.value.effective_date = mutasiResignForm.value.effective_date || todayIso;
+  } else {
+    mutasiResignForm.value.effective_year = curY;
+    mutasiResignForm.value.effective_month = curM;
+    mutasiResignForm.value.effective_date = '';
+  }
+}
+
+function onMutasiResignTypeChange(newType) {
+  mutasiResignForm.value.resign_type = newType;
+  syncDefaultResignFormDates(newType);
+}
+
+function pickSingleMutasiNaker(item) {
+  if (!item || item.is_self) return;
+  selectedMutasiNakerKeys.value = [item.key];
+  if (item.resign_status !== 'aktif') {
+    mutasiResignForm.value.resign_type = item.resign_status;
+    mutasiResignForm.value.reason = item.resign_reason || '';
+    mutasiResignForm.value.effective_date = item.effective_date || '';
+  } else {
+    syncDefaultResignFormDates(mutasiResignForm.value.resign_type);
+  }
+}
+
+const mutasiEffectivePreviewLabel = computed(() => {
+  const m = Number(mutasiResignForm.value.effective_month || 1);
+  const y = Number(mutasiResignForm.value.effective_year || new Date().getFullYear());
+  const monthName = monthNamesFullId[m - 1] || m;
+  const prevM = m === 1 ? 12 : m - 1;
+  const prevY = m === 1 ? y - 1 : y;
+  const prevLabel = `${monthNamesFullId[prevM - 1] || prevM} ${prevY}`;
+  if (mutasiResignForm.value.resign_type === 'akan_resign') {
+    return `Masih aktif s/d ${prevLabel} • Tereliminasi otomatis mulai ${monthName} ${y}`;
+  }
+  if (mutasiResignForm.value.resign_type === 'pemutusan_mendadak') {
+    return `Pemutusan mendadak efektif ${monthName} ${y} (akses login langsung dicabut & tereliminasi)`;
+  }
+  return `Non-aktif & tereliminasi mulai ${monthName} ${y}`;
+});
+
+async function applyMutasiResignStatus(action = 'set_resign', overrideNakers = null) {
+  const targets = Array.isArray(overrideNakers) ? overrideNakers : selectedMutasiNakerItems.value;
+  if (targets.length === 0 || savingMutasiResignStatus.value) return;
+
+  const isReactivate = action === 'reactivate';
+  const effM = Number(mutasiResignForm.value.effective_month || 1);
+  const effY = Number(mutasiResignForm.value.effective_year || new Date().getFullYear());
+  const effLabel = `${monthNamesFullId[effM - 1] || effM} ${effY}`;
+  const typeLabel = mutasiResignForm.value.resign_type === 'pemutusan_mendadak'
+    ? 'PEMUTUSAN MENDADAK oleh Perusahaan'
+    : mutasiResignForm.value.resign_type === 'akan_resign'
+      ? 'AKAN RESIGN'
+      : 'SUDAH RESIGN';
+
+  const namesPreview = targets.slice(0, 3).map(n => n.nama).join(', ')
+    + (targets.length > 3 ? `, +${targets.length - 3} lainnya` : '');
+
+  const confirmText = isReactivate
+    ? `Aktifkan kembali ${targets.length} naker terpilih (${namesPreview}) ke status AKTIF?`
+    : `Tetapkan ${targets.length} naker (${namesPreview}) sebagai ${typeLabel} efektif mulai ${effLabel}?`;
+
+  if (!window.confirm(confirmText)) return;
+
+  savingMutasiResignStatus.value = true;
+  errorMsg.value = '';
+  successMsg.value = '';
+  try {
+    const payload = {
+      action,
+      nakers: targets.map(n => ({
+        user_id: n.user_id || null,
+        kuota_id: n.kuota_id || n.id || null,
+        nama: n.nama,
+        layanan: n.layanan && n.layanan !== '-' ? n.layanan : null,
+      })),
+    };
+    if (!isReactivate) {
+      payload.resign_type = mutasiResignForm.value.resign_type;
+      payload.effective_year = effY;
+      payload.effective_month = effM;
+      if (mutasiResignForm.value.effective_date) {
+        payload.effective_date = mutasiResignForm.value.effective_date;
+      }
+      if (mutasiResignForm.value.reason.trim()) {
+        payload.reason = mutasiResignForm.value.reason.trim();
+      }
+    }
+
+    const { data } = await api.post('/cuti/naker-resign-status', payload);
+    successMsg.value = data?.message || 'Status naker berhasil diperbarui.';
+    selectedMutasiNakerKeys.value = [];
+    mutasiResignForm.value.reason = '';
+
+    await Promise.all([
+      fetchRekap(),
+      fetchAllNakersList(true),
+      fetchMonitoringChanges(),
+    ]);
+    if (selectedHistoryNakerKey.value) {
+      const refreshedMatch = historyExplorerAllCandidates.value.find(c => c.key === selectedHistoryNakerKey.value);
+      if (refreshedMatch) {
+        selectHistoryExplorerNaker(refreshedMatch);
+      }
+    }
+  } catch (err) {
+    errorMsg.value = err.response?.data?.message || 'Gagal memperbarui status resign / pemutusan naker.';
+  } finally {
+    savingMutasiResignStatus.value = false;
+  }
+}
+
+function formatChangeSourceLabel(source) {
+  if (source === 'import_naker') return 'Upload Data Naker';
+  if (source === 'jadwal_final') return 'Upload Jadwal Final';
+  return 'Update Manual DC';
+}
+
+function filterChangeTypeFromPill(type) {
+  monitoringChangeType.value = monitoringChangeType.value === type ? 'all' : type;
+  fetchMonitoringChanges();
+}
+
+function openProfileModal(item, initialTab = 'profil') {
   if (!isDcOrAdmin.value) return;
   const rawGender = String(item.gender || '').trim().toUpperCase();
   const normalizedGender = (rawGender === 'WANITA' || rawGender === 'PEREMPUAN') ? 'WANITA' : 'PRIA';
+  profileModalTab.value = ['profil', 'layanan', 'jadwal'].includes(initialTab) ? initialTab : 'profil';
   profileForm.value = {
     kuota_id: item.id || item.kuota_id || null,
     user_id: item.user_id || null,
@@ -2033,6 +2631,50 @@ function openProfileModal(item) {
     layanan: item.layanan || '',
   };
   showProfileModal.value = true;
+  loadProfileHistory(item);
+}
+
+async function reactivateNakerRecord(item, { reloadModal = false } = {}) {
+  const nama = String(item?.nama || '').trim();
+  if (!nama) return false;
+  const lockKey = nama.toLowerCase();
+  reactivatingNakerKey.value = lockKey;
+  errorMsg.value = '';
+  successMsg.value = '';
+  try {
+    const { data } = await api.post('/cuti/naker-profile', {
+      kuota_id: item.kuota_id || item.id || null,
+      user_id: item.user_id || null,
+      nama,
+      layanan: item.layanan || '',
+      reactivate: true,
+    });
+    successMsg.value = data.message || `${nama} diaktifkan kembali.`;
+    if (reloadModal) {
+      await loadProfileHistory(profileForm.value);
+    }
+    if (selectedHistoryNakerKey.value === lockKey) {
+      await selectHistoryExplorerNaker(item);
+    }
+    refreshAfterMutation();
+    fetchMonitoringChanges();
+    return true;
+  } catch (err) {
+    errorMsg.value = err.response?.data?.message || 'Gagal mengaktifkan kembali naker.';
+    return false;
+  } finally {
+    reactivatingNakerKey.value = '';
+  }
+}
+
+async function reactivateResignedNaker() {
+  if (!profileForm.value.nama || savingProfile.value) return;
+  savingProfile.value = true;
+  try {
+    await reactivateNakerRecord(profileForm.value, { reloadModal: true });
+  } finally {
+    savingProfile.value = false;
+  }
 }
 
 async function saveNakerProfile() {
@@ -2052,6 +2694,7 @@ async function saveNakerProfile() {
     showProfileModal.value = false;
     successMsg.value = data.message || 'Data operasional naker berhasil disimpan.';
     refreshAfterMutation();
+    fetchMonitoringChanges();
   } catch (err) {
     errorMsg.value = err.response?.data?.message || 'Gagal menyimpan data operasional naker.';
   } finally {
@@ -2118,6 +2761,7 @@ async function exportRekapExcel() {
     if (filterNama.value) params.search = filterNama.value;
     if (filterLayanan.value) params.layanan = filterLayanan.value;
     if (filterStatus.value) params.status = filterStatus.value;
+    if (filterEligibility.value) params.eligibility = filterEligibility.value;
     const { data } = await api.get('/cuti/rekap', { params });
     await exportRekapCutiExcel({
       nakers: data.data || [],
@@ -2155,6 +2799,10 @@ onMounted(() => {
   if (isDcOrAdmin.value) {
     fetchScheduleMatrix();
     fetchRequests();
+    fetchMonitoringChanges();
+    if (activeTab.value === 'history_jadwal') {
+      initHistoryJadwalTab();
+    }
   }
   window.addEventListener('keydown', onModalKeyDown);
 });
@@ -2290,7 +2938,7 @@ onUnmounted(() => {
       class="dc-nav-tab-container"
       :class="{ 'hide-when-sidebar-open': hasSidebarShell && !sidebarCollapsed }"
     >
-      <!-- Baris 1: 2 Sub-Menu Utama -->
+      <!-- Baris 1: 3 Menu Navigasi Utama -->
       <div class="dc-two-pillar-nav">
         <button
           type="button"
@@ -2318,6 +2966,22 @@ onUnmounted(() => {
           </span>
           <span v-if="(reqStatusCounts.pending + ctdPendingCount) > 0" class="pillar-badge" title="Permohonan &amp; CTD menunggu ACC DC">
             {{ reqStatusCounts.pending + ctdPendingCount }}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          class="pillar-btn"
+          :class="{ active: activeMainMenu === 'history' }"
+          @click="selectMainMenu('history')"
+        >
+          <span class="pillar-icon">📜</span>
+          <span class="pillar-text">
+            <strong>History Naker</strong>
+            <small>Perubahan &amp; Mutasi &bull; Resign &amp; Eliminasi &bull; Riwayat Jadwal</small>
+          </span>
+          <span v-if="monitoringChangesSummary.total_changes > 0" class="pillar-badge pillar-badge-neutral" title="Total log perubahan layanan &amp; status naker">
+            {{ monitoringChangesSummary.total_changes }}
           </span>
         </button>
       </div>
@@ -2363,6 +3027,44 @@ onUnmounted(() => {
             @click="handleTabChange('cuti_settings')"
           >
             <span>Setting Kuota &amp; Rules</span>
+          </button>
+        </template>
+
+        <template v-else-if="activeMainMenu === 'history'">
+          <!-- c1: Perubahan & Mutasi Layanan -->
+          <button
+            type="button"
+            class="seg-tab-btn"
+            :class="{ active: activeTab === 'history_mutasi' }"
+            @click="handleTabChange('history_mutasi')"
+          >
+            <span>Perubahan &amp; Mutasi</span>
+            <span v-if="monitoringChangesSummary.pindah_layanan_count > 0" class="seg-badge-count">
+              {{ monitoringChangesSummary.pindah_layanan_count }}
+            </span>
+          </button>
+
+          <!-- c2: Naker Resign & Eliminasi -->
+          <button
+            type="button"
+            class="seg-tab-btn"
+            :class="{ active: activeTab === 'history_resign' }"
+            @click="handleTabChange('history_resign')"
+          >
+            <span>Naker Resign &amp; Eliminasi</span>
+            <span v-if="combinedResignedNakers.length > 0" class="seg-badge-count">
+              {{ combinedResignedNakers.length }}
+            </span>
+          </button>
+
+          <!-- c3: Riwayat Layanan & Jadwal -->
+          <button
+            type="button"
+            class="seg-tab-btn highlight-tab"
+            :class="{ active: activeTab === 'history_jadwal' }"
+            @click="handleTabChange('history_jadwal')"
+          >
+            <span>Riwayat Layanan &amp; Jadwal</span>
           </button>
         </template>
 
@@ -3238,6 +3940,19 @@ onUnmounted(() => {
             </select>
           </div>
 
+          <div v-if="isDcOrAdmin" class="dc-filter-select-group">
+            <label class="filter-label">TRACKING:</label>
+            <select
+              v-model="filterEligibility"
+              @change="currentPage = 1; fetchRekap();"
+              class="dc-pill-select"
+            >
+              <option value="">Naker Aktif ({{ summary.total_naker }})</option>
+              <option value="mutated">Pernah Mutasi / Pindah Layanan ({{ summary.mutated_count || 0 }})</option>
+              <option value="resigned">Resign / Tereliminasi ({{ summary.resigned_count || 0 }})</option>
+            </select>
+          </div>
+
           <div v-if="isDcOrAdmin" class="dc-per-page-group">
             <select
               v-model="perPage"
@@ -3303,6 +4018,9 @@ onUnmounted(() => {
                 <td>
                   <div class="font-bold text-sm">{{ item.layanan || '-' }}</div>
                   <div class="text-xs text-muted">TL: {{ item.team_leader || 'Belum diatur' }}</div>
+                  <div v-if="item.latest_mutation" class="mutasi-inline-pill" :title="item.latest_mutation.notes || ''">
+                    Mutasi: {{ item.latest_mutation.from_jabatan || '-' }} &rarr; {{ item.latest_mutation.to_jabatan || '-' }}
+                  </div>
                 </td>
                 <td><strong>{{ item.hak_cuti }}</strong> Hr</td>
                 <td><span class="text-purple font-bold">{{ item.cuti_diambil }}</span> Hr</td>
@@ -3312,21 +4030,30 @@ onUnmounted(() => {
                   </span> Hr
                 </td>
                 <td>
-                  <span
-                    class="status-chip"
-                    :class="item.eligible_cuti === false ? 'chip-belum-layak' : (item.sisa_cuti <= 2 ? 'chip-hampir-habis' : 'chip-aman')"
-                  >
-                    {{ item.eligible_cuti === false ? '✕ BELUM 1 TAHUN (HAK 0)' : (item.sisa_cuti <= 2 ? '⚠️ CUTI HAMPIR HABIS' : '✓ SISA CUTI AMAN') }}
-                  </span>
+                  <div class="flex-col-gap-4">
+                    <span
+                      v-if="item.is_resigned"
+                      class="status-chip chip-resigned"
+                    >
+                      RESIGN (Mulai {{ item.resign_effective_label || '-' }})
+                    </span>
+                    <span
+                      v-else
+                      class="status-chip"
+                      :class="item.eligible_cuti === false ? 'chip-belum-layak' : (item.sisa_cuti <= 2 ? 'chip-hampir-habis' : 'chip-aman')"
+                    >
+                      {{ item.eligible_cuti === false ? '✕ BELUM 1 TAHUN (HAK 0)' : (item.sisa_cuti <= 2 ? '⚠️ CUTI HAMPIR HABIS' : '✓ SISA CUTI AMAN') }}
+                    </span>
+                  </div>
                 </td>
                 <td v-if="isDcOrAdmin" style="text-align: right;">
                   <button
                     type="button"
                     class="btn-table-action btn-act-re-switch"
-                    @click="openProfileModal(item)"
-                    title="Edit No. Finger, Team Leader, JK, atau Layanan"
+                    @click="openProfileModal(item, 'profil')"
+                    title="Lihat & Edit Profil Operasional, History Layanan, dan History Jadwal Naker"
                   >
-                    ✏️ Profil
+                    Profil &amp; Riwayat
                   </button>
                 </td>
               </tr>
@@ -4745,6 +5472,720 @@ onUnmounted(() => {
       />
     </section>
 
+    <!-- ═══════════════════════════════════════════════════
+         TAB 10: HISTORY NAKER - PERUBAHAN & MUTASI LAYANAN
+    ════════════════════════════════════════════════════ -->
+    <section v-if="isDcOrAdmin && activeTab === 'history_mutasi'" class="dc-tab-body">
+      <div class="section-card card">
+        <!-- Menu Switcher di dalam Perubahan & Mutasi -->
+        <div class="mutasi-subnav-bar">
+          <div class="dc-segmented-nav">
+            <button
+              type="button"
+              class="seg-tab-btn"
+              :class="{ active: mutasiSubTab === 'log' }"
+              @click="switchMutasiSubTab('log')"
+            >
+              <span>Log Perubahan &amp; Mutasi</span>
+              <span v-if="monitoringChangesSummary.total_changes > 0" class="seg-badge-count">
+                {{ monitoringChangesSummary.total_changes }}
+              </span>
+            </button>
+            <button
+              type="button"
+              class="seg-tab-btn highlight-tab"
+              :class="{ active: mutasiSubTab === 'resign_selector' }"
+              @click="switchMutasiSubTab('resign_selector')"
+            >
+              <span>Pemilihan Naker (Resign / Pemutusan)</span>
+              <span
+                v-if="(mutasiNakerCounts.sudah_resign + mutasiNakerCounts.akan_resign + mutasiNakerCounts.pemutusan_mendadak) > 0"
+                class="seg-badge-count"
+              >
+                {{ mutasiNakerCounts.sudah_resign + mutasiNakerCounts.akan_resign + mutasiNakerCounts.pemutusan_mendadak }}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <!-- VIEW A: LOG PERUBAHAN & MUTASI -->
+        <template v-if="mutasiSubTab === 'log'">
+          <div class="section-card-header flex-between flex-wrap gap-12">
+            <div>
+              <h3 class="section-heading">Monitoring Perubahan Layanan &amp; Mutasi Naker</h3>
+              <p class="section-subheading">
+                Log otomatis saat upload plottingan bulanan Data Naker maupun Jadwal Final — kredensial login, Template, &amp; Link Eskalasi tetap aman terjaga.
+              </p>
+            </div>
+            <div class="dc-changes-kpi-pills">
+              <button
+                type="button"
+                class="chg-kpi-pill is-layanan is-clickable"
+                :class="{ 'is-selected': monitoringChangeType === 'pindah_layanan' }"
+                @click="filterChangeTypeFromPill('pindah_layanan')"
+              >
+                {{ monitoringChangesSummary.pindah_layanan_count || 0 }} Pindah Layanan
+              </button>
+              <button
+                type="button"
+                class="chg-kpi-pill is-resign is-clickable"
+                :class="{ 'is-selected': monitoringChangeType === 'resign' }"
+                @click="filterChangeTypeFromPill('resign')"
+              >
+                {{ monitoringChangesSummary.resign_count || 0 }} Resign / Pemutusan
+              </button>
+              <button
+                type="button"
+                class="chg-kpi-pill is-role is-clickable"
+                :class="{ 'is-selected': monitoringChangeType === 'role_changed' }"
+                @click="filterChangeTypeFromPill('role_changed')"
+              >
+                {{ monitoringChangesSummary.role_changed_count || 0 }} Assesment Role
+              </button>
+              <button
+                type="button"
+                class="chg-kpi-pill is-baru is-clickable"
+                :class="{ 'is-selected': monitoringChangeType === 'baru' }"
+                @click="filterChangeTypeFromPill('baru')"
+              >
+                {{ monitoringChangesSummary.baru_count || 0 }} Naker Baru
+              </button>
+            </div>
+          </div>
+
+          <div class="dc-toolbar-wrap" style="margin-bottom: 12px;">
+            <div class="dc-search-box">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input
+                v-model="monitoringChangeSearch"
+                @input="fetchMonitoringChanges"
+                type="text"
+                placeholder="Cari nama naker atau layanan..."
+                class="dc-pill-input"
+              />
+            </div>
+
+            <div class="dc-filter-select-group">
+              <label class="filter-label">JENIS:</label>
+              <select v-model="monitoringChangeType" @change="fetchMonitoringChanges" class="dc-pill-select">
+                <option value="all">Semua Perubahan ({{ monitoringChangesSummary.total_changes || 0 }})</option>
+                <option value="pindah_layanan">Pindah Layanan ({{ monitoringChangesSummary.pindah_layanan_count || 0 }})</option>
+                <option value="resign">Resign / Pemutusan ({{ monitoringChangesSummary.resign_count || 0 }})</option>
+                <option value="role_changed">Assesment Role ({{ monitoringChangesSummary.role_changed_count || 0 }})</option>
+                <option value="baru">Naker Baru ({{ monitoringChangesSummary.baru_count || 0 }})</option>
+              </select>
+            </div>
+
+            <button type="button" class="btn-secondary" @click="fetchMonitoringChanges" :disabled="loadingMonitoringChanges">
+              {{ loadingMonitoringChanges ? 'Memuat...' : 'Refresh Log' }}
+            </button>
+          </div>
+
+          <div v-if="loadingMonitoringChanges && monitoringChanges.length === 0" class="text-center py-24 text-muted">
+            Memuat riwayat perubahan naker...
+          </div>
+          <div v-else-if="monitoringChanges.length === 0" class="text-center py-24 text-muted">
+            Belum ada catatan perubahan layanan atau status naker yang sesuai filter.
+          </div>
+          <div v-else class="table-container">
+            <table class="saas-table">
+              <thead>
+                <tr>
+                  <th>NAMA NAKER</th>
+                  <th>JENIS PERUBAHAN</th>
+                  <th>DARI LAYANAN</th>
+                  <th>KE LAYANAN / STATUS</th>
+                  <th>PERIODE / SUMBER</th>
+                  <th style="text-align: right;">AKSI</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="chg in monitoringChanges.slice(0, 100)" :key="chg.id">
+                  <td>
+                    <span class="font-bold text-slate">{{ chg.nama }}</span>
+                    <div class="text-xs text-muted">{{ chg.role }}</div>
+                  </td>
+                  <td>
+                    <span class="status-chip" :class="getChangeTypeMeta(chg).chipClass">
+                      {{ getChangeTypeMeta(chg).label }}
+                    </span>
+                  </td>
+                  <td class="text-sm text-muted">{{ chg.from_layanan || '-' }}</td>
+                  <td>
+                    <strong class="text-sm" :class="{ 'text-red': chg.to_layanan === 'RESIGN' || chg.to_layanan === 'PEMUTUSAN MENDADAK' }">
+                      {{ chg.to_layanan || '-' }}
+                    </strong>
+                    <div v-if="chg.effective_from" class="text-xs text-red">
+                      Tereliminasi mulai {{ chg.effective_from }}
+                    </div>
+                  </td>
+                  <td>
+                    <div class="text-xs font-bold">{{ chg.period_label || '-' }}</div>
+                    <div class="text-xs text-muted">{{ formatChangeSourceLabel(chg.source) }}</div>
+                  </td>
+                  <td style="text-align: right;">
+                    <div class="flex-align-center gap-6" style="justify-content: flex-end;">
+                      <button
+                        type="button"
+                        class="btn-table-action btn-act-re-switch"
+                        @click="openExplorerFromChange(chg)"
+                        title="Buka di explorer Riwayat Layanan & Jadwal"
+                      >
+                        Timeline
+                      </button>
+                      <button
+                        type="button"
+                        class="btn-table-action btn-act-ghost"
+                        @click="openProfileModal({ user_id: chg.user_id, nama: chg.nama, layanan: chg.to_layanan }, 'layanan')"
+                      >
+                        Modal Profil
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </template>
+
+        <!-- VIEW B: LIST NAKER PEMILIHAN RESIGN / AKAN RESIGN / PEMUTUSAN MENDADAK -->
+        <template v-else>
+          <div class="section-card-header flex-between flex-wrap gap-12">
+            <div>
+              <h3 class="section-heading">Pemilihan Naker — Resign, Akan Resign &amp; Pemutusan Perusahaan</h3>
+              <p class="section-subheading">
+                Pilih 1 atau beberapa naker dari daftar untuk menetapkan status <strong>Sudah Resign</strong>, <strong>Akan Resign</strong> (terjadwal), atau <strong>Pemutusan Mendadak oleh Perusahaan</strong>.
+              </p>
+            </div>
+            <div class="dc-changes-kpi-pills">
+              <button
+                type="button"
+                class="chg-kpi-pill is-layanan is-clickable"
+                :class="{ 'is-selected': mutasiDirectoryStatus === 'all' }"
+                @click="mutasiDirectoryStatus = 'all'"
+              >
+                {{ mutasiNakerCounts.total }} Semua
+              </button>
+              <button
+                type="button"
+                class="chg-kpi-pill is-baru is-clickable"
+                :class="{ 'is-selected': mutasiDirectoryStatus === 'aktif' }"
+                @click="mutasiDirectoryStatus = mutasiDirectoryStatus === 'aktif' ? 'all' : 'aktif'"
+              >
+                {{ mutasiNakerCounts.aktif }} Aktif
+              </button>
+              <button
+                type="button"
+                class="chg-kpi-pill is-resign is-clickable"
+                :class="{ 'is-selected': mutasiDirectoryStatus === 'sudah_resign' }"
+                @click="mutasiDirectoryStatus = mutasiDirectoryStatus === 'sudah_resign' ? 'all' : 'sudah_resign'"
+              >
+                {{ mutasiNakerCounts.sudah_resign }} Sudah Resign
+              </button>
+              <button
+                type="button"
+                class="chg-kpi-pill is-role is-clickable"
+                :class="{ 'is-selected': mutasiDirectoryStatus === 'akan_resign' }"
+                @click="mutasiDirectoryStatus = mutasiDirectoryStatus === 'akan_resign' ? 'all' : 'akan_resign'"
+              >
+                {{ mutasiNakerCounts.akan_resign }} Akan Resign
+              </button>
+              <button
+                type="button"
+                class="chg-kpi-pill is-phk is-clickable"
+                :class="{ 'is-selected': mutasiDirectoryStatus === 'pemutusan_mendadak' }"
+                @click="mutasiDirectoryStatus = mutasiDirectoryStatus === 'pemutusan_mendadak' ? 'all' : 'pemutusan_mendadak'"
+              >
+                {{ mutasiNakerCounts.pemutusan_mendadak }} Pemutusan Mendadak
+              </button>
+            </div>
+          </div>
+
+          <!-- Panel Penetapan Status untuk Naker yang Dipilih -->
+          <div v-if="selectedMutasiNakerItems.length > 0" class="mutasi-action-panel">
+            <div class="mutasi-action-head">
+              <div class="flex-align-center gap-8 flex-wrap">
+                <span class="font-bold text-slate" style="font-size: 0.9rem;">
+                  {{ selectedMutasiNakerItems.length }} Naker Dipilih:
+                </span>
+                <div class="mutasi-selected-chips">
+                  <span v-for="sel in selectedMutasiNakerItems.slice(0, 6)" :key="sel.key" class="mutasi-sel-chip">
+                    <span>{{ sel.nama }}</span>
+                    <button type="button" @click="toggleMutasiNakerSelection(sel)" title="Hapus dari pilihan">&times;</button>
+                  </span>
+                  <span v-if="selectedMutasiNakerItems.length > 6" class="mutasi-sel-chip is-more">
+                    +{{ selectedMutasiNakerItems.length - 6 }} lainnya
+                  </span>
+                </div>
+              </div>
+              <button type="button" class="btn-secondary" @click="selectedMutasiNakerKeys = []">
+                Bersihkan Pilihan
+              </button>
+            </div>
+
+            <div class="mutasi-type-grid">
+              <button
+                type="button"
+                class="mutasi-type-card"
+                :class="{ 'is-active is-sudah': mutasiResignForm.resign_type === 'sudah_resign' }"
+                @click="onMutasiResignTypeChange('sudah_resign')"
+              >
+                <strong>Sudah Resign</strong>
+                <small>Sudah keluar; langsung non-aktif &amp; tereliminasi mulai bulan efektif.</small>
+              </button>
+              <button
+                type="button"
+                class="mutasi-type-card"
+                :class="{ 'is-active is-akan': mutasiResignForm.resign_type === 'akan_resign' }"
+                @click="onMutasiResignTypeChange('akan_resign')"
+              >
+                <strong>Akan Resign</strong>
+                <small>Terjadwal keluar di bulan target; masih aktif hingga akhir bulan sebelumnya.</small>
+              </button>
+              <button
+                type="button"
+                class="mutasi-type-card"
+                :class="{ 'is-active is-phk': mutasiResignForm.resign_type === 'pemutusan_mendadak' }"
+                @click="onMutasiResignTypeChange('pemutusan_mendadak')"
+              >
+                <strong>Pemutusan Mendadak (Perusahaan)</strong>
+                <small>PHK / terminasi mendadak oleh perusahaan; akses &amp; jadwal langsung diputus.</small>
+              </button>
+            </div>
+
+            <div class="mutasi-form-row">
+              <div class="mutasi-field">
+                <label class="filter-label">EFEKTIF MULAI BULAN:</label>
+                <div class="flex-align-center gap-6">
+                  <select v-model.number="mutasiResignForm.effective_month" class="dc-pill-select">
+                    <option v-for="(mLabel, mIdx) in monthNamesFullId" :key="mLabel" :value="mIdx + 1">
+                      {{ mLabel }}
+                    </option>
+                  </select>
+                  <input
+                    v-model.number="mutasiResignForm.effective_year"
+                    type="number"
+                    min="2020"
+                    max="2040"
+                    class="theme-form-input"
+                    style="width: 92px; height: 38px;"
+                  />
+                </div>
+              </div>
+
+              <div v-if="mutasiResignForm.resign_type !== 'akan_resign'" class="mutasi-field">
+                <label class="filter-label">TANGGAL EFEKTIF (OPSIONAL):</label>
+                <input
+                  v-model="mutasiResignForm.effective_date"
+                  type="date"
+                  class="theme-form-input"
+                  style="height: 38px;"
+                />
+              </div>
+
+              <div class="mutasi-field mutasi-field-reason">
+                <label class="filter-label">ALASAN / CATATAN (OPSIONAL):</label>
+                <input
+                  v-model="mutasiResignForm.reason"
+                  type="text"
+                  placeholder="Misal: Mengundurkan diri, selesai kontrak, atau pemutusan perusahaan..."
+                  class="theme-form-input"
+                  style="height: 38px;"
+                />
+              </div>
+            </div>
+
+            <div class="mutasi-action-footer">
+              <span class="text-xs font-bold text-slate">{{ mutasiEffectivePreviewLabel }}</span>
+              <div class="flex-align-center gap-8 flex-wrap">
+                <button
+                  v-if="selectedMutasiNakerItems.some(i => i.resign_status !== 'aktif')"
+                  type="button"
+                  class="btn-secondary"
+                  :disabled="savingMutasiResignStatus"
+                  @click="applyMutasiResignStatus('reactivate')"
+                >
+                  Aktifkan Kembali ({{ selectedMutasiNakerItems.length }})
+                </button>
+                <button
+                  type="button"
+                  class="btn-primary-theme"
+                  :disabled="savingMutasiResignStatus"
+                  @click="applyMutasiResignStatus('set_resign')"
+                >
+                  {{ savingMutasiResignStatus ? 'Menyimpan...' : `Terapkan ke ${selectedMutasiNakerItems.length} Naker Terpilih` }}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div v-else class="mutasi-hint-strip">
+            Centang 1 atau beberapa naker dari daftar di bawah (atau klik tombol <strong>Pilih / Atur</strong> pada baris) untuk menetapkan status <strong>Sudah Resign</strong>, <strong>Akan Resign</strong>, atau <strong>Pemutusan Mendadak oleh Perusahaan</strong>.
+          </div>
+
+          <!-- Toolbar Search & Filter List Naker -->
+          <div class="dc-toolbar-wrap" style="margin-bottom: 12px;">
+            <div class="dc-search-box">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input
+                v-model="mutasiDirectorySearch"
+                type="text"
+                placeholder="Cari nama naker atau SIP..."
+                class="dc-pill-input"
+              />
+            </div>
+
+            <div class="dc-filter-select-group">
+              <label class="filter-label">LAYANAN:</label>
+              <select v-model="mutasiDirectoryLayanan" class="dc-pill-select">
+                <option value="">Semua Layanan</option>
+                <option v-for="lay in mutasiDirectoryLayananOptions" :key="lay" :value="lay">{{ lay }}</option>
+              </select>
+            </div>
+
+            <div class="dc-filter-select-group">
+              <label class="filter-label">STATUS:</label>
+              <select v-model="mutasiDirectoryStatus" class="dc-pill-select">
+                <option value="all">Semua Status ({{ mutasiNakerCounts.total }})</option>
+                <option value="aktif">Aktif ({{ mutasiNakerCounts.aktif }})</option>
+                <option value="sudah_resign">Sudah Resign ({{ mutasiNakerCounts.sudah_resign }})</option>
+                <option value="akan_resign">Akan Resign ({{ mutasiNakerCounts.akan_resign }})</option>
+                <option value="pemutusan_mendadak">Pemutusan Mendadak ({{ mutasiNakerCounts.pemutusan_mendadak }})</option>
+              </select>
+            </div>
+
+            <button type="button" class="btn-secondary" @click="fetchRekap(); fetchAllNakersList(true); fetchMonitoringChanges();" :disabled="loading || loadingAllNakers">
+              {{ (loading || loadingAllNakers) ? 'Memuat...' : 'Refresh List' }}
+            </button>
+          </div>
+
+          <div v-if="(loading || loadingAllNakers) && allNakersForSelect.length === 0" class="text-center py-24 text-muted">
+            Memuat daftar seluruh naker...
+          </div>
+          <div v-else-if="filteredMutasiDirectory.length === 0" class="text-center py-24 text-muted">
+            Tidak ada naker yang sesuai dengan filter pencarian.
+          </div>
+          <div v-else class="table-container">
+            <table class="saas-table">
+              <thead>
+                <tr>
+                  <th style="width: 38px; text-align: center;">
+                    <input
+                      type="checkbox"
+                      class="mutasi-checkbox"
+                      :checked="allFilteredMutasiSelected"
+                      @change="toggleMutasiSelectAll"
+                      title="Pilih semua naker pada daftar"
+                    />
+                  </th>
+                  <th>NAMA NAKER</th>
+                  <th>LAYANAN &amp; TL</th>
+                  <th>STATUS SAAT INI</th>
+                  <th>EFEKTIF / KETERANGAN</th>
+                  <th style="text-align: right;">AKSI</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="naker in filteredMutasiDirectory"
+                  :key="naker.key"
+                  :class="{ 'is-row-selected': selectedMutasiNakerKeys.includes(naker.key) }"
+                >
+                  <td style="text-align: center;">
+                    <input
+                      type="checkbox"
+                      class="mutasi-checkbox"
+                      :checked="selectedMutasiNakerKeys.includes(naker.key)"
+                      :disabled="naker.is_self"
+                      @change="toggleMutasiNakerSelection(naker)"
+                      :title="naker.is_self ? 'Akun sendiri tidak dapat ditandai resign' : 'Pilih naker'"
+                    />
+                  </td>
+                  <td>
+                    <div class="font-bold text-slate">
+                      {{ naker.nama }}
+                      <span v-if="naker.is_self" class="text-xs text-muted">(Anda)</span>
+                    </div>
+                    <div class="text-xs text-muted">SIP: {{ naker.username_sip || '-' }}</div>
+                  </td>
+                  <td>
+                    <div class="text-sm font-bold text-slate">{{ naker.layanan }}</div>
+                    <div class="text-xs text-muted">TL: {{ naker.team_leader || '-' }}</div>
+                  </td>
+                  <td>
+                    <span class="status-chip" :class="getMutasiResignStatusMeta(naker.resign_status).chipClass">
+                      {{ getMutasiResignStatusMeta(naker.resign_status).label }}
+                    </span>
+                  </td>
+                  <td>
+                    <template v-if="naker.resign_status !== 'aktif'">
+                      <div class="text-xs font-bold text-red">
+                        Efektif: {{ naker.resign_effective_label || '-' }}
+                        <span v-if="naker.effective_date">({{ naker.effective_date }})</span>
+                      </div>
+                      <div v-if="naker.resign_reason" class="text-xs text-muted" style="max-width: 260px;">
+                        {{ naker.resign_reason }}
+                      </div>
+                    </template>
+                    <span v-else class="text-xs text-muted">Bekerja normal / terjadwal aktif</span>
+                  </td>
+                  <td style="text-align: right;">
+                    <div class="flex-align-center gap-6" style="justify-content: flex-end;">
+                      <button
+                        v-if="!naker.is_self"
+                        type="button"
+                        class="btn-table-action btn-act-switch"
+                        @click="pickSingleMutasiNaker(naker)"
+                      >
+                        Pilih / Atur
+                      </button>
+                      <button
+                        v-if="naker.resign_status !== 'aktif'"
+                        type="button"
+                        class="btn-table-action btn-act-approve"
+                        :disabled="savingMutasiResignStatus"
+                        @click="applyMutasiResignStatus('reactivate', [naker])"
+                      >
+                        Aktifkan
+                      </button>
+                      <button
+                        type="button"
+                        class="btn-table-action btn-act-ghost"
+                        @click="openExplorerFromChange({ user_id: naker.user_id, nama: naker.nama, to_layanan: naker.layanan })"
+                      >
+                        Timeline
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </template>
+      </div>
+    </section>
+
+    <!-- ═══════════════════════════════════════════════════
+         TAB 11: HISTORY NAKER - NAKER RESIGN & TERELIMINASI
+    ════════════════════════════════════════════════════ -->
+    <section v-if="isDcOrAdmin && activeTab === 'history_resign'" class="dc-tab-body">
+      <div class="section-card card">
+        <div class="section-card-header flex-between flex-wrap gap-12">
+          <div>
+            <h3 class="section-heading">Daftar Naker RESIGN &amp; Tereliminasi Otomatis</h3>
+            <p class="section-subheading">
+              Naker yang ditandai <strong>RESIGN</strong> pada Jadwal Final otomatis tereliminasi mulai bulan selanjutnya (tidak tampil di plottingan bulan berikutnya dan akses login dinonaktifkan).
+            </p>
+          </div>
+          <div class="dc-changes-kpi-pills">
+            <span class="chg-kpi-pill is-resign">Total Tereliminasi: {{ combinedResignedNakers.length }} Naker</span>
+          </div>
+        </div>
+
+        <div class="dc-toolbar-wrap" style="margin-bottom: 12px;">
+          <div class="dc-search-box">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input
+              v-model="historyResignSearch"
+              type="text"
+              placeholder="Cari nama, SIP, atau Team Leader..."
+              class="dc-pill-input"
+            />
+          </div>
+
+          <div class="dc-filter-select-group">
+            <label class="filter-label">LAYANAN TERAKHIR:</label>
+            <select v-model="historyResignLayanan" class="dc-pill-select">
+              <option value="">Semua Layanan ({{ combinedResignedNakers.length }})</option>
+              <option v-for="lay in historyResignLayananOptions" :key="lay" :value="lay">{{ lay }}</option>
+            </select>
+          </div>
+
+          <button type="button" class="btn-secondary" @click="fetchRekap(); fetchMonitoringChanges();" :disabled="loading || loadingMonitoringChanges">
+            {{ (loading || loadingMonitoringChanges) ? 'Memuat...' : 'Refresh' }}
+          </button>
+        </div>
+
+        <div v-if="(loading || loadingMonitoringChanges) && combinedResignedNakers.length === 0" class="text-center py-24 text-muted">
+          Memuat daftar naker resign...
+        </div>
+        <div v-else-if="filteredResignedNakers.length === 0" class="text-center py-24 text-muted">
+          Belum ada data naker resign / tereliminasi yang sesuai filter.
+        </div>
+        <div v-else class="table-container">
+          <table class="saas-table">
+            <thead>
+              <tr>
+                <th>NAMA NAKER</th>
+                <th>LAYANAN TERAKHIR</th>
+                <th>EFEKTIF TERELIMINASI</th>
+                <th>SISA / PAKAI CUTI ({{ rekapTahun }})</th>
+                <th>RIWAYAT MUTASI</th>
+                <th style="text-align: right;">AKSI</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="res in filteredResignedNakers" :key="res.nama + '-' + (res.user_id || res.id)">
+                <td>
+                  <div class="font-bold text-slate">{{ res.nama }}</div>
+                  <div class="text-xs text-muted">SIP: {{ res.username_sip || '-' }} &bull; TL: {{ res.team_leader || '-' }}</div>
+                </td>
+                <td>
+                  <span class="layanan-pill">{{ res.layanan || '-' }}</span>
+                </td>
+                <td>
+                  <span class="status-chip chip-resigned">
+                    Mulai {{ res.resign_effective_label || '-' }}
+                  </span>
+                </td>
+                <td class="text-sm">
+                  <span class="text-muted">Hak {{ res.hak_cuti ?? 0 }} &bull; Pakai {{ res.cuti_diambil ?? 0 }} &bull; Sisa {{ res.sisa_cuti ?? 0 }}</span>
+                </td>
+                <td class="text-sm text-muted">
+                  {{ res.mutation_count || 0 }} perubahan tercatat
+                </td>
+                <td style="text-align: right;">
+                  <div class="flex-align-center gap-6" style="justify-content: flex-end;">
+                    <button
+                      type="button"
+                      class="btn-table-action btn-act-re-switch"
+                      @click="openExplorerFromChange({ user_id: res.user_id, nama: res.nama, to_layanan: res.layanan })"
+                    >
+                      History
+                    </button>
+                    <button
+                      type="button"
+                      class="btn-table-action btn-act-approve"
+                      :disabled="reactivatingNakerKey === res.nama.toLowerCase()"
+                      @click="reactivateNakerRecord(res)"
+                      title="Aktifkan kembali jika naker batal resign / dipekerjakan kembali"
+                    >
+                      {{ reactivatingNakerKey === res.nama.toLowerCase() ? 'Memproses...' : 'Aktifkan Kembali' }}
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ═══════════════════════════════════════════════════
+         TAB 12: HISTORY NAKER - EXPLORER RIWAYAT LAYANAN & JADWAL UPLOAD
+    ════════════════════════════════════════════════════ -->
+    <section v-if="isDcOrAdmin && activeTab === 'history_jadwal'" class="dc-tab-body">
+      <div class="section-card card">
+        <div class="section-card-header flex-between flex-wrap gap-12">
+          <div>
+            <h3 class="section-heading">Riwayat Layanan &amp; Jadwal Upload per Naker</h3>
+            <p class="section-subheading">
+              Pilih naker aktif maupun resign untuk melihat kronologi perpindahan layanan / assesment serta snapshot setiap jadwal bulanan yang pernah diupload.
+            </p>
+          </div>
+          <div class="dc-changes-kpi-pills">
+            <span class="chg-kpi-pill is-layanan">{{ historyExplorerAllCandidates.length }} Total Naker Terindeks</span>
+          </div>
+        </div>
+
+        <div class="history-explorer-grid">
+          <!-- Panel Kiri: Pencarian & Pilihan Naker -->
+          <div class="history-sidebar-panel">
+            <div class="dc-search-box" style="width: 100%; margin-bottom: 10px;">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input
+                v-model="historyExplorerSearch"
+                type="text"
+                placeholder="Cari nama, layanan, atau SIP..."
+                class="dc-pill-input"
+              />
+            </div>
+
+            <div class="history-candidate-list">
+              <div v-if="historyExplorerCandidates.length === 0" class="text-center py-24 text-muted text-sm">
+                Naker tidak ditemukan.
+              </div>
+              <button
+                v-for="cand in historyExplorerCandidates"
+                :key="cand.key"
+                type="button"
+                class="history-candidate-btn"
+                :class="{ 'is-active': selectedHistoryNakerKey === cand.key }"
+                @click="selectHistoryExplorerNaker(cand)"
+              >
+                <div class="history-cand-top">
+                  <span class="history-cand-name">{{ cand.nama }}</span>
+                  <span v-if="cand.is_resigned" class="status-chip chip-resigned">RESIGN</span>
+                  <span v-else-if="cand.mutation_count > 0" class="chg-kpi-pill is-layanan" style="padding: 1px 6px; font-size: 0.65rem;">
+                    {{ cand.mutation_count }}x mutasi
+                  </span>
+                </div>
+                <div class="history-cand-sub">{{ cand.layanan }}</div>
+              </button>
+            </div>
+          </div>
+
+          <!-- Panel Kanan: Detail Profil & Timeline -->
+          <div class="history-detail-panel">
+            <div v-if="!selectedHistoryNakerKey" class="text-center py-24 text-muted">
+              Pilih salah satu naker di daftar sebelah kiri untuk melihat riwayat layanan dan jadwal upload.
+            </div>
+            <template v-else>
+              <div class="history-profile-banner">
+                <div>
+                  <div class="flex-align-center gap-8 flex-wrap">
+                    <h4 style="margin: 0; font-size: 1.05rem; font-weight: 800; color: #0f172a;">
+                      {{ historyExplorerData.profile?.nama || selectedHistoryCandidate?.nama }}
+                    </h4>
+                    <span
+                      v-if="historyExplorerData.profile?.is_resigned"
+                      class="status-chip chip-resigned"
+                    >
+                      RESIGN &bull; Eliminasi Mulai {{ historyExplorerData.profile?.resign_effective_label || '-' }}
+                    </span>
+                    <span v-else class="status-chip chip-aman">AKTIF</span>
+                  </div>
+                  <div class="text-xs text-muted" style="margin-top: 4px;">
+                    Layanan saat ini: <strong>{{ historyExplorerData.profile?.layanan || selectedHistoryCandidate?.layanan || '-' }}</strong>
+                    &bull; SIP: {{ historyExplorerData.profile?.username_sip || selectedHistoryCandidate?.username_sip || '-' }}
+                    &bull; TL: {{ historyExplorerData.profile?.team_leader || selectedHistoryCandidate?.team_leader || '-' }}
+                  </div>
+                </div>
+
+                <div class="flex-align-center gap-8 flex-wrap">
+                  <button
+                    v-if="historyExplorerData.profile?.is_resigned"
+                    type="button"
+                    class="btn-table-action btn-act-approve"
+                    :disabled="reactivatingNakerKey === (historyExplorerData.profile?.nama || '').toLowerCase()"
+                    @click="reactivateNakerRecord({ ...selectedHistoryCandidate, ...historyExplorerData.profile })"
+                  >
+                    {{ reactivatingNakerKey === (historyExplorerData.profile?.nama || '').toLowerCase() ? 'Memproses...' : 'Aktifkan Kembali' }}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-secondary"
+                    @click="openProfileModal({ ...(selectedHistoryCandidate || {}), ...(historyExplorerData.profile || {}) }, 'profil')"
+                  >
+                    Edit Profil
+                  </button>
+                </div>
+              </div>
+
+              <NakerHistoryTimeline
+                :key="'explorer-' + selectedHistoryNakerKey"
+                :layanan-history="historyExplorerData.layanan_history"
+                :schedule-history="historyExplorerData.schedule_history"
+                :loading="loadingHistoryExplorer"
+                :show-tabs="true"
+                initial-tab="layanan"
+              />
+            </template>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- ─── MODAL SWITCH / GESER JADWAL OLEH DC ─── -->
     <div v-if="showSwitchModal && switchTarget" class="modal-backdrop" @click.self="showSwitchModal = false">
       <div class="modal-card">
@@ -5145,19 +6586,63 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <!-- ─── MODAL EDIT PROFIL OPERASIONAL NAKER (FINGER, TEAM LEADER, JK, LAYANAN) ─── -->
+    <!-- ─── MODAL EDIT PROFIL OPERASIONAL & HISTORY LAYANAN NAKER ─── -->
     <div v-if="showProfileModal" class="modal-backdrop" @click.self="showProfileModal = false">
-      <div class="modal-card">
+      <div class="modal-card modal-card-wide">
         <div class="modal-head">
           <div>
-            <h3 class="modal-title">✏️ Profil Operasional Naker</h3>
-            <span class="modal-sub-info">{{ profileForm.nama }} &bull; SIP: {{ profileForm.username_sip || '-' }}</span>
+            <h3 class="modal-title">Profil Operasional &amp; History Naker</h3>
+            <span class="modal-sub-info">
+              {{ profileForm.nama }} &bull; SIP: {{ profileForm.username_sip || profileHistoryData.profile?.username_sip || '-' }}
+            </span>
           </div>
           <button class="modal-close-btn" @click="showProfileModal = false">&times;</button>
         </div>
 
-        <form @submit.prevent="saveNakerProfile">
+        <div class="modal-subtabs-bar">
+          <button
+            type="button"
+            class="modal-subtab-btn"
+            :class="{ active: profileModalTab === 'profil' }"
+            @click="profileModalTab = 'profil'"
+          >
+            Data Profil
+          </button>
+          <button
+            type="button"
+            class="modal-subtab-btn"
+            :class="{ active: profileModalTab === 'layanan' }"
+            @click="profileModalTab = 'layanan'"
+          >
+            History Layanan ({{ profileHistoryData.layanan_history.length }})
+          </button>
+          <button
+            type="button"
+            class="modal-subtab-btn"
+            :class="{ active: profileModalTab === 'jadwal' }"
+            @click="profileModalTab = 'jadwal'"
+          >
+            History Jadwal ({{ profileHistoryData.schedule_history.length }})
+          </button>
+        </div>
+
+        <form v-if="profileModalTab === 'profil'" @submit.prevent="saveNakerProfile">
           <div class="modal-body" style="display: flex; flex-direction: column; gap: 14px;">
+            <div v-if="profileHistoryData.profile?.is_resigned" class="resign-status-alert">
+              <div>
+                <strong>Status: RESIGN / Non-Aktif</strong>
+                <span> — Tereliminasi otomatis mulai {{ profileHistoryData.profile.resign_effective_label || '-' }}.</span>
+              </div>
+              <button
+                type="button"
+                class="btn-secondary"
+                :disabled="savingProfile"
+                @click="reactivateResignedNaker"
+              >
+                Aktifkan Kembali
+              </button>
+            </div>
+
             <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
               <div class="form-group">
                 <label class="theme-form-label">NO AKUN FINGER</label>
@@ -5204,6 +6689,20 @@ onUnmounted(() => {
             </button>
           </div>
         </form>
+
+        <div v-else class="modal-body" style="max-height: 62vh; overflow-y: auto;">
+          <NakerHistoryTimeline
+            :key="profileModalTab + '-' + profileForm.nama"
+            :layanan-history="profileHistoryData.layanan_history"
+            :schedule-history="profileHistoryData.schedule_history"
+            :loading="loadingProfileHistory"
+            :initial-tab="profileModalTab === 'jadwal' ? 'jadwal' : 'layanan'"
+            :show-tabs="false"
+          />
+          <div class="modal-footer" style="padding: 12px 0 0; border-top: 1px solid #e2e8f0; margin-top: 14px;">
+            <button type="button" class="btn-secondary" @click="showProfileModal = false">Tutup</button>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -7261,6 +8760,15 @@ select.theme-form-input {
 .btn-act-re-switch:hover:not(:disabled) {
   background: #e2e8f0;
 }
+.btn-act-ghost {
+  background: #ffffff;
+  color: #475569;
+  border: 1px solid #cbd5e1;
+}
+.btn-act-ghost:hover:not(:disabled) {
+  background: #f8fafc;
+  color: #0f172a;
+}
 .btn-table-action:disabled {
   opacity: 0.6;
   cursor: not-allowed;
@@ -7584,6 +9092,8 @@ select.theme-form-input {
   align-items: center;
   gap: 8px;
   height: 38px;
+  min-width: 235px;
+  max-width: 100%;
   padding: 0 12px;
   background: #f8fafc;
   border: 1.5px solid #e2e8f0;
@@ -7595,7 +9105,9 @@ select.theme-form-input {
   outline: none;
   font-size: 0.84rem;
   color: #0f172a;
-  width: 180px;
+  flex: 1;
+  min-width: 160px;
+  width: 100%;
   height: 100%;
   margin-top: 0;
   padding: 0;
@@ -8029,8 +9541,8 @@ select.theme-form-input {
     display: none;
   }
   .dc-segmented-nav {
-    flex-wrap: nowrap;
-    width: max-content;
+    flex-wrap: wrap;
+    width: 100%;
   }
   .my-quota-banner {
     padding: 12px 14px;
@@ -8606,7 +10118,7 @@ select.theme-form-input {
 }
 .dc-two-pillar-nav {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
   margin-bottom: 10px;
 }
@@ -8614,6 +10126,8 @@ select.theme-form-input {
   display: flex;
   align-items: center;
   gap: 12px;
+  min-width: 0;
+  max-width: 100%;
   padding: 12px 16px;
   border-radius: 14px;
   border: 1.5px solid #e2e8f0;
@@ -8680,10 +10194,18 @@ select.theme-form-input {
     display: none;
   }
 }
-@media (max-width: 768px) {
+@media (max-width: 900px) {
   .dc-two-pillar-nav {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
+  .history-explorer-grid {
+    grid-template-columns: 1fr !important;
+  }
+  .history-candidate-list {
+    max-height: 240px !important;
+  }
+}
+@media (max-width: 768px) {
   .matrix-clean-top-row {
     flex-direction: column;
     align-items: stretch;
@@ -8775,5 +10297,323 @@ select.theme-form-input {
 }
 .mt-16 {
   margin-top: 16px;
+}
+.mutasi-inline-pill {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #e0f2fe;
+  color: #0369a1;
+  font-size: 0.7rem;
+  font-weight: 700;
+}
+.status-chip.chip-resigned {
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+}
+.dc-changes-kpi-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.chg-kpi-pill {
+  padding: 4px 10px;
+  border-radius: 99px;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+.chg-kpi-pill.is-layanan { background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; }
+.chg-kpi-pill.is-resign { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
+.chg-kpi-pill.is-role { background: #fef3c7; color: #b45309; border: 1px solid #fde68a; }
+.chg-kpi-pill.is-baru { background: #dcfce7; color: #166534; border: 1px solid #bbf7d0; }
+.chg-kpi-pill.is-clickable {
+  cursor: pointer;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+.chg-kpi-pill.is-clickable:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+}
+.chg-kpi-pill.is-clickable.is-selected {
+  outline: 2px solid #2563eb;
+  outline-offset: 1px;
+}
+.pillar-badge-neutral {
+  background: #e2e8f0;
+  color: #334155;
+}
+.history-explorer-grid {
+  display: grid;
+  grid-template-columns: 290px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.history-sidebar-panel {
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 10px;
+  background: #f8fafc;
+}
+.history-sidebar-panel .dc-search-box {
+  min-width: 0;
+  width: 100%;
+}
+.history-sidebar-panel .dc-pill-input {
+  min-width: 0;
+}
+.history-candidate-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 540px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.history-candidate-btn {
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: #ffffff;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.history-candidate-btn:hover {
+  border-color: #93c5fd;
+  background: #eff6ff;
+}
+.history-candidate-btn.is-active {
+  border-color: #2563eb;
+  background: #eff6ff;
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.12);
+}
+.history-cand-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.history-cand-name {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: #0f172a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.history-cand-sub {
+  font-size: 0.71rem;
+  color: #64748b;
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.history-detail-panel {
+  min-width: 0;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 14px;
+  background: #ffffff;
+}
+.history-profile-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-bottom: 12px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid #e2e8f0;
+}
+.modal-card-wide {
+  max-width: 780px;
+  width: 94vw;
+}
+.modal-subtabs-bar {
+  display: flex;
+  gap: 6px;
+  padding: 10px 20px 0;
+  border-bottom: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+.modal-subtab-btn {
+  padding: 8px 14px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: #64748b;
+  cursor: pointer;
+}
+.modal-subtab-btn.active {
+  color: #1d4ed8;
+  border-bottom-color: #2563eb;
+}
+.resign-status-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+  font-size: 0.8rem;
+}
+.status-chip.chip-phk {
+  background: #991b1b;
+  color: #ffffff;
+  border: 1px solid #7f1d1d;
+}
+.chg-kpi-pill.is-phk {
+  background: #fee2e2;
+  color: #7f1d1d;
+  border: 1px solid #fca5a5;
+}
+.mutasi-subnav-bar {
+  margin-bottom: 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #e2e8f0;
+}
+.mutasi-hint-strip {
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px dashed #cbd5e1;
+  color: #475569;
+  font-size: 0.82rem;
+  margin-bottom: 12px;
+}
+.mutasi-action-panel {
+  border: 1.5px solid #93c5fd;
+  background: linear-gradient(135deg, #eff6ff 0%, #ffffff 100%);
+  border-radius: 12px;
+  padding: 14px;
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.mutasi-action-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.mutasi-selected-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mutasi-sel-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #dbeafe;
+  color: #1e40af;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+.mutasi-sel-chip button {
+  border: none;
+  background: transparent;
+  color: #1e3a8a;
+  font-weight: 800;
+  cursor: pointer;
+  padding: 0;
+  line-height: 1;
+}
+.mutasi-sel-chip.is-more {
+  background: #e2e8f0;
+  color: #334155;
+}
+.mutasi-type-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.mutasi-type-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1.5px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.mutasi-type-card strong {
+  font-size: 0.84rem;
+}
+.mutasi-type-card small {
+  font-size: 0.72rem;
+  color: #64748b;
+  line-height: 1.35;
+}
+.mutasi-type-card.is-active.is-sudah {
+  border-color: #ef4444;
+  background: #fef2f2;
+  color: #991b1b;
+}
+.mutasi-type-card.is-active.is-akan {
+  border-color: #f59e0b;
+  background: #fffbeb;
+  color: #92400e;
+}
+.mutasi-type-card.is-active.is-phk {
+  border-color: #991b1b;
+  background: #fef2f2;
+  color: #7f1d1d;
+}
+.mutasi-form-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-end;
+}
+.mutasi-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.mutasi-field-reason {
+  flex: 1;
+  min-width: 220px;
+}
+.mutasi-action-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #dbeafe;
+}
+.mutasi-checkbox {
+  width: 16px;
+  height: 16px;
+  accent-color: #2563eb;
+  cursor: pointer;
+}
+tr.is-row-selected td {
+  background: #eff6ff !important;
+}
+@media (max-width: 768px) {
+  .mutasi-type-grid {
+    grid-template-columns: 1fr;
+  }
 }
 </style>
