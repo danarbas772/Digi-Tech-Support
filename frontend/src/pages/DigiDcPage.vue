@@ -5159,62 +5159,72 @@ onUnmounted(() => {
             <div class="form-action-row span-2">
               <button
                 type="submit"
-                class="btn-danger-theme"
+                class="btn-danger-theme btn-submit-ctd"
                 :disabled="submittingCtd || (selectedCtdNakerStats && selectedCtdNakerStats.eligible_cuti === false)"
               >
                 <span v-if="submittingCtd">Mengirim Pengajuan CTD...</span>
-                <span v-else>🚨 Ajukan CTD ke Desk Control &rarr;</span>
+                <span v-else class="btn-submit-inner">
+                  <span>🚨 Ajukan CTD ke Desk Control</span>
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                    <line x1="5" y1="12" x2="19" y2="12"></line>
+                    <polyline points="12 5 19 12 12 19"></polyline>
+                  </svg>
+                </span>
               </button>
             </div>
           </form>
+        </div>
 
-          <!-- Riwayat Pengajuan CTD Saya -->
-          <div class="mt-24">
-            <h4 class="font-bold text-slate mb-12">Riwayat Pengajuan CTD Saya</h4>
-            <div v-if="loadingCtdList" class="loading-box-mini">Memuat riwayat pengajuan CTD...</div>
-            <div v-else-if="ctdHistoryList.length === 0" class="empty-box-mini">
-              Belum ada riwayat pengajuan CTD atas nama akun Anda.
-            </div>
-            <div v-else class="table-container">
-              <table class="saas-table">
-                <thead>
-                  <tr>
-                    <th>TANGGAL CTD</th>
-                    <th>ALASAN &amp; CATATAN DC</th>
-                    <th>STATUS</th>
-                    <th>VALIDATOR DC</th>
-                    <th style="text-align: right;">AKSI</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="c in ctdHistoryList" :key="'my-ctd-' + c.id">
-                    <td><strong>{{ formatDate(c.start_date) }}</strong></td>
-                    <td>
-                      <div class="reason-cell-preview">{{ c.alasan }}</div>
-                      <div v-if="c.switch_notes" class="text-xs text-muted mt-4">DC: {{ c.switch_notes }}</div>
-                    </td>
-                    <td>
-                      <span class="theme-status-chip" :class="(c.status || 'PENDING').toLowerCase()">
-                        {{ getReqStatusLabel(c.status) }}
-                      </span>
-                    </td>
-                    <td>{{ c.approver?.name || '-' }}</td>
-                    <td style="text-align: right;">
-                      <button
-                        v-if="c.status === 'PENDING'"
-                        type="button"
-                        class="btn-table-action btn-act-reject"
-                        :disabled="submittingApproval"
-                        @click="cancelCutiRequest(c)"
-                      >
-                        Batalkan
-                      </button>
-                      <span v-else class="text-xs text-muted">-</span>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
+        <!-- Riwayat Pengajuan CTD Saya -->
+        <div class="section-card card my-requests-card form-card-wrap">
+          <div class="section-card-header flex-between flex-wrap gap-12">
+            <h3 class="section-heading">Riwayat Pengajuan CTD Saya</h3>
+            <span class="table-counter-text">Total: <strong>{{ ctdHistoryList.length }}</strong> pengajuan</span>
+          </div>
+
+          <div v-if="loadingCtdList" class="loading-box-mini">Memuat riwayat pengajuan CTD...</div>
+          <div v-else-if="ctdHistoryList.length === 0" class="empty-box-mini">
+            Belum ada riwayat pengajuan CTD atas nama akun Anda.
+          </div>
+          <div v-else class="table-responsive-wrap">
+            <table class="saas-table">
+              <thead>
+                <tr>
+                  <th>TANGGAL CTD</th>
+                  <th>ALASAN &amp; CATATAN DC</th>
+                  <th>STATUS</th>
+                  <th>VALIDATOR DC</th>
+                  <th style="text-align: right;">AKSI</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="c in ctdHistoryList" :key="'my-ctd-' + c.id">
+                  <td><strong>{{ formatDate(c.start_date) }}</strong></td>
+                  <td>
+                    <div class="reason-cell-preview">{{ c.alasan }}</div>
+                    <div v-if="c.switch_notes" class="text-xs text-muted mt-4">DC: {{ c.switch_notes }}</div>
+                  </td>
+                  <td>
+                    <span class="theme-status-chip" :class="(c.status || 'PENDING').toLowerCase()">
+                      {{ getReqStatusLabel(c.status) }}
+                    </span>
+                  </td>
+                  <td>{{ c.approver?.name || '-' }}</td>
+                  <td style="text-align: right;">
+                    <button
+                      v-if="c.status === 'PENDING'"
+                      type="button"
+                      class="btn-table-action btn-act-reject"
+                      :disabled="submittingApproval"
+                      @click="cancelCutiRequest(c)"
+                    >
+                      Batalkan
+                    </button>
+                    <span v-else class="text-xs text-muted">-</span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
           </div>
         </div>
       </template>
@@ -8500,34 +8510,73 @@ select.theme-form-input {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 8px;
   height: 42px;
   padding: 0 20px;
   background: #2563eb;
   color: #ffffff;
   border: none;
-  border-radius: 8px;
+  border-radius: 9px;
   font-weight: 700;
   font-size: 0.9rem;
   cursor: pointer;
   transition: all 0.15s ease;
 }
-.btn-primary-theme:hover { background: #1d4ed8; }
+.btn-primary-theme:hover:not(:disabled) {
+  background: #1d4ed8;
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.24);
+}
+.btn-primary-theme:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  box-shadow: none;
+}
 
 .btn-danger-theme {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 8px;
   height: 42px;
   padding: 0 20px;
   background: #dc2626;
   color: #ffffff;
   border: none;
-  border-radius: 8px;
+  border-radius: 9px;
   font-weight: 700;
   font-size: 0.9rem;
   cursor: pointer;
+  transition: all 0.15s ease;
 }
-.btn-danger-theme:hover { background: #b91c1c; }
+.btn-danger-theme:hover:not(:disabled) {
+  background: #b91c1c;
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(220, 38, 38, 0.24);
+}
+.btn-danger-theme:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+.form-action-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-top: 6px;
+  padding-top: 16px;
+  border-top: 1px solid #f1f5f9;
+}
+.btn-submit-req,
+.btn-submit-ctd {
+  min-width: 220px;
+  height: 44px;
+  padding: 0 24px;
+  border-radius: 10px;
+  font-size: 0.92rem;
+}
 
 /* ─── DC APPROVAL STATUS BAR & FILTER TOOLBAR ──────────────────── */
 .approval-status-bar {
@@ -9566,6 +9615,14 @@ select.theme-form-input {
   .approval-action-bar {
     flex-direction: column;
   }
+  .form-action-row {
+    justify-content: stretch;
+  }
+  .btn-submit-req,
+  .btn-submit-ctd {
+    width: 100%;
+    min-width: 0;
+  }
 }
 .mqp-elig-chip {
   font-size: 11px;
@@ -10259,6 +10316,12 @@ select.theme-form-input {
 }
 .mt-16 {
   margin-top: 16px;
+}
+.mt-24 {
+  margin-top: 24px;
+}
+.mb-12 {
+  margin-bottom: 12px;
 }
 .mutasi-inline-pill {
   display: inline-block;
