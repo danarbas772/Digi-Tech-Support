@@ -311,4 +311,63 @@ class DeskControlTest extends TestCase
             ->assertStatus(200)
             ->assertJsonPath('summary.total_naker', 2);
     }
+
+    public function test_management_layanans_automatically_assign_spv_role(): void
+    {
+        $admin = User::factory()->create(['name' => 'Admin Panel']);
+        $admin->assignRole('Admin');
+
+        $csvBody = "NAMA,JK,LAYANAN\r\n"
+            . "ERYA SARI DEWI,WANITA,NON CSO - HEAD OF SITE\r\n"
+            . "AHMAD ZAENAL ARIFIN,PRIA,NON CSO - KOORDINATOR OPERASIONAL\r\n"
+            . "FANNY ALDIAN PUTRA,PRIA,NON CSO - KOORDINATOR QUALITY ASSURANCE\r\n"
+            . "ADELLA SUVY FAHRIYATUL,WANITA,NON CSO - MIDDLE MANAGEMENT QUALITY ASSURANCE\r\n"
+            . "AGUNG FAUZI BACHTIAR,PRIA,NON CSO - MIDDLE MANAGEMENT TEAM LEADER\r\n"
+            . "DESK CONTROL TESTER,PRIA,NON CSO - MIDDLE MANAGEMENT DESK CONTROL\r\n";
+
+        $csvUpload = UploadedFile::fake()->createWithContent('management_roles.csv', $csvBody);
+
+        $previewRes = $this->actingAs($admin, 'sanctum')->post('/api/users/import/preview', ['file' => $csvUpload], ['Accept' => 'application/json']);
+        $previewRes->assertStatus(200)
+            ->assertJsonPath('total', 6)
+            ->assertJsonPath('spv_count', 3)
+            ->assertJsonPath('dc_count', 1)
+            ->assertJsonPath('agent_count', 2)
+            ->assertJsonPath('data.0.role', 'SPV')
+            ->assertJsonPath('data.1.role', 'SPV')
+            ->assertJsonPath('data.2.role', 'SPV')
+            ->assertJsonPath('data.3.role', 'Agent')
+            ->assertJsonPath('data.4.role', 'Agent')
+            ->assertJsonPath('data.5.role', 'DC');
+
+        // Import dan pastikan role tersimpan sebagai SPV di database
+        $importPayload = array_map(fn($r) => [
+            'name'    => $r['name'],
+            'email'   => $r['email'],
+            'gender'  => $r['gender'],
+            'jabatan' => $r['jabatan'],
+            'role'    => $r['role'],
+        ], $previewRes->json('data'));
+
+        $this->actingAs($admin, 'sanctum')->postJson('/api/users/import', ['users' => $importPayload])
+            ->assertStatus(200);
+
+        foreach (['erya.dewi@ts.internal', 'ahmad.arifin@ts.internal', 'fanny.putra@ts.internal'] as $spvEmail) {
+            $u = User::where('email', $spvEmail)->firstOrFail();
+            $this->assertTrue($u->hasRole('SPV'), "Expected {$spvEmail} to have role SPV");
+        }
+        $this->assertTrue(User::where('email', 'adella.fahriyatul@ts.internal')->firstOrFail()->hasRole('Agent'));
+        $this->assertTrue(User::where('email', 'agung.bachtiar@ts.internal')->firstOrFail()->hasRole('Agent'));
+        $this->assertTrue(User::where('email', 'desk.tester@ts.internal')->firstOrFail()->hasRole('DC'));
+
+        // Pembuatan user satuan via POST /api/users tanpa field role juga harus otomatis memetakan SPV
+        $this->actingAs($admin, 'sanctum')->postJson('/api/users', [
+            'name'     => 'New Koord QA',
+            'email'    => 'new.koordqa@ts.internal',
+            'jabatan'  => 'NON CSO - KOORDINATOR QUALITY ASSURANCE',
+            'password' => 'secret123',
+        ])->assertStatus(201);
+
+        $this->assertTrue(User::where('email', 'new.koordqa@ts.internal')->firstOrFail()->hasRole('SPV'));
+    }
 }

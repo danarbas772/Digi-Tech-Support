@@ -55,7 +55,7 @@ class UserController extends Controller
             'join_date'   => 'nullable|date',
             'finger_id'   => 'nullable|string|max:50',
             'team_leader' => 'nullable|string|max:255',
-            'role'        => 'required|string|in:Admin,SPV,DC,TS,Agent'
+            'role'        => 'nullable|string|in:Admin,SPV,DC,TS,Agent'
         ]);
 
         $cleanGender = isset($validated['gender']) && trim((string)$validated['gender']) !== ''
@@ -76,7 +76,10 @@ class UserController extends Controller
             'team_leader' => isset($validated['team_leader']) ? (trim((string)$validated['team_leader']) ?: null) : null,
         ]);
 
-        $user->assignRole($validated['role']);
+        $assignedRole = !empty($validated['role'])
+            ? $validated['role']
+            : $this->ruleService->resolveRoleFromLayanan($cleanJabatan);
+        $user->assignRole($assignedRole);
         $this->syncUserCutiKuota($user);
 
         return response()->json([
@@ -235,13 +238,7 @@ class UserController extends Controller
             || str_contains($upperStat, 'RESIGN')
             || in_array($upperStat, ['NON-AKTIF', 'NON AKTIF', 'KELUAR', 'OFFBOARD'], true);
 
-        if (str_contains($upperLay, 'DESK CONTROL')) {
-            $role = 'DC';
-        } elseif (str_contains($upperLay, 'TECHNICAL SUPPORT')) {
-            $role = 'TS';
-        } else {
-            $role = 'Agent';
-        }
+        $role = $this->ruleService->resolveRoleFromLayanan($cleanLayanan);
 
         return [
             'name'          => $cleanName,
@@ -810,7 +807,6 @@ class UserController extends Controller
                 } elseif ($existingUser->hasRole('SPV') || $existingUser->hasRole('Admin')) {
                     $row['is_spv'] = true;
                     $row['role'] = $existingUser->hasRole('SPV') ? 'SPV' : 'Admin';
-                    $spvCount++;
                     $row['status'] = 'spv_tetap';
                     $row['status_label'] = 'SPV (Tetap)';
                     $row['status_desc'] = 'Role SPV/Admin & kredensial login terlindungi.';
@@ -865,7 +861,8 @@ class UserController extends Controller
                     : 'Naker baru terdaftar di sistem';
             }
 
-            if ($row['role'] === 'TS') $tsCount++;
+            if ($row['role'] === 'SPV') $spvCount++;
+            elseif ($row['role'] === 'TS') $tsCount++;
             elseif ($row['role'] === 'DC') $dcCount++;
             elseif ($row['role'] === 'Agent') $agentCount++;
         }
@@ -982,14 +979,7 @@ class UserController extends Controller
                 } else {
                     $targetRole = !empty($userData['role']) ? trim($userData['role']) : null;
                     if (!$targetRole) {
-                        $upperJab = strtoupper($user->jabatan ?? '');
-                        if (str_contains($upperJab, 'DESK CONTROL')) {
-                            $targetRole = 'DC';
-                        } elseif (str_contains($upperJab, 'TECHNICAL SUPPORT')) {
-                            $targetRole = 'TS';
-                        } else {
-                            $targetRole = 'Agent';
-                        }
+                        $targetRole = $this->ruleService->resolveRoleFromLayanan($user->jabatan);
                     }
                     Role::firstOrCreate(['name' => $targetRole, 'guard_name' => 'sanctum']);
                     $user->syncRoles([$targetRole]);

@@ -433,6 +433,31 @@ class CutiRuleService
         }
     }
 
+    /**
+     * Tentukan role aplikasi default berdasarkan layanan/jabatan naker.
+     */
+    public function resolveRoleFromLayanan(?string $layanan): string
+    {
+        $upper = strtoupper(trim((string)$layanan));
+        if ($upper === '') {
+            return 'Agent';
+        }
+        if (str_contains($upper, 'DESK CONTROL')) {
+            return 'DC';
+        }
+        if (str_contains($upper, 'TECHNICAL SUPPORT')) {
+            return 'TS';
+        }
+        if (
+            str_contains($upper, 'HEAD OF SITE')
+            || str_contains($upper, 'KOORDINATOR OPERASIONAL')
+            || str_contains($upper, 'KOORDINATOR QUALITY ASSURANCE')
+        ) {
+            return 'SPV';
+        }
+        return 'Agent';
+    }
+
     public function resolveUserLayanan(?User $user, ?string $fallback = null): string
     {
         $fb = trim((string)$fallback);

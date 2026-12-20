@@ -580,14 +580,27 @@ class FinalScheduleImportService
                         $matchedUser->team_leader = $newTl;
                     }
 
-                    if ($jabChanged) {
+                    $newRole = $oldRole;
+                    if ($jabChanged && $oldRole !== 'Admin' && $oldRole !== 'SPV') {
+                        $inferredRole = $this->ruleService->resolveRoleFromLayanan($newSchedLayanan);
+                        if ($inferredRole !== $oldRole) {
+                            \Spatie\Permission\Models\Role::firstOrCreate(['name' => $inferredRole, 'guard_name' => 'sanctum']);
+                            $matchedUser->syncRoles([$inferredRole]);
+                            $newRole = $inferredRole;
+                        }
+                    }
+
+                    if ($jabChanged || $newRole !== $oldRole) {
+                        $evType = ($jabChanged && $newRole !== $oldRole)
+                            ? 'role_and_layanan_changed'
+                            : ($jabChanged ? ($oldJab !== '' ? 'layanan_changed' : 'baru') : 'role_changed');
                         $this->ruleService->appendUserPlotingHistory($matchedUser, [
-                            'event_type'   => $oldJab !== '' ? 'layanan_changed' : 'baru',
+                            'event_type'   => $evType,
                             'source'       => 'jadwal_final',
                             'from_jabatan' => $oldJab !== '' ? $oldJab : null,
                             'to_jabatan'   => $newSchedLayanan,
                             'from_role'    => $oldRole,
-                            'to_role'      => $oldRole,
+                            'to_role'      => $newRole,
                             'from_tl'      => $oldTl !== '' ? $oldTl : null,
                             'to_tl'        => $newTl !== '' ? $newTl : ($oldTl !== '' ? $oldTl : null),
                             'period_label' => $curLabel,

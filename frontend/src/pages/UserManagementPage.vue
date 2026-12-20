@@ -221,6 +221,27 @@ function openCreateUserModal() {
   showUserModal.value = true;
 }
 
+function inferRoleFromLayanan(jabatan) {
+  const upper = String(jabatan || '').trim().toUpperCase();
+  if (!upper) return 'Agent';
+  if (upper.includes('DESK CONTROL')) return 'DC';
+  if (upper.includes('TECHNICAL SUPPORT')) return 'TS';
+  if (
+    upper.includes('HEAD OF SITE') ||
+    upper.includes('KOORDINATOR OPERASIONAL') ||
+    upper.includes('KOORDINATOR QUALITY ASSURANCE')
+  ) {
+    return 'SPV';
+  }
+  return 'Agent';
+}
+
+function onUserFormLayananInput() {
+  if (userForm.value.is_support) return;
+  if (userForm.value.role === 'Admin') return;
+  userForm.value.role = inferRoleFromLayanan(userForm.value.jabatan);
+}
+
 function openEditUserModal(user) {
   editingUserId.value = user.id;
   const isSupport = !hasUserLayanan(user);
@@ -813,7 +834,7 @@ async function deleteUser(user) {
                 <span v-if="previewLayananChangedCount > 0" style="background:#e0f2fe; color:#0369a1; padding:2px 8px; border-radius:6px; font-weight:700;">🔀 {{ previewLayananChangedCount }} Pindah Layanan</span>
                 <span v-if="previewRoleChangedCount > 0" style="background:#fef3c7; color:#92400e; padding:2px 8px; border-radius:6px; font-weight:700;">⚡ {{ previewRoleChangedCount }} Assesment Role</span>
                 <span v-if="previewResignCount > 0" style="background:#fef2f2; color:#b91c1c; padding:2px 8px; border-radius:6px; font-weight:700;">🚫 {{ previewResignCount }} Resign</span>
-                <span v-if="previewSpvCount > 0" style="background:#f3e8ff; color:#6b21a8; padding:2px 8px; border-radius:6px; font-weight:700;">🛡️ {{ previewSpvCount }} SPV (Tetap)</span>
+                <span v-if="previewSpvCount > 0" style="background:#f3e8ff; color:#6b21a8; padding:2px 8px; border-radius:6px; font-weight:700;">🛡️ {{ previewSpvCount }} SPV</span>
                 <span style="background:#e0e7ff; color:#3730a3; padding:2px 8px; border-radius:6px; font-weight:700;"><span v-if="previewDcCount > 0">{{ previewDcCount }} DC · </span>{{ previewTsCount }} TS · {{ previewAgentCount }} Agent</span>
               </div>
             </div>
@@ -1059,6 +1080,7 @@ async function deleteUser(user) {
                   <label class="um-label">Layanan / Jabatan *</label>
                   <input
                     v-model="userForm.jabatan"
+                    @input="onUserFormLayananInput"
                     type="text"
                     list="um-layanan-datalist"
                     required
