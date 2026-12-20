@@ -147,14 +147,45 @@ const activeSheetMergeLookup = computed(() => {
   return { origins, covered };
 });
 
+const activeSheetIsMainMatrix = computed(() => {
+  const sheet = activeSheet.value;
+  return Boolean(sheet && sheet.row_count > 60 && sheet.col_count >= 25);
+});
+
 const activeSheetPercentMeta = computed(() => {
   const sheet = activeSheet.value;
-  return {
-    cols: new Set(sheet?.percent_cols || []),
-    rows: new Set(sheet?.percent_rows || []),
-    extra: new Set(sheet?.extra_percent_cells || []),
-  };
+  const cols = new Set(sheet?.percent_cols || []);
+  const rows = new Set(sheet?.percent_rows || []);
+  const extra = new Set(sheet?.extra_percent_cells || []);
+
+  // Fallback jika data lama tidak membawa percent_cols: deteksi dari header '%TASE' atau '%'
+  if (cols.size === 0 && Array.isArray(sheet?.rows)) {
+    const hdrLimit = Math.min(5, sheet.rows.length);
+    for (let r = 0; r < hdrLimit; r++) {
+      const row = sheet.rows[r] || [];
+      for (let c = 0; c < row.length; c++) {
+        const hdrTxt = String(row[c] ?? '').toUpperCase();
+        if (hdrTxt.includes('%TASE') || hdrTxt.includes('% KEHADIRAN') || hdrTxt.includes('% KETEPATAN') || hdrTxt.includes('PERSENTASE')) {
+          cols.add(c);
+        }
+      }
+    }
+  }
+
+  return { cols, rows, extra };
 });
+
+function toNumericCell(val) {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val === 'string') {
+    const t = val.trim();
+    if (t !== '' && /^-?\d+(\.\d+)?$/.test(t)) {
+      const n = Number(t);
+      if (Number.isFinite(n)) return n;
+    }
+  }
+  return null;
+}
 
 const activeSheetRowsWithIndex = computed(() => {
   const sheet = activeSheet.value;
@@ -192,14 +223,15 @@ function isPercentCell(rIdx, cIdx) {
 
 function formatRawSheetCell(val, rIdx, cIdx) {
   if (val === null || val === undefined || val === '') return '';
-  if (typeof val === 'number') {
+  const num = toNumericCell(val);
+  if (num !== null) {
     if (isPercentCell(rIdx, cIdx)) {
-      return `${(val * 100).toFixed(2)}%`;
+      return `${(num * 100).toFixed(2)}%`;
     }
-    if (!Number.isInteger(val)) {
-      return Number(val.toFixed(2)).toString();
+    if (!Number.isInteger(num)) {
+      return Number(num.toFixed(2)).toString();
     }
-    return String(val);
+    return String(num);
   }
   return String(val);
 }
@@ -213,10 +245,14 @@ function getRawCellClass(val, rIdx, cIdx) {
   const str = String(val ?? '').trim().toUpperCase();
 
   const sheet = activeSheet.value;
-  const isMainMatrix = sheet && sheet.row_count > 60 && sheet.col_count >= 25;
+  const isMainMatrix = activeSheetIsMainMatrix.value;
   const isHeader = isMainMatrix ? rIdx < 4 : rIdx < 2;
   if (isHeader) {
     classes.push('raw-hdr-cell');
+    const span = getCellMergeSpan(rIdx, cIdx);
+    if (span && span.colspan >= 5 && rIdx < 3) {
+      classes.push('raw-merged-banner');
+    }
     return classes;
   }
 
@@ -225,8 +261,9 @@ function getRawCellClass(val, rIdx, cIdx) {
     classes.push('raw-total-cell');
   }
 
-  if (typeof val === 'number' && isPercentCell(rIdx, cIdx)) {
-    const pct = val * 100;
+  const num = toNumericCell(val);
+  if (num !== null && isPercentCell(rIdx, cIdx)) {
+    const pct = num * 100;
     classes.push('raw-pct-cell');
     if (isMainMatrix && (cIdx === 55 || cIdx === 57)) {
       classes.push(pct < 100 ? 'raw-pct-fail' : 'raw-pct-ok');
@@ -246,12 +283,7 @@ function getRawCellClass(val, rIdx, cIdx) {
 }
 
 function isStickyCol(cIdx) {
-  const sheet = activeSheet.value;
-  if (!sheet) return false;
-  if (sheet.row_count > 60 && sheet.col_count >= 25) {
-    return cIdx === 0 || cIdx === 1;
-  }
-  return cIdx === 0 || cIdx === 1;
+  return activeSheetIsMainMatrix.value && (cIdx === 0 || cIdx === 1);
 }
 
 const crossChecks = computed(() => props.researchSummary?.cross_checks || null);
@@ -577,7 +609,7 @@ const hasMatrixMetrics = computed(() => {
 
       <div v-if="!activeSheet" class="lwp-empty-row">Tidak ada data sheet untuk ditampilkan.</div>
       <div v-else class="lwp-raw-scroll">
-        <table class="lwp-raw-table">
+        <table class="lwp-raw-table" :class="{ 'is-main-matrix': activeSheetIsMainMatrix }">
           <tbody>
             <tr v-for="rowItem in activeSheetRowsWithIndex" :key="'rw-' + activeSheet.name + '-' + rowItem.rIdx">
               <td class="raw-row-num">{{ rowItem.rIdx + 1 }}</td>
@@ -959,15 +991,19 @@ const hasMatrixMetrics = computed(() => {
   max-width: 38px;
   box-sizing: border-box;
 }
-.lwp-raw-table td.raw-sticky-col-0 {
+.lwp-raw-table.is-main-matrix td.raw-sticky-col-0 {
   position: sticky;
   left: 38px;
   z-index: 2;
   background: #f8fafc;
+  width: 48px;
   min-width: 48px;
+  max-width: 48px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   box-sizing: border-box;
 }
-.lwp-raw-table td.raw-sticky-col-1 {
+.lwp-raw-table.is-main-matrix td.raw-sticky-col-1 {
   position: sticky;
   left: 86px;
   z-index: 2;
@@ -979,6 +1015,10 @@ const hasMatrixMetrics = computed(() => {
   background: #0f766e !important;
   color: #ffffff !important;
   font-weight: 800;
+}
+.lwp-raw-table td.raw-merged-banner {
+  text-align: left !important;
+  padding-left: 12px !important;
 }
 .lwp-raw-table td.raw-total-cell {
   background: #e2e8f0 !important;

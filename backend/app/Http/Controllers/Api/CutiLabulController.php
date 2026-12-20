@@ -13,6 +13,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 class CutiLabulController extends Controller
@@ -49,6 +50,8 @@ class CutiLabulController extends Controller
                     'site'                  => $labul->site,
                     'source_type'           => $labul->source_type,
                     'original_filename'     => $labul->original_filename,
+                    'mime_type'             => $labul->mime_type,
+                    'file_size'             => (int)($labul->file_size ?? 0),
                     'source_sheet'          => $labul->source_sheet,
                     'has_sheets_preview'    => !empty($labul->sheets_data) || ($labul->file_path && Storage::disk('local')->exists($labul->file_path)),
                     'has_file'              => (bool)($labul->file_path && Storage::disk('local')->exists($labul->file_path)),
@@ -106,18 +109,37 @@ class CutiLabulController extends Controller
         $monthLabel = LabulImportService::MONTH_NAMES_ID[$labul->bulan] ?? (string)$labul->bulan;
         $rawEntries = $labul->entries()->orderBy('nama')->get();
 
-        // Lazy backfill untuk arsip lama yang diunggah sebelum kolom sheets_data tersedia
+        // Lazy backfill / self-healing jika arsip lama atau tersimpan dari pembaca tanpa metadata format (%) & merge
         $sheets = $labul->sheets_data;
         $researchSummary = $labul->research_summary;
-        if (empty($sheets) && $labul->file_path && Storage::disk('local')->exists($labul->file_path)) {
+        $needsSheetUpgrade = empty($sheets);
+        if (!$needsSheetUpgrade && is_array($sheets) && $labul->source_type === 'FILE') {
+            foreach ($sheets as $sh) {
+                $rowCnt = (int)($sh['row_count'] ?? count($sh['rows'] ?? []));
+                $colCnt = (int)($sh['col_count'] ?? count($sh['rows'][0] ?? []));
+                if ($rowCnt >= 3 && $colCnt >= 5 && empty($sh['percent_cols']) && empty($sh['merges']) && (int)($sh['formula_count'] ?? 0) === 0) {
+                    $needsSheetUpgrade = true;
+                    break;
+                }
+            }
+        }
+
+        if ($needsSheetUpgrade && $labul->file_path && Storage::disk('local')->exists($labul->file_path)) {
             try {
                 $fullPath = Storage::disk('local')->path($labul->file_path);
                 $ext = strtolower(pathinfo((string)($labul->original_filename ?: $labul->file_path), PATHINFO_EXTENSION) ?: 'xlsx');
                 $parsed = $this->labulService->parseSpreadsheet($fullPath, $ext, null, $labul->original_filename);
                 $sheets = $parsed['sheets'] ?? null;
-                $researchSummary = $researchSummary ?: ($parsed['research_summary'] ?? null);
+                $researchSummary = $parsed['research_summary'] ?? $researchSummary;
+                if (!empty($sheets)) {
+                    $labul->sheets_data = $sheets;
+                    if (!empty($researchSummary)) {
+                        $labul->research_summary = $researchSummary;
+                    }
+                    $labul->save();
+                }
             } catch (\Throwable) {
-                $sheets = null;
+                // Pertahankan sheets sebelumnya jika file di disk gagal dibaca ulang
             }
         }
         if (empty($sheets)) {
@@ -178,6 +200,8 @@ class CutiLabulController extends Controller
                 'source_type'           => $labul->source_type,
                 'source_sheet'          => $labul->source_sheet,
                 'original_filename'     => $labul->original_filename,
+                'mime_type'             => $labul->mime_type,
+                'file_size'             => (int)($labul->file_size ?? 0),
                 'has_file'              => (bool)($labul->file_path && Storage::disk('local')->exists($labul->file_path)),
                 'notes'                 => $labul->notes,
                 'imported_nakers_count' => (int)$labul->imported_nakers_count,
@@ -300,7 +324,9 @@ class CutiLabulController extends Controller
         $monthLabel = LabulImportService::MONTH_NAMES_ID[$bulan] ?? (string)$bulan;
         $title = trim((string)($validated['title'] ?? '')) ?: "Labul Kehadiran {$monthLabel} {$tahun}";
 
-        $storedPath = $file->store("cuti-labuls/{$tahun}", 'local');
+        $storeExt = strtolower($file->getClientOriginalExtension() ?: 'xlsx');
+        $storedFilename = sprintf('%04d_%02d_%s.%s', $tahun, $bulan, Str::uuid()->toString(), $storeExt);
+        $storedPath = Storage::disk('local')->putFileAs("cuti-labuls/{$tahun}", $file, $storedFilename);
 
         $labul = CutiLabul::create([
             'title'             => $title,
@@ -311,7 +337,7 @@ class CutiLabulController extends Controller
             'source_type'       => 'FILE',
             'original_filename' => $file->getClientOriginalName(),
             'file_path'         => $storedPath,
-            'mime_type'         => $file->getClientMimeType(),
+            'mime_type'         => $file->getClientMimeType() ?: $file->getMimeType(),
             'file_size'         => $file->getSize(),
             'notes'             => $validated['notes'] ?? null,
             'source_sheet'      => $parsed['source_sheet'] ?? null,

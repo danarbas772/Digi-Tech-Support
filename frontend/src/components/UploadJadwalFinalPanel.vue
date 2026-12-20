@@ -68,7 +68,7 @@ const filterBulan = ref('');
 const filterLayanan = ref('');
 const filterSearch = ref('');
 
-// Sub-kategori di menu Jadwal Final: 'upload' | 'monthly'
+// Sub-kategori di menu Jadwal Final: 'upload' | 'monthly' | 'history'
 const activeSubTab = ref('upload');
 
 // State untuk sub-tab Jadwal Bulanan All Layanan
@@ -89,6 +89,7 @@ const viewerOpen = ref(false);
 const viewerLoading = ref(false);
 const viewerError = ref('');
 const viewerData = ref(null);
+const viewerScheduleItem = ref(null);
 const viewerLayanan = ref('');
 const viewerSearch = ref('');
 const viewerWeekIndex = ref(1);
@@ -332,6 +333,8 @@ function switchSubTab(tab) {
   activeSubTab.value = tab;
   if (tab === 'monthly' && !monthlyData.value && !monthlyLoading.value) {
     fetchMonthlyMatrix(true);
+  } else if (tab === 'history') {
+    fetchSchedules();
   }
 }
 
@@ -473,6 +476,7 @@ async function openScheduleViewer(item) {
   viewerLoading.value = true;
   viewerError.value = '';
   viewerData.value = null;
+  viewerScheduleItem.value = item;
   viewerLayanan.value = '';
   viewerSearch.value = '';
   viewerWeekIndex.value = 1;
@@ -491,32 +495,50 @@ async function openScheduleViewer(item) {
   }
 }
 
-async function downloadFile(item) {
-  downloadingId.value = item.id;
+function isInlinePreviewable(item) {
+  const name = String(item?.original_filename || '').toLowerCase();
+  const mime = String(item?.mime_type || '').toLowerCase();
+  return name.endsWith('.pdf') || mime.includes('pdf') || mime.startsWith('image/') || /\.(jpg|jpeg|png)$/.test(name);
+}
+
+async function previewUploadedFile(item) {
+  if (!item?.id) return;
   errorMsg.value = '';
   try {
     const response = await api.get(`/cuti/final-schedules/${item.id}/file`, {
+      params: { inline: 1 },
       responseType: 'blob',
     });
     const contentType = response.headers['content-type'] || item.mime_type || 'application/octet-stream';
     const blob = new Blob([response.data], { type: contentType });
     const url = window.URL.createObjectURL(blob);
+    window.open(url, '_blank', 'noopener');
+    setTimeout(() => window.URL.revokeObjectURL(url), 60000);
+  } catch (err) {
+    errorMsg.value = err.response?.data?.message || 'Gagal membuka preview file Jadwal Final.';
+  }
+}
 
+async function downloadFile(item) {
+  if (!item?.id) return;
+  downloadingId.value = item.id;
+  errorMsg.value = '';
+  try {
+    const response = await api.get(`/cuti/final-schedules/${item.id}/file`, {
+      params: { download: 1 },
+      responseType: 'blob',
+    });
+    const contentType = response.headers['content-type'] || item.mime_type || 'application/octet-stream';
+    const blob = new Blob([response.data], { type: contentType });
+    const url = window.URL.createObjectURL(blob);
     const filename = item.original_filename || `jadwal-final-${item.tahun}-${item.bulan}.xlsx`;
-    const isPreviewable = contentType.includes('pdf') || contentType.startsWith('image/');
-
-    if (isPreviewable) {
-      window.open(url, '_blank', 'noopener');
-      setTimeout(() => window.URL.revokeObjectURL(url), 60000);
-    } else {
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.URL.revokeObjectURL(url);
-    }
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => window.URL.revokeObjectURL(url), 10000);
   } catch (err) {
     console.error('Download final schedule failed:', err);
     errorMsg.value = err.response?.data?.message || 'Gagal mengunduh file Jadwal Final.';
@@ -580,7 +602,7 @@ watch(
 
 <template>
   <div class="uf-wrap">
-    <!-- Sub-Menu Kategori: Upload Jadwal & Jadwal Bulanan All Layanan -->
+    <!-- Sub-Menu Kategori: Upload Jadwal, Jadwal Bulanan All Layanan & Riwayat/Log Upload -->
     <div class="uf-subnav-bar">
       <div class="uf-subnav-tabs" role="tablist">
         <button
@@ -590,7 +612,6 @@ watch(
           @click="switchSubTab('upload')"
         >
           <span>📤 Upload Jadwal</span>
-          <span v-if="schedules.length > 0" class="uf-subtab-pill">{{ schedules.length }} File</span>
         </button>
         <button
           type="button"
@@ -602,6 +623,15 @@ watch(
           <span v-if="monthlyData?.has_schedule" class="uf-subtab-pill is-ok">
             {{ monthlyData.month_name }} ({{ monthlyData.nakers?.length || 0 }} Org)
           </span>
+        </button>
+        <button
+          type="button"
+          class="uf-subtab-btn"
+          :class="{ active: activeSubTab === 'history' }"
+          @click="switchSubTab('history')"
+        >
+          <span>🕘 Riwayat &amp; Log Upload</span>
+          <span v-if="schedules.length > 0" class="uf-subtab-pill">{{ schedules.length }} File</span>
         </button>
       </div>
     </div>
@@ -617,6 +647,14 @@ watch(
           @click="switchSubTab('monthly')"
         >
           📅 Lihat Jadwal Bulanan →
+        </button>
+        <button
+          v-if="activeSubTab === 'upload' && schedules.length > 0"
+          type="button"
+          class="uf-goto-monthly-btn"
+          @click="switchSubTab('history')"
+        >
+          🕘 Lihat Log Upload →
         </button>
       </div>
       <button type="button" class="uf-alert-x" @click="successMsg = ''">&times;</button>
@@ -985,12 +1023,13 @@ watch(
         </div>
       </form>
     </div>
+    </template>
 
-    <!-- Card 2: Daftar Jadwal Final Terunggah -->
-    <div class="uf-card">
+    <!-- KATEGORI 3: RIWAYAT & LOG UPLOAD JADWAL FINAL -->
+    <div v-else-if="activeSubTab === 'history'" class="uf-card">
       <div class="uf-card-head uf-head-wrap">
         <div>
-          <h3 class="uf-title">📁 Arsip Jadwal Final ({{ schedules.length }})</h3>
+          <h3 class="uf-title">🕘 Riwayat &amp; Log Upload Jadwal Final ({{ schedules.length }})</h3>
         </div>
 
         <div class="uf-filters">
@@ -1020,17 +1059,18 @@ watch(
         </div>
       </div>
 
-      <div v-if="loadingList" class="uf-empty">Memuat daftar jadwal final...</div>
+      <div v-if="loadingList" class="uf-empty">Memuat log upload jadwal final...</div>
       <div v-else-if="schedules.length === 0" class="uf-empty">
-        Belum ada file Jadwal Final yang diunggah pada filter ini.
+        Belum ada log upload Jadwal Final pada filter ini.
       </div>
       <div v-else class="uf-table-scroll">
         <table class="uf-table">
           <thead>
             <tr>
+              <th>WAKTU UPLOAD</th>
               <th>PERIODE</th>
-              <th>DOKUMEN &amp; FILE</th>
-              <th>LAYANAN &amp; IMPOR</th>
+              <th>FILE ASLI &amp; FORMAT</th>
+              <th>LAYANAN &amp; HASIL IMPOR</th>
               <th>PENGUNGGAH</th>
               <th>CATATAN</th>
               <th class="text-right">AKSI</th>
@@ -1038,6 +1078,9 @@ watch(
           </thead>
           <tbody>
             <tr v-for="item in schedules" :key="'fs-' + item.id">
+              <td>
+                <div class="uf-uploader">{{ formatDateTimeId(item.created_at) }}</div>
+              </td>
               <td>
                 <span class="uf-period-badge">{{ item.periode_label || `${item.bulan}/${item.tahun}` }}</span>
               </td>
@@ -1062,7 +1105,6 @@ watch(
               </td>
               <td>
                 <div class="uf-uploader">{{ item.uploader?.name || 'Desk Control' }}</div>
-                <div class="uf-date">{{ formatDateTimeId(item.created_at) }}</div>
               </td>
               <td class="uf-notes-cell">{{ item.notes || '-' }}</td>
               <td class="text-right">
@@ -1072,17 +1114,28 @@ watch(
                     type="button"
                     class="uf-btn-view"
                     @click="openScheduleViewer(item)"
-                    title="Lihat jadwal terimpor per minggu"
+                    title="Lihat isi jadwal terimpor"
                   >
-                    👁️ Lihat Jadwal
+                    👁️ Lihat
                   </button>
                   <button
+                    v-else-if="item.has_file && isInlinePreviewable(item)"
+                    type="button"
+                    class="uf-btn-view"
+                    @click="previewUploadedFile(item)"
+                    title="Buka preview dokumen asli"
+                  >
+                    👁️ Lihat
+                  </button>
+                  <button
+                    v-if="item.has_file !== false"
                     type="button"
                     class="uf-btn-dl"
                     @click="downloadFile(item)"
                     :disabled="downloadingId === item.id"
+                    :title="`Unduh ulang file asli (${item.original_filename || getFileExtBadge(item.original_filename)}) tanpa mengubah format`"
                   >
-                    {{ downloadingId === item.id ? '...' : '⬇ Unduh' }}
+                    {{ downloadingId === item.id ? '...' : '⬇ Unduh Asli' }}
                   </button>
                   <button
                     type="button"
@@ -1099,7 +1152,6 @@ watch(
         </table>
       </div>
     </div>
-    </template>
 
     <!-- KATEGORI 2: JADWAL BULANAN ALL LAYANAN (HASIL UPLOAD JADWAL FINAL) -->
     <div v-else class="uf-card">
@@ -1188,6 +1240,16 @@ watch(
               <strong>{{ monthlyLayananCounts.length }}</strong>
               <span>Layanan</span>
             </div>
+            <button
+              v-if="monthlyData.schedule?.has_file"
+              type="button"
+              class="uf-btn-dl"
+              :disabled="downloadingId === monthlyData.schedule?.id"
+              @click="downloadFile(monthlyData.schedule)"
+              :title="`Unduh file asli (${monthlyData.schedule?.original_filename || 'file'})`"
+            >
+              {{ downloadingId === monthlyData.schedule?.id ? '...' : '⬇ Unduh File Asli' }}
+            </button>
           </div>
         </div>
 
@@ -1384,9 +1446,21 @@ watch(
             <h3 class="uf-modal-title">📅 Detail Jadwal Final Terimpor</h3>
             <p v-if="viewerData?.schedule" class="uf-modal-sub">
               {{ viewerData.schedule.title }} &bull; {{ viewerData.month_name }} &bull; {{ viewerData.nakers?.length || 0 }} Naker
+              <template v-if="viewerData.schedule.original_filename"> &bull; {{ viewerData.schedule.original_filename }}</template>
             </p>
           </div>
-          <button type="button" class="uf-modal-close" @click="viewerOpen = false">&times;</button>
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <button
+              v-if="viewerScheduleItem && viewerScheduleItem.has_file !== false"
+              type="button"
+              class="uf-btn-dl"
+              :disabled="downloadingId === viewerScheduleItem.id"
+              @click="downloadFile(viewerScheduleItem)"
+            >
+              {{ downloadingId === viewerScheduleItem.id ? '...' : '⬇ Unduh File Asli' }}
+            </button>
+            <button type="button" class="uf-modal-close" @click="viewerOpen = false">&times;</button>
+          </div>
         </div>
 
         <div class="uf-modal-body">

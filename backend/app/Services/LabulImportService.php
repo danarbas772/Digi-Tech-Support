@@ -50,7 +50,7 @@ class LabulImportService
      *
      * @return array{sheets: array<int, array<string, mixed>>, circular_formulas: array<int, array<string, string>>}
      */
-    public function readLabulWorkbook(string $filePath, string $ext = 'xlsx'): array
+    public function readLabulWorkbook(string $filePath, string $ext = 'xlsx', bool $forceNative = false): array
     {
         $ext = strtolower(trim($ext));
         if ($ext === 'csv' || $ext === 'txt') {
@@ -61,17 +61,13 @@ class LabulImportService
             ];
         }
 
-        if (!class_exists(IOFactory::class)) {
+        if ($forceNative || !class_exists(IOFactory::class)) {
             if ($ext === 'xls') {
                 throw new \InvalidArgumentException(
                     'Format .xls lawas membutuhkan pustaka PhpSpreadsheet di server. Silakan simpan ulang sebagai .xlsx atau .csv.'
                 );
             }
-            $native = $this->finalScheduleImportService->readXlsxSheetsNative($filePath);
-            return [
-                'sheets'            => array_map(fn($s) => $this->wrapPlainSheet($s['name'] ?? 'Sheet', $s['rows'] ?? []), $native),
-                'circular_formulas' => [],
-            ];
+            return $this->readLabulWorkbookNative($filePath);
         }
 
         $reader = IOFactory::createReaderForFile($filePath);
@@ -167,43 +163,22 @@ class LabulImportService
                     $rows[] = $rowArr;
                 }
 
-                // Ringkas koordinat persen menjadi daftar kolom/baris dominan + pengecualian koordinat tunggal
-                $percentCols = [];
-                foreach ($percentCellsByCol as $cIdx => $cnt) {
-                    $tot = $numericCountByCol[$cIdx] ?? 0;
-                    if ($tot > 0 && ($cnt / $tot) >= 0.5) {
-                        $percentCols[] = (int)$cIdx;
-                    }
-                }
-                sort($percentCols);
-                $percentColSet = array_flip($percentCols);
-
-                $percentRows = [];
-                foreach ($percentCellsByRow as $rIdx => $cnt) {
-                    $tot = $numericCountByRow[$rIdx] ?? 0;
-                    if ($tot > 0 && ($cnt / $tot) >= 0.5 && $cnt >= 4) {
-                        $percentRows[] = (int)$rIdx;
-                    }
-                }
-                sort($percentRows);
-                $percentRowSet = array_flip($percentRows);
-
-                $extraPercentCells = [];
-                foreach (array_keys($allPercentCoords) as $key) {
-                    [$rStr, $cStr] = explode(':', $key);
-                    if (!isset($percentColSet[(int)$cStr]) && !isset($percentRowSet[(int)$rStr])) {
-                        $extraPercentCells[] = $key;
-                    }
-                }
+                $pctMeta = $this->buildPercentMeta(
+                    $percentCellsByCol,
+                    $numericCountByCol,
+                    $percentCellsByRow,
+                    $numericCountByRow,
+                    $allPercentCoords
+                );
 
                 $sheets[] = [
                     'name'                => $sheetName,
                     'row_count'           => count($rows),
                     'col_count'           => $hCol,
                     'merges'              => $merges,
-                    'percent_cols'        => $percentCols,
-                    'percent_rows'        => $percentRows,
-                    'extra_percent_cells' => $extraPercentCells,
+                    'percent_cols'        => $pctMeta['percent_cols'],
+                    'percent_rows'        => $pctMeta['percent_rows'],
+                    'extra_percent_cells' => $pctMeta['extra_percent_cells'],
                     'formula_count'       => count($formulas),
                     'formulas'            => $formulas,
                     'rows'                => $rows,
@@ -814,6 +789,384 @@ class LabulImportService
         }
         $clean = preg_replace('/\[[^\]]*\]/', '', $fmt);
         return (bool)preg_match('/[ymd]/i', $clean) && !str_contains($fmt, '%');
+    }
+
+    /**
+     * Ringkas koordinat persen menjadi kolom/baris dominan dan sel individual.
+     *
+     * @return array{percent_cols: int[], percent_rows: int[], extra_percent_cells: string[]}
+     */
+    private function buildPercentMeta(
+        array $percentCellsByCol,
+        array $numericCountByCol,
+        array $percentCellsByRow,
+        array $numericCountByRow,
+        array $allPercentCoords
+    ): array {
+        $percentCols = [];
+        foreach ($percentCellsByCol as $cIdx => $cnt) {
+            $tot = $numericCountByCol[$cIdx] ?? 0;
+            if ($tot > 0 && ($cnt / $tot) >= 0.5) {
+                $percentCols[] = (int)$cIdx;
+            }
+        }
+        sort($percentCols);
+        $percentColSet = array_flip($percentCols);
+
+        $percentRows = [];
+        foreach ($percentCellsByRow as $rIdx => $cnt) {
+            $tot = $numericCountByRow[$rIdx] ?? 0;
+            if ($tot > 0 && ($cnt / $tot) >= 0.5 && $cnt >= 4) {
+                $percentRows[] = (int)$rIdx;
+            }
+        }
+        sort($percentRows);
+        $percentRowSet = array_flip($percentRows);
+
+        $extraPercentCells = [];
+        foreach (array_keys($allPercentCoords) as $key) {
+            [$rStr, $cStr] = explode(':', $key);
+            if (!isset($percentColSet[(int)$cStr]) && !isset($percentRowSet[(int)$rStr])) {
+                $extraPercentCells[] = $key;
+            }
+        }
+
+        return [
+            'percent_cols'        => $percentCols,
+            'percent_rows'        => $percentRows,
+            'extra_percent_cells' => $extraPercentCells,
+        ];
+    }
+
+    private function indexToColLetters(int $cIdx): string
+    {
+        $n = $cIdx + 1;
+        $letters = '';
+        while ($n > 0) {
+            $rem = ($n - 1) % 26;
+            $letters = chr(65 + $rem) . $letters;
+            $n = intdiv($n - 1, 26);
+        }
+        return $letters;
+    }
+
+    private function excelSerialToYmd(float $serial): string
+    {
+        if ($serial <= 0) {
+            return '';
+        }
+        $adjustedDays = ($serial < 60) ? ($serial - 1) : $serial;
+        $unixSeconds = (int)round(($adjustedDays - 25569) * 86400);
+        return gmdate('Y-m-d', $unixSeconds);
+    }
+
+    /**
+     * Pembaca .xlsx pure-PHP (tanpa ketergantungan PhpSpreadsheet) yang mengekstrak merges, format %, tanggal, tipe numerik, dan formula.
+     *
+     * @return array{sheets: array<int, array<string, mixed>>, circular_formulas: array<int, array<string, string>>}
+     */
+    private function readLabulWorkbookNative(string $filePath): array
+    {
+        $reader = $this->finalScheduleImportService->openXlsxZipReader($filePath);
+        $getEntry = $reader['get'];
+        $listNames = $reader['list'];
+        $closer = $reader['close'];
+
+        try {
+            $sharedStrings = [];
+            $sstContent = $getEntry('xl/sharedStrings.xml');
+            if ($sstContent !== null) {
+                $sstXml = @simplexml_load_string($sstContent, 'SimpleXMLElement', LIBXML_NOCDATA);
+                if ($sstXml !== false) {
+                    foreach ($sstXml->si as $si) {
+                        if (isset($si->t)) {
+                            $sharedStrings[] = (string)$si->t;
+                        } elseif (isset($si->r)) {
+                            $buf = '';
+                            foreach ($si->r as $run) {
+                                $buf .= (string)($run->t ?? '');
+                            }
+                            $sharedStrings[] = $buf;
+                        } else {
+                            $sharedStrings[] = '';
+                        }
+                    }
+                }
+            }
+
+            $numFmtMap = [
+                0 => 'General', 1 => '0', 2 => '0.00', 3 => '#,##0', 4 => '#,##0.00',
+                9 => '0%', 10 => '0.00%', 14 => 'mm-dd-yy', 15 => 'd-mmm-yy',
+                16 => 'd-mmm', 17 => 'mmm-yy', 18 => 'h:mm AM/PM', 19 => 'h:mm:ss AM/PM',
+                20 => 'h:mm', 21 => 'h:mm:ss', 22 => 'm/d/yy h:mm',
+            ];
+            $xfFormats = [];
+            $stylesContent = $getEntry('xl/styles.xml');
+            if ($stylesContent !== null) {
+                $stylesXml = @simplexml_load_string($stylesContent, 'SimpleXMLElement', LIBXML_NOCDATA);
+                if ($stylesXml !== false) {
+                    if (isset($stylesXml->numFmts->numFmt)) {
+                        foreach ($stylesXml->numFmts->numFmt as $nf) {
+                            $nfId = (int)($nf['numFmtId'] ?? -1);
+                            if ($nfId >= 0) {
+                                $numFmtMap[$nfId] = (string)($nf['formatCode'] ?? '');
+                            }
+                        }
+                    }
+                    if (isset($stylesXml->cellXfs->xf)) {
+                        foreach ($stylesXml->cellXfs->xf as $xf) {
+                            $nfId = (int)($xf['numFmtId'] ?? 0);
+                            $xfFormats[] = $numFmtMap[$nfId] ?? '';
+                        }
+                    }
+                }
+            }
+
+            $sheetEntries = [];
+            $wbContent = $getEntry('xl/workbook.xml');
+            $relsContent = $getEntry('xl/_rels/workbook.xml.rels');
+            if ($wbContent !== null && $relsContent !== null) {
+                $wbXml = @simplexml_load_string($wbContent, 'SimpleXMLElement', LIBXML_NOCDATA);
+                $relsXml = @simplexml_load_string($relsContent, 'SimpleXMLElement', LIBXML_NOCDATA);
+                if ($wbXml !== false && $relsXml !== false) {
+                    $relTargets = [];
+                    foreach ($relsXml->Relationship as $rel) {
+                        $id = (string)($rel['Id'] ?? '');
+                        $target = ltrim(str_replace('\\', '/', (string)($rel['Target'] ?? '')), '/');
+                        $target = preg_replace('#^(\.\./|\./)+#', '', $target);
+                        if ($id !== '' && $target !== '') {
+                            $relTargets[$id] = str_starts_with($target, 'xl/') ? $target : ('xl/' . $target);
+                        }
+                    }
+                    if (isset($wbXml->sheets->sheet)) {
+                        foreach ($wbXml->sheets->sheet as $sheetNode) {
+                            $sheetTitle = (string)($sheetNode['name'] ?? '');
+                            $rAttrs = $sheetNode->attributes('http://schemas.openxmlformats.org/officeDocument/2006/relationships');
+                            $rId = (string)($rAttrs['id'] ?? '');
+                            if ($rId !== '' && isset($relTargets[$rId])) {
+                                $sheetEntries[] = [
+                                    'name' => $sheetTitle ?: basename($relTargets[$rId]),
+                                    'path' => $relTargets[$rId],
+                                ];
+                            }
+                        }
+                    }
+                }
+            }
+            if (empty($sheetEntries)) {
+                $paths = [];
+                foreach ($listNames() as $name) {
+                    if (preg_match('#^xl/worksheets/sheet\d+\.xml$#i', $name)) {
+                        $paths[] = $name;
+                    }
+                }
+                natsort($paths);
+                foreach ($paths as $idx => $p) {
+                    $sheetEntries[] = ['name' => 'Sheet ' . ($idx + 1), 'path' => $p];
+                }
+            }
+
+            $sheets = [];
+            $circularFormulas = [];
+
+            foreach ($sheetEntries as $entry) {
+                $wsContent = $getEntry($entry['path']);
+                if ($wsContent === null) {
+                    continue;
+                }
+                $wsXml = @simplexml_load_string($wsContent, 'SimpleXMLElement', LIBXML_NOCDATA);
+                if ($wsXml === false || !isset($wsXml->sheetData->row)) {
+                    continue;
+                }
+
+                $sheetName = $entry['name'];
+                $merges = [];
+                $maxMergeRow = 0;
+                $maxMergeCol = 0;
+                if (isset($wsXml->mergeCells->mergeCell)) {
+                    foreach ($wsXml->mergeCells->mergeCell as $mc) {
+                        $range = (string)($mc['ref'] ?? '');
+                        if (!preg_match('/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/i', $range, $mm)) {
+                            continue;
+                        }
+                        $sColIdx = $this->finalScheduleImportService->colLettersToIndex($mm[1]);
+                        $sRowIdx = max(0, ((int)$mm[2]) - 1);
+                        $eColIdx = min(79, $this->finalScheduleImportService->colLettersToIndex($mm[3]));
+                        $eRowIdx = min(2499, max(0, ((int)$mm[4]) - 1));
+                        if ($sRowIdx < 2500 && $sColIdx < 80) {
+                            $merges[] = [
+                                'range'     => $range,
+                                'start_row' => $sRowIdx,
+                                'start_col' => $sColIdx,
+                                'end_row'   => $eRowIdx,
+                                'end_col'   => $eColIdx,
+                            ];
+                            $maxMergeRow = max($maxMergeRow, $eRowIdx + 1);
+                            $maxMergeCol = max($maxMergeCol, $eColIdx + 1);
+                        }
+                    }
+                }
+
+                $rowsSparse = [];
+                $maxDataRow = 0;
+                $maxDataCol = $maxMergeCol;
+                $formulas = [];
+                $percentCellsByCol = [];
+                $percentCellsByRow = [];
+                $numericCountByCol = [];
+                $numericCountByRow = [];
+                $allPercentCoords = [];
+
+                foreach ($wsXml->sheetData->row as $rowNode) {
+                    $rIdx = isset($rowNode['r']) ? max(0, ((int)$rowNode['r']) - 1) : count($rowsSparse);
+                    if ($rIdx >= 2500) {
+                        break;
+                    }
+                    $cursor = 0;
+                    foreach ($rowNode->c as $cellNode) {
+                        $ref = (string)($cellNode['r'] ?? '');
+                        if ($ref !== '' && preg_match('/^([A-Z]+)(\d+)$/i', $ref, $cm)) {
+                            $cIdx = $this->finalScheduleImportService->colLettersToIndex($cm[1]);
+                            $coord = strtoupper($ref);
+                        } else {
+                            $cIdx = $cursor;
+                            $coord = $this->indexToColLetters($cIdx) . ($rIdx + 1);
+                        }
+                        $cursor = $cIdx + 1;
+                        if ($cIdx >= 80) {
+                            continue;
+                        }
+
+                        $formulaRaw = isset($cellNode->f) ? trim((string)$cellNode->f) : '';
+                        $formulaStr = $formulaRaw !== '' ? ('=' . $formulaRaw) : null;
+                        $isCircularSelf = false;
+                        if ($formulaStr !== null) {
+                            $formulas["{$rIdx}:{$cIdx}"] = $formulaStr;
+                            if (strtoupper(preg_replace('/\s+/', '', $formulaStr)) === '=' . strtoupper($coord)) {
+                                $isCircularSelf = true;
+                                $circularFormulas[] = [
+                                    'sheet'   => $sheetName,
+                                    'cell'    => $coord,
+                                    'formula' => $formulaStr,
+                                ];
+                            }
+                        }
+
+                        $type = (string)($cellNode['t'] ?? '');
+                        $rawV = isset($cellNode->v) ? (string)$cellNode->v : null;
+                        $val = null;
+                        if ($isCircularSelf) {
+                            $val = null;
+                        } elseif ($type === 's' && $rawV !== null && $rawV !== '') {
+                            $val = $sharedStrings[(int)$rawV] ?? '';
+                        } elseif ($type === 'inlineStr') {
+                            if (isset($cellNode->is->t)) {
+                                $val = (string)$cellNode->is->t;
+                            } elseif (isset($cellNode->is->r)) {
+                                $val = '';
+                                foreach ($cellNode->is->r as $run) {
+                                    $val .= (string)($run->t ?? '');
+                                }
+                            }
+                        } elseif ($type === 'b' && $rawV !== null) {
+                            $val = ($rawV === '1') ? 'TRUE' : 'FALSE';
+                        } elseif ($type === 'e') {
+                            $val = null;
+                        } elseif ($type === 'str') {
+                            $val = $rawV;
+                        } elseif ($rawV !== null && $rawV !== '') {
+                            if (is_numeric($rawV)) {
+                                $val = (str_contains($rawV, '.') || stripos($rawV, 'e') !== false)
+                                    ? (float)$rawV
+                                    : (int)$rawV;
+                            } else {
+                                $val = $rawV;
+                            }
+                        }
+
+                        $xfIdx = isset($cellNode['s']) ? (int)$cellNode['s'] : -1;
+                        $numFmt = ($xfIdx >= 0 && isset($xfFormats[$xfIdx])) ? $xfFormats[$xfIdx] : '';
+                        if (is_numeric($val) && $this->isDateNumberFormat($numFmt)) {
+                            $ymd = $this->excelSerialToYmd((float)$val);
+                            if ($ymd !== '') {
+                                $val = $ymd;
+                            }
+                        }
+
+                        if (is_numeric($val)) {
+                            $numericCountByCol[$cIdx] = ($numericCountByCol[$cIdx] ?? 0) + 1;
+                            $numericCountByRow[$rIdx] = ($numericCountByRow[$rIdx] ?? 0) + 1;
+                            if (str_contains($numFmt, '%')) {
+                                $percentCellsByCol[$cIdx] = ($percentCellsByCol[$cIdx] ?? 0) + 1;
+                                $percentCellsByRow[$rIdx] = ($percentCellsByRow[$rIdx] ?? 0) + 1;
+                                $allPercentCoords["{$rIdx}:{$cIdx}"] = true;
+                            }
+                        }
+
+                        if (($val !== null && $val !== '') || $formulaStr !== null) {
+                            $maxDataRow = max($maxDataRow, $rIdx + 1);
+                            $maxDataCol = max($maxDataCol, $cIdx + 1);
+                        }
+                        if (!isset($rowsSparse[$rIdx])) {
+                            $rowsSparse[$rIdx] = [];
+                        }
+                        $rowsSparse[$rIdx][$cIdx] = $val;
+                    }
+                }
+
+                $hRow = max($maxDataRow, $maxMergeRow);
+                $hCol = max(1, $maxDataCol);
+                if ($hRow < 2 && $hCol < 2) {
+                    continue;
+                }
+
+                foreach ($merges as &$mItem) {
+                    $mItem['end_row'] = min($hRow - 1, $mItem['end_row']);
+                    $mItem['end_col'] = min($hCol - 1, $mItem['end_col']);
+                }
+                unset($mItem);
+
+                $denseRows = [];
+                for ($rIdx = 0; $rIdx < $hRow; $rIdx++) {
+                    $rowArr = [];
+                    $srcRow = $rowsSparse[$rIdx] ?? [];
+                    for ($cIdx = 0; $cIdx < $hCol; $cIdx++) {
+                        $rowArr[] = $srcRow[$cIdx] ?? null;
+                    }
+                    $denseRows[] = $rowArr;
+                }
+
+                $pctMeta = $this->buildPercentMeta(
+                    $percentCellsByCol,
+                    $numericCountByCol,
+                    $percentCellsByRow,
+                    $numericCountByRow,
+                    $allPercentCoords
+                );
+
+                $sheets[] = [
+                    'name'                => $sheetName,
+                    'row_count'           => count($denseRows),
+                    'col_count'           => $hCol,
+                    'merges'              => $merges,
+                    'percent_cols'        => $pctMeta['percent_cols'],
+                    'percent_rows'        => $pctMeta['percent_rows'],
+                    'extra_percent_cells' => $pctMeta['extra_percent_cells'],
+                    'formula_count'       => count($formulas),
+                    'formulas'            => $formulas,
+                    'rows'                => $denseRows,
+                ];
+            }
+
+            return [
+                'sheets'            => $sheets,
+                'circular_formulas' => $circularFormulas,
+            ];
+        } finally {
+            if ($closer !== null) {
+                $closer();
+            }
+        }
     }
 
     /**

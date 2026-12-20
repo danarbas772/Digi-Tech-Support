@@ -69,6 +69,7 @@ class CutiFinalScheduleController extends Controller
             ->get()
             ->map(function (CutiFinalSchedule $item) {
                 $item->periode_label = (self::MONTH_NAMES_ID[$item->bulan] ?? $item->bulan) . ' ' . $item->tahun;
+                $item->has_file = (bool)($item->file_path && Storage::disk('public')->exists($item->file_path));
                 return $item;
             });
 
@@ -545,6 +546,9 @@ class CutiFinalScheduleController extends Controller
                 'layanan'               => $schedule->layanan,
                 'source_sheet'          => $schedule->source_sheet,
                 'original_filename'     => $schedule->original_filename,
+                'mime_type'             => $schedule->mime_type,
+                'file_size'             => (int)($schedule->file_size ?? 0),
+                'has_file'              => (bool)($schedule->file_path && Storage::disk('public')->exists($schedule->file_path)),
                 'imported_nakers_count' => $schedule->imported_nakers_count,
                 'change_summary'        => $schedule->change_summary ?? null,
                 'uploader_name'         => $schedule->uploader?->name ?? 'Desk Control',
@@ -597,8 +601,12 @@ class CutiFinalScheduleController extends Controller
         $fullPath = Storage::disk('public')->path($finalSchedule->file_path);
         $filename = str_replace('"', '', $finalSchedule->original_filename ?: 'jadwal-final.xlsx');
         $mimeType = $finalSchedule->mime_type ?: (@mime_content_type($fullPath) ?: 'application/octet-stream');
-        $isInline = str_ends_with(strtolower($filename), '.pdf')
-            || str_starts_with(strtolower($mimeType), 'image/');
+        $forceDownload = $request->boolean('download', false);
+        $isInline = !$forceDownload && (
+            $request->boolean('inline', false)
+            || str_ends_with(strtolower($filename), '.pdf')
+            || str_starts_with(strtolower($mimeType), 'image/')
+        );
 
         return response()->file($fullPath, [
             'Content-Type'        => $mimeType,

@@ -1758,7 +1758,8 @@ class CutiMonitoringTest extends TestCase
             'company_approved'    => false,
         ]);
 
-        $pdfFake = UploadedFile::fake()->createWithContent('jadwal-final-jan-2027.pdf', "%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF");
+        $pdfBytes = "%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF";
+        $pdfFake = UploadedFile::fake()->createWithContent('jadwal-final-jan-2027.pdf', $pdfBytes);
 
         // Agent tidak boleh upload atau hapus Jadwal Final (403)
         $this->actingAs($agent, 'sanctum')->post('/api/cuti/final-schedules', [
@@ -1789,15 +1790,24 @@ class CutiMonitoringTest extends TestCase
         $approvedReq->refresh();
         $this->assertTrue((bool)$approvedReq->company_approved);
 
-        // List & file stream tersedia
+        // List & file stream tersedia (inline preview maupun unduh asli persis byte-for-byte)
         $this->actingAs($dc, 'sanctum')
             ->getJson('/api/cuti/final-schedules?tahun=2027&bulan=1')
             ->assertStatus(200)
-            ->assertJsonCount(1, 'data');
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.has_file', true)
+            ->assertJsonPath('data.0.original_filename', 'jadwal-final-jan-2027.pdf');
 
-        $this->actingAs($dc, 'sanctum')
+        $inlineRes = $this->actingAs($dc, 'sanctum')
             ->get("/api/cuti/final-schedules/{$scheduleId}/file")
             ->assertStatus(200);
+        $this->assertStringContainsString('inline;', (string)$inlineRes->headers->get('Content-Disposition'));
+
+        $downloadRes = $this->actingAs($dc, 'sanctum')
+            ->get("/api/cuti/final-schedules/{$scheduleId}/file?download=1")
+            ->assertStatus(200);
+        $this->assertStringContainsString('attachment; filename="jadwal-final-jan-2027.pdf"', (string)$downloadRes->headers->get('Content-Disposition'));
+        $this->assertSame($pdfBytes, file_get_contents($downloadRes->getFile()->getPathname()));
 
         // Agent juga ditolak saat mencoba menghapus
         $this->actingAs($agent, 'sanctum')
@@ -3198,10 +3208,22 @@ class CutiMonitoringTest extends TestCase
                 \App\Models\CutiLabulEntry::where('labul_id', $labulId)->where('nama', 'ERY')->value('user_id')
             );
 
-            // Endpoint download file asli berhasil 200
+            // Riwayat log upload & endpoint download file asli berhasil 200 dengan binary identik tanpa mengubah format
             $this->actingAs($dc, 'sanctum')
+                ->getJson('/api/cuti/labul?tahun=2026')
+                ->assertStatus(200)
+                ->assertJsonPath('labuls.0.id', $labulId)
+                ->assertJsonPath('labuls.0.has_file', true)
+                ->assertJsonPath('labuls.0.original_filename', 'LABUL_ICONNET_NOVEMBER_2026_SITE_SEMARANG.xlsx');
+
+            $labulFileRes = $this->actingAs($dc, 'sanctum')
                 ->get("/api/cuti/labul/{$labulId}/file")
                 ->assertStatus(200);
+            $this->assertStringContainsString(
+                'attachment; filename="LABUL_ICONNET_NOVEMBER_2026_SITE_SEMARANG.xlsx"',
+                (string)$labulFileRes->headers->get('Content-Disposition')
+            );
+            $this->assertSame(hash_file('sha256', $tmpXlsx), hash_file('sha256', $labulFileRes->getFile()->getPathname()));
 
             // Fauzi (Tanpa Cuti 100% meski Dengan Cuti 90.91%) bisa mengajukan CUTI_TAHUNAN; Ery (95.45%) terblokir
             $fauziReqRes = $this->actingAs($fauzi, 'sanctum')->postJson('/api/cuti/requests', [
@@ -3282,6 +3304,38 @@ class CutiMonitoringTest extends TestCase
                 'total_days'      => 1,
                 'alasan'          => 'Masih terblokir oleh Labul Nov 2026 meski Feb 2027 sudah 100%',
             ])->assertStatus(422);
+
+            // Reader pure-PHP native (tanpa PhpSpreadsheet) harus mengekstrak merges, percent_cols, formulas & circular formulas secara setara
+            $labulSvc = app(\App\Services\LabulImportService::class);
+            $nativeParsed = $labulSvc->readLabulWorkbook($tmpXlsx, 'xlsx', true);
+            $this->assertCount(4, $nativeParsed['sheets']);
+            $this->assertNotEmpty($nativeParsed['circular_formulas']);
+            $nativeMain = collect($nativeParsed['sheets'])->keyBy('name')['LABUL ICONNET'];
+            $this->assertNotEmpty($nativeMain['merges']);
+            $this->assertSame([13, 14, 15], $nativeMain['percent_cols']);
+            $this->assertSame(4, (int)$nativeMain['formula_count']);
+            $this->assertIsFloat($nativeMain['rows'][5][13]);
+
+            // Self-healing: jika DB memiliki sheets_data lama tanpa metadata (merges/percent_cols/formula_count kosong), endpoint /show memulihkannya otomatis
+            $labulRecord = \App\Models\CutiLabul::findOrFail($labulId);
+            $staleSheets = array_map(function ($sh) {
+                $sh['merges'] = [];
+                $sh['percent_cols'] = [];
+                $sh['percent_rows'] = [];
+                $sh['formula_count'] = 0;
+                $sh['formulas'] = [];
+                return $sh;
+            }, $labulRecord->sheets_data);
+            $labulRecord->sheets_data = $staleSheets;
+            $labulRecord->save();
+
+            $healedShow = $this->actingAs($dc, 'sanctum')
+                ->getJson("/api/cuti/labul/{$labulId}")
+                ->assertStatus(200);
+            $healedMain = collect($healedShow->json('sheets'))->keyBy('name')['LABUL ICONNET'];
+            $this->assertNotEmpty($healedMain['merges']);
+            $this->assertSame([13, 14, 15], $healedMain['percent_cols']);
+            $this->assertSame(4, (int)$healedMain['formula_count']);
         } finally {
             @unlink($tmpXlsx);
             if (isset($tmpStoreXlsx) && is_file($tmpStoreXlsx)) {

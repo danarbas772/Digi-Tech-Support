@@ -1397,45 +1397,60 @@ class FinalScheduleImportService
     }
 
     /**
+     * Buka arsip .xlsx memakai ZipArchive atau fallback Pure-PHP ZIP.
+     *
+     * @return array{get: \Closure(string): ?string, list: \Closure(): array<int, string>, close: ?\Closure(): void}
+     */
+    public function openXlsxZipReader(string $filePath, bool $forcePurePhpZip = false): array
+    {
+        if (!$forcePurePhpZip && class_exists(\ZipArchive::class)) {
+            $za = new \ZipArchive();
+            if ($za->open($filePath) !== true) {
+                throw new \RuntimeException('File .xlsx tidak dapat dibuka sebagai arsip ZIP yang valid.');
+            }
+            return [
+                'get' => function (string $name) use ($za): ?string {
+                    $content = $za->getFromName($name);
+                    if ($content !== false) {
+                        return $content;
+                    }
+                    $idx = $za->locateName($name, \ZipArchive::FL_NOCASE);
+                    if ($idx !== false) {
+                        $c2 = $za->getFromIndex($idx);
+                        return $c2 !== false ? $c2 : null;
+                    }
+                    return null;
+                },
+                'list' => function () use ($za): array {
+                    $names = [];
+                    for ($i = 0; $i < $za->numFiles; $i++) {
+                        $names[] = (string)$za->getNameIndex($i);
+                    }
+                    return $names;
+                },
+                'close' => fn() => $za->close(),
+            ];
+        }
+
+        $pure = $this->openPurePhpZipArchive($filePath);
+        return [
+            'get'   => $pure['get'],
+            'list'  => $pure['list'],
+            'close' => null,
+        ];
+    }
+
+    /**
      * Reader .xlsx native berbasis ZipArchive + SimpleXML, dengan fallback Pure-PHP ZIP (PKZIP + gzinflate) bila ekstensi php-zip tidak terpasang.
      *
      * @return array<int, array{name: string, rows: array<int, array<int, mixed>>}>
      */
     public function readXlsxSheetsNative(string $filePath, bool $forcePurePhpZip = false): array
     {
-        $zip = null;
-        $closer = null;
-
-        if (!$forcePurePhpZip && class_exists(\ZipArchive::class)) {
-            $za = new \ZipArchive();
-            if ($za->open($filePath) !== true) {
-                throw new \RuntimeException('File .xlsx tidak dapat dibuka sebagai arsip ZIP yang valid.');
-            }
-            $getEntry = function (string $name) use ($za): ?string {
-                $content = $za->getFromName($name);
-                if ($content !== false) {
-                    return $content;
-                }
-                $idx = $za->locateName($name, \ZipArchive::FL_NOCASE);
-                if ($idx !== false) {
-                    $c2 = $za->getFromIndex($idx);
-                    return $c2 !== false ? $c2 : null;
-                }
-                return null;
-            };
-            $listNames = function () use ($za): array {
-                $names = [];
-                for ($i = 0; $i < $za->numFiles; $i++) {
-                    $names[] = (string)$za->getNameIndex($i);
-                }
-                return $names;
-            };
-            $closer = fn() => $za->close();
-        } else {
-            $pure = $this->openPurePhpZipArchive($filePath);
-            $getEntry = $pure['get'];
-            $listNames = $pure['list'];
-        }
+        $reader = $this->openXlsxZipReader($filePath, $forcePurePhpZip);
+        $getEntry = $reader['get'];
+        $listNames = $reader['list'];
+        $closer = $reader['close'];
 
         try {
             // 1. Baca Shared Strings
@@ -1706,7 +1721,7 @@ class FinalScheduleImportService
         ];
     }
 
-    private function excelColLettersToIndex(string $letters): int
+    public function colLettersToIndex(string $letters): int
     {
         $letters = strtoupper($letters);
         $num = 0;
@@ -1715,6 +1730,11 @@ class FinalScheduleImportService
             $num = $num * 26 + (ord($letters[$i]) - ord('A') + 1);
         }
         return max(0, $num - 1);
+    }
+
+    private function excelColLettersToIndex(string $letters): int
+    {
+        return $this->colLettersToIndex($letters);
     }
 
     /**
