@@ -70,9 +70,16 @@ class LabulImportService
             return $this->readLabulWorkbookNative($filePath);
         }
 
-        $reader = IOFactory::createReaderForFile($filePath);
-        $reader->setReadDataOnly(false);
-        $spreadsheet = $reader->load($filePath);
+        try {
+            $reader = IOFactory::createReaderForFile($filePath);
+            $reader->setReadDataOnly(false);
+            $spreadsheet = $reader->load($filePath);
+        } catch (\Throwable $e) {
+            if ($ext !== 'xls') {
+                return $this->readLabulWorkbookNative($filePath);
+            }
+            throw $e;
+        }
 
         $sheets = [];
         $circularFormulas = [];
