@@ -56,7 +56,7 @@ function toggleFullscreen() {
 
 function handleLoginNavigation() {
   if (auth.isAuthenticated) {
-    if (auth.hasRole('Agent')) {
+    if (auth.hasRole('Agent') || auth.hasRole('Management') || auth.hasRole('Non-CSO')) {
       router.push({ name: 'agent-dashboard' });
     } else if (auth.hasRole('TS')) {
       router.push({ name: 'gangguan-list' });

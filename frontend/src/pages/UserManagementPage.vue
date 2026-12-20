@@ -57,6 +57,8 @@ async function openUserHistoryModal(user) {
 const previewDcCount             = ref(0);
 const previewAgentCount          = ref(0);
 const previewSpvCount            = ref(0);
+const previewManagementCount     = ref(0);
+const previewNonCsoCount         = ref(0);
 const previewSearch              = ref('');
 const previewFilterLayanan       = ref('');
 const previewFilterRole          = ref('');
@@ -90,7 +92,7 @@ const previewAvailableRoles = computed(() => {
     const role = (r.role || 'Agent').trim();
     map[role] = (map[role] || 0) + 1;
   }
-  const order = ['Admin', 'SPV', 'DC', 'TS', 'Agent'];
+  const order = ['Admin', 'SPV', 'DC', 'Management', 'TS', 'Agent', 'Non-CSO'];
   const keys = [...order.filter(k => map[k]), ...Object.keys(map).filter(k => !order.includes(k)).sort()];
   return keys.map(name => ({
     name,
@@ -233,6 +235,8 @@ function inferRoleFromLayanan(jabatan) {
   ) {
     return 'SPV';
   }
+  if (upper.startsWith('NON CSO')) return 'Management';
+  if (upper.includes('PRAMULAYAN') || upper.includes('SECURITY')) return 'Non-CSO';
   return 'Agent';
 }
 
@@ -434,7 +438,7 @@ const availableRoles = computed(() => {
       }
     }
   }
-  const baseRoles = ['Admin', 'SPV', 'DC', 'TS', 'Agent'];
+  const baseRoles = ['Admin', 'SPV', 'DC', 'Management', 'TS', 'Agent', 'Non-CSO'];
   const extraRoles = Object.keys(map)
     .filter(name => !baseRoles.some(b => b.toLowerCase() === name.toLowerCase()))
     .sort();
@@ -551,6 +555,8 @@ function applyPreviewResponse(data) {
   previewDcCount.value             = data.dc_count || 0;
   previewAgentCount.value          = data.agent_count || 0;
   previewSpvCount.value            = data.spv_count || 0;
+  previewManagementCount.value     = data.management_count || 0;
+  previewNonCsoCount.value         = data.non_cso_count || 0;
   previewPage.value          = 1;
   previewSearch.value        = '';
   previewFilterLayanan.value = '';
@@ -835,7 +841,7 @@ async function deleteUser(user) {
                 <span v-if="previewRoleChangedCount > 0" style="background:#fef3c7; color:#92400e; padding:2px 8px; border-radius:6px; font-weight:700;">⚡ {{ previewRoleChangedCount }} Assesment Role</span>
                 <span v-if="previewResignCount > 0" style="background:#fef2f2; color:#b91c1c; padding:2px 8px; border-radius:6px; font-weight:700;">🚫 {{ previewResignCount }} Resign</span>
                 <span v-if="previewSpvCount > 0" style="background:#f3e8ff; color:#6b21a8; padding:2px 8px; border-radius:6px; font-weight:700;">🛡️ {{ previewSpvCount }} SPV</span>
-                <span style="background:#e0e7ff; color:#3730a3; padding:2px 8px; border-radius:6px; font-weight:700;"><span v-if="previewDcCount > 0">{{ previewDcCount }} DC · </span>{{ previewTsCount }} TS · {{ previewAgentCount }} Agent</span>
+                <span style="background:#e0e7ff; color:#3730a3; padding:2px 8px; border-radius:6px; font-weight:700;"><span v-if="previewDcCount > 0">{{ previewDcCount }} DC · </span><span v-if="previewManagementCount > 0">{{ previewManagementCount }} Management · </span>{{ previewTsCount }} TS · {{ previewAgentCount }} Agent<span v-if="previewNonCsoCount > 0"> · {{ previewNonCsoCount }} Non-CSO</span></span>
               </div>
             </div>
             <button @click="showPreviewModal = false" style="background:none; border:none; cursor:pointer; font-size:1.4rem; color:#94a3b8; line-height:1;">&times;</button>
@@ -921,7 +927,7 @@ async function deleteUser(user) {
                     <code style="background:#f1f5f9; padding:2px 7px; border-radius:5px; font-weight:600; color:#2563eb;">{{ displayAccount(row.email) }}</code>
                   </td>
                   <td style="padding:8px 12px;">
-                    <span class="role-chip" :class="(row.role || 'agent').toLowerCase()">
+                    <span class="role-chip" :class="(row.role || 'agent').toLowerCase().replace(/[^a-z0-9]/g, '')">
                       {{ row.role || 'Agent' }}
                     </span>
                   </td>
@@ -1053,7 +1059,9 @@ async function deleteUser(user) {
               <div class="um-field">
                 <label class="um-label">Role *</label>
                 <select v-model="userForm.role" class="um-input">
-                  <option value="Agent">Agent</option>
+                  <option value="Agent">Agent (CSO)</option>
+                  <option value="Management">Management</option>
+                  <option value="Non-CSO">Non-CSO</option>
                   <option value="TS">TS</option>
                   <option value="DC">DC</option>
                   <option value="SPV">SPV</option>
@@ -1376,7 +1384,7 @@ async function deleteUser(user) {
                 <code class="account-code-pill" :title="displayAccount(user.email)">{{ displayAccount(user.email) }}</code>
               </td>
               <td class="utd utd-center">
-                <span v-for="r in user.roles" :key="r.id" class="role-chip" :class="r.name.toLowerCase()">
+                <span v-for="r in user.roles" :key="r.id" class="role-chip" :class="r.name.toLowerCase().replace(/[^a-z0-9]/g, '')">
                   {{ r.name }}
                 </span>
                 <span v-if="!user.roles?.length" class="role-chip default">Tanpa Role</span>
@@ -1434,7 +1442,7 @@ async function deleteUser(user) {
         class="mob-user-card"
         v-else
       >
-        <div class="mob-user-avatar" :class="'avatar-' + (getPrimaryRole(user) || 'default').toLowerCase()">
+        <div class="mob-user-avatar" :class="'avatar-' + (getPrimaryRole(user) || 'default').toLowerCase().replace(/[^a-z0-9]/g, '')">
           {{ user.name ? user.name.charAt(0).toUpperCase() : 'U' }}
         </div>
         <div class="mob-user-content">
@@ -1473,7 +1481,7 @@ async function deleteUser(user) {
           </div>
 
           <div class="mob-user-roles">
-            <span v-for="r in user.roles" :key="r.id" class="role-chip" :class="r.name.toLowerCase()">
+            <span v-for="r in user.roles" :key="r.id" class="role-chip" :class="r.name.toLowerCase().replace(/[^a-z0-9]/g, '')">
               {{ r.name }}
             </span>
             <span v-if="!user.roles?.length" class="role-chip default">Tanpa Role</span>
@@ -1877,12 +1885,14 @@ async function deleteUser(user) {
   background: #94a3b8;
   flex-shrink: 0;
 }
-.role-filter-pill.pill-admin .role-pill-dot { background: #ef4444; }
-.role-filter-pill.pill-spv .role-pill-dot   { background: #a855f7; }
-.role-filter-pill.pill-dc .role-pill-dot    { background: #4f46e5; }
-.role-filter-pill.pill-ts .role-pill-dot    { background: #2563eb; }
-.role-filter-pill.pill-agent .role-pill-dot { background: #10b981; }
-.role-filter-pill.pill-none .role-pill-dot  { background: #64748b; }
+.role-filter-pill.pill-admin .role-pill-dot      { background: #ef4444; }
+.role-filter-pill.pill-spv .role-pill-dot        { background: #a855f7; }
+.role-filter-pill.pill-dc .role-pill-dot         { background: #4f46e5; }
+.role-filter-pill.pill-management .role-pill-dot { background: #d97706; }
+.role-filter-pill.pill-ts .role-pill-dot         { background: #2563eb; }
+.role-filter-pill.pill-agent .role-pill-dot      { background: #10b981; }
+.role-filter-pill.pill-noncso .role-pill-dot     { background: #0891b2; }
+.role-filter-pill.pill-none .role-pill-dot       { background: #64748b; }
 
 .role-pill-count {
   font-size: 0.71rem;
@@ -1919,6 +1929,11 @@ async function deleteUser(user) {
   border-color: #4338ca;
   box-shadow: 0 2px 6px rgba(67, 56, 202, 0.24);
 }
+.role-filter-pill.pill-management.active {
+  background: #d97706;
+  border-color: #d97706;
+  box-shadow: 0 2px 6px rgba(217, 119, 6, 0.24);
+}
 .role-filter-pill.pill-ts.active {
   background: #2563eb;
   border-color: #2563eb;
@@ -1928,6 +1943,11 @@ async function deleteUser(user) {
   background: #059669;
   border-color: #059669;
   box-shadow: 0 2px 6px rgba(5, 150, 105, 0.24);
+}
+.role-filter-pill.pill-noncso.active {
+  background: #0e7490;
+  border-color: #0e7490;
+  box-shadow: 0 2px 6px rgba(14, 116, 144, 0.24);
 }
 .role-filter-pill.active .role-pill-dot {
   background: #ffffff;
@@ -2202,8 +2222,10 @@ async function deleteUser(user) {
 .role-chip.admin { background: #fef2f2; color: #dc2626; border: 1px solid #fecaca; }
 .role-chip.spv { background: #fdf4ff; color: #9333ea; border: 1px solid #f5d0fe; }
 .role-chip.dc { background: #e0e7ff; color: #3730a3; border: 1px solid #c7d2fe; }
+.role-chip.management { background: #fffbeb; color: #b45309; border: 1px solid #fde68a; }
 .role-chip.ts { background: #eff6ff; color: #2563eb; border: 1px solid #bfdbfe; }
 .role-chip.agent { background: #ecfdf5; color: #059669; border: 1px solid #a7f3d0; }
+.role-chip.noncso { background: #ecfeff; color: #0e7490; border: 1px solid #a5f3fc; }
 .role-chip.default { background: #f1f5f9; color: #475569; border: 1px solid #e2e8f0; }
 
 .um-table-actions {
@@ -2503,11 +2525,13 @@ async function deleteUser(user) {
     justify-content: center;
     flex-shrink: 0;
   }
-  .mob-user-avatar.avatar-admin { background: linear-gradient(135deg, #ef4444, #b91c1c); }
-  .mob-user-avatar.avatar-spv   { background: linear-gradient(135deg, #a855f7, #7e22ce); }
-  .mob-user-avatar.avatar-dc    { background: linear-gradient(135deg, #6366f1, #3730a3); }
-  .mob-user-avatar.avatar-ts    { background: linear-gradient(135deg, #3b82f6, #1d4ed8); }
-  .mob-user-avatar.avatar-agent { background: linear-gradient(135deg, #10b981, #047857); }
+  .mob-user-avatar.avatar-admin      { background: linear-gradient(135deg, #ef4444, #b91c1c); }
+  .mob-user-avatar.avatar-spv        { background: linear-gradient(135deg, #a855f7, #7e22ce); }
+  .mob-user-avatar.avatar-dc         { background: linear-gradient(135deg, #6366f1, #3730a3); }
+  .mob-user-avatar.avatar-management { background: linear-gradient(135deg, #f59e0b, #b45309); }
+  .mob-user-avatar.avatar-ts         { background: linear-gradient(135deg, #3b82f6, #1d4ed8); }
+  .mob-user-avatar.avatar-agent      { background: linear-gradient(135deg, #10b981, #047857); }
+  .mob-user-avatar.avatar-noncso     { background: linear-gradient(135deg, #06b6d4, #0e7490); }
   .mob-user-content {
     flex: 1;
     min-width: 0;

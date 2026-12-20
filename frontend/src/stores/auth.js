@@ -81,6 +81,8 @@ export function formatUserRoleLabel(user, primaryRole = '') {
     case 'TS': return 'Technical Support';
     case 'SPV': return 'Supervisor';
     case 'Admin': return 'Administrator';
+    case 'Management': return 'Management';
+    case 'Non-CSO': return 'Non-CSO';
     case 'Agent': return 'Agent';
     default: return role || 'User';
   }

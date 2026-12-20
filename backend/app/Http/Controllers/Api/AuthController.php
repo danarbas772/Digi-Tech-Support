@@ -177,7 +177,15 @@ class AuthController extends Controller
     {
         $user = $request->user();
 
-        abort_unless($user?->hasRole('Agent'), 403, 'Anda tidak memiliki akses ke dashboard ini.');
+        abort_unless($user?->hasAnyRole(['Agent', 'Management', 'Non-CSO']), 403, 'Anda tidak memiliki akses ke dashboard ini.');
+
+        if (!$user->hasRole('Agent')) {
+            return response()->json([
+                'total_reports'  => 0,
+                'latest_status'  => null,
+                'latest_reports' => [],
+            ]);
+        }
 
         $latestReports = Gangguan::query()
             ->where(function ($q) use ($user) {

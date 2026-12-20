@@ -3132,7 +3132,7 @@ onUnmounted(() => {
       <span>{{ successMsg }}</span>
       <RouterLink
         v-if="!isDcOrAdmin"
-        :to="auth.hasRole('Agent') ? '/agent-dashboard' : '/dashboard'"
+        :to="(auth.hasRole('Agent') || auth.hasRole('Management') || auth.hasRole('Non-CSO')) ? '/agent-dashboard' : '/dashboard'"
         class="alert-dash-link"
       >
         Lihat Saldo &amp; Jadwal di Dashboard &rarr;

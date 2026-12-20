@@ -24,11 +24,11 @@ const routes = [
   { path: '/clock', alias: ['/jam'], name: 'clock', component: ClockLandingPage, meta: { public: true } },
   { path: '/login', name: 'login', component: LoginPage, meta: { guestOnly: true } },
   { path: '/dashboard', name: 'dashboard', component: DashboardPage, meta: { roles: ['Admin', 'SPV', 'TS', 'DC'] } },
-  { path: '/digi-dc', name: 'digi-dc', component: DigiDcPage, meta: { roles: ['Admin', 'SPV', 'DC', 'TS', 'Agent'] } },
+  { path: '/digi-dc', name: 'digi-dc', component: DigiDcPage, meta: { roles: ['Admin', 'SPV', 'DC', 'TS', 'Agent', 'Management', 'Non-CSO'] } },
   { path: '/profil-ts', name: 'profil-ts', component: TsProfilePage, meta: { roles: ['TS', 'Admin', 'SPV'] } },
-  { path: '/agent-dashboard', name: 'agent-dashboard', component: AgentDashboardPage, meta: { roles: ['Agent'] } },
-  { path: '/agent/templates', alias: '/templates', name: 'agent-templates', component: AgentTemplatesPage, meta: { roles: ['Agent'] } },
-  { path: '/agent/shortcuts', alias: ['/agent/link-eskalasi', '/shortcuts'], name: 'agent-shortcuts', component: AgentShortcutsPage, meta: { roles: ['Agent'] } },
+  { path: '/agent-dashboard', name: 'agent-dashboard', component: AgentDashboardPage, meta: { roles: ['Agent', 'Management', 'Non-CSO'] } },
+  { path: '/agent/templates', alias: '/templates', name: 'agent-templates', component: AgentTemplatesPage, meta: { roles: ['Agent', 'Management', 'Non-CSO'] } },
+  { path: '/agent/shortcuts', alias: ['/agent/link-eskalasi', '/shortcuts'], name: 'agent-shortcuts', component: AgentShortcutsPage, meta: { roles: ['Agent', 'Management', 'Non-CSO'] } },
   { path: '/agent/laporan/:id', name: 'agent-laporan-detail', component: AgentLaporanDetailPage, meta: { roles: ['Agent'] } },
   { path: '/gangguan', name: 'gangguan-list', component: GangguanListPage, meta: { roles: ['Admin', 'SPV', 'TS', 'DC'] } },
   { path: '/gangguan/create', name: 'gangguan-create', component: GangguanCreatePage, meta: { roles: ['Agent', 'TS', 'Admin', 'SPV', 'DC'] } },
@@ -53,7 +53,7 @@ router.beforeEach((to) => {
   if (to.meta.public) {
     // Jika akses ke root '/' dan user sudah login, langsung arahkan ke dashboard
     if (to.path === '/' && auth.isAuthenticated) {
-      if (auth.hasRole('Agent')) return { name: 'agent-dashboard' };
+      if (auth.hasRole('Agent') || auth.hasRole('Management') || auth.hasRole('Non-CSO')) return { name: 'agent-dashboard' };
       if (auth.hasRole('DC')) return { name: 'digi-dc' };
       if (auth.hasRole('TS')) return { name: 'gangguan-list' };
       return { name: 'dashboard' };
@@ -68,7 +68,7 @@ router.beforeEach((to) => {
 
   // Jika sudah login dan membuka halaman khusus guest (seperti /login)
   if (auth.isAuthenticated && (to.meta.guest || to.meta.guestOnly)) {
-    if (auth.hasRole('Agent')) return { name: 'agent-dashboard' };
+    if (auth.hasRole('Agent') || auth.hasRole('Management') || auth.hasRole('Non-CSO')) return { name: 'agent-dashboard' };
     if (auth.hasRole('DC')) return { name: 'digi-dc' };
     if (auth.hasRole('TS')) return { name: 'gangguan-list' };
     return { name: 'dashboard' };
@@ -80,7 +80,7 @@ router.beforeEach((to) => {
     const canAccess = allowedRoles.some((role) => auth.hasRole(role));
 
     if (!canAccess) {
-      if (auth.hasRole('Agent')) {
+      if (auth.hasRole('Agent') || auth.hasRole('Management') || auth.hasRole('Non-CSO')) {
         return { name: 'agent-dashboard' };
       }
 

@@ -20,8 +20,10 @@ class DeskControlTest extends TestCase
         Role::firstOrCreate(['name' => 'Admin', 'guard_name' => 'sanctum']);
         Role::firstOrCreate(['name' => 'SPV', 'guard_name' => 'sanctum']);
         Role::firstOrCreate(['name' => 'DC', 'guard_name' => 'sanctum']);
+        Role::firstOrCreate(['name' => 'Management', 'guard_name' => 'sanctum']);
         Role::firstOrCreate(['name' => 'TS', 'guard_name' => 'sanctum']);
         Role::firstOrCreate(['name' => 'Agent', 'guard_name' => 'sanctum']);
+        Role::firstOrCreate(['name' => 'Non-CSO', 'guard_name' => 'sanctum']);
     }
 
     public function test_dc_role_can_access_dc_overview(): void
@@ -323,24 +325,34 @@ class DeskControlTest extends TestCase
             . "FANNY ALDIAN PUTRA,PRIA,NON CSO - KOORDINATOR QUALITY ASSURANCE\r\n"
             . "ADELLA SUVY FAHRIYATUL,WANITA,NON CSO - MIDDLE MANAGEMENT QUALITY ASSURANCE\r\n"
             . "AGUNG FAUZI BACHTIAR,PRIA,NON CSO - MIDDLE MANAGEMENT TEAM LEADER\r\n"
+            . "ADMIN SITE TESTER,PRIA,NON CSO - ADMIN SITE\r\n"
+            . "PRAMULAYAN TESTER,PRIA,PRAMULAYAN\r\n"
+            . "SECURITY TESTER,PRIA,SECURITY\r\n"
+            . "CSO AGENT TESTER,PRIA,CSO INBOUND\r\n"
             . "DESK CONTROL TESTER,PRIA,NON CSO - MIDDLE MANAGEMENT DESK CONTROL\r\n";
 
         $csvUpload = UploadedFile::fake()->createWithContent('management_roles.csv', $csvBody);
 
         $previewRes = $this->actingAs($admin, 'sanctum')->post('/api/users/import/preview', ['file' => $csvUpload], ['Accept' => 'application/json']);
         $previewRes->assertStatus(200)
-            ->assertJsonPath('total', 6)
+            ->assertJsonPath('total', 10)
             ->assertJsonPath('spv_count', 3)
+            ->assertJsonPath('management_count', 3)
+            ->assertJsonPath('non_cso_count', 2)
             ->assertJsonPath('dc_count', 1)
-            ->assertJsonPath('agent_count', 2)
+            ->assertJsonPath('agent_count', 1)
             ->assertJsonPath('data.0.role', 'SPV')
             ->assertJsonPath('data.1.role', 'SPV')
             ->assertJsonPath('data.2.role', 'SPV')
-            ->assertJsonPath('data.3.role', 'Agent')
-            ->assertJsonPath('data.4.role', 'Agent')
-            ->assertJsonPath('data.5.role', 'DC');
+            ->assertJsonPath('data.3.role', 'Management')
+            ->assertJsonPath('data.4.role', 'Management')
+            ->assertJsonPath('data.5.role', 'Management')
+            ->assertJsonPath('data.6.role', 'Non-CSO')
+            ->assertJsonPath('data.7.role', 'Non-CSO')
+            ->assertJsonPath('data.8.role', 'Agent')
+            ->assertJsonPath('data.9.role', 'DC');
 
-        // Import dan pastikan role tersimpan sebagai SPV di database
+        // Import dan pastikan masing-masing role tersimpan tepat di database
         $importPayload = array_map(fn($r) => [
             'name'    => $r['name'],
             'email'   => $r['email'],
@@ -356,11 +368,20 @@ class DeskControlTest extends TestCase
             $u = User::where('email', $spvEmail)->firstOrFail();
             $this->assertTrue($u->hasRole('SPV'), "Expected {$spvEmail} to have role SPV");
         }
-        $this->assertTrue(User::where('email', 'adella.fahriyatul@ts.internal')->firstOrFail()->hasRole('Agent'));
-        $this->assertTrue(User::where('email', 'agung.bachtiar@ts.internal')->firstOrFail()->hasRole('Agent'));
+        $mgmtUser = User::where('email', 'adella.fahriyatul@ts.internal')->firstOrFail();
+        $this->assertTrue($mgmtUser->hasRole('Management'));
+        $this->assertTrue(User::where('email', 'agung.bachtiar@ts.internal')->firstOrFail()->hasRole('Management'));
+        $this->assertTrue(User::where('email', 'admin.tester@ts.internal')->firstOrFail()->hasRole('Management'));
+
+        $nonCsoUser = User::where('email', 'security.tester@ts.internal')->firstOrFail();
+        $this->assertTrue($nonCsoUser->hasRole('Non-CSO'));
+        $this->assertTrue(User::where('email', 'pramulayan.tester@ts.internal')->firstOrFail()->hasRole('Non-CSO'));
+
+        $csoAgent = User::where('email', 'cso.tester@ts.internal')->firstOrFail();
+        $this->assertTrue($csoAgent->hasRole('Agent'));
         $this->assertTrue(User::where('email', 'desk.tester@ts.internal')->firstOrFail()->hasRole('DC'));
 
-        // Pembuatan user satuan via POST /api/users tanpa field role juga harus otomatis memetakan SPV
+        // Pembuatan user satuan via POST /api/users tanpa field role juga harus otomatis memetakan SPV / Management / Non-CSO
         $this->actingAs($admin, 'sanctum')->postJson('/api/users', [
             'name'     => 'New Koord QA',
             'email'    => 'new.koordqa@ts.internal',
@@ -369,5 +390,25 @@ class DeskControlTest extends TestCase
         ])->assertStatus(201);
 
         $this->assertTrue(User::where('email', 'new.koordqa@ts.internal')->firstOrFail()->hasRole('SPV'));
+
+        // Verifikasi akses Management & Non-CSO: sama dengan Agent (dashboard, cuti, template, shortcut), KECUALI tambah gangguan ditolak (403)
+        foreach ([$mgmtUser, $nonCsoUser] as $nonAgentUser) {
+            $this->actingAs($nonAgentUser, 'sanctum')->getJson('/api/agent/dashboard')->assertStatus(200);
+            $this->actingAs($nonAgentUser, 'sanctum')->getJson('/api/operational-templates')->assertStatus(200);
+            $this->actingAs($nonAgentUser, 'sanctum')->getJson('/api/agent-shortcuts')->assertStatus(200);
+            $this->actingAs($nonAgentUser, 'sanctum')->getJson('/api/cuti/rekap')->assertStatus(200);
+            $this->actingAs($nonAgentUser, 'sanctum')->postJson('/api/gangguan', [
+                'cubicle'    => 'A1',
+                'agent_name' => $nonAgentUser->name,
+                'problem'    => 'Test blocked',
+            ])->assertStatus(403);
+        }
+
+        // Agent CSO tetap bisa melaporkan gangguan
+        $this->actingAs($csoAgent, 'sanctum')->postJson('/api/gangguan', [
+            'cubicle'    => 'A1',
+            'agent_name' => $csoAgent->name,
+            'problem'    => 'Headset bermasalah',
+        ])->assertStatus(201);
     }
 }

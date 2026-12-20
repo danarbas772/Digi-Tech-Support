@@ -88,13 +88,20 @@ function formatDateTime(value) {
   });
 }
 
+const canReportGangguan = computed(() => auth.hasRole('Agent'));
+const dutyBadgeLabel = computed(() => {
+  if (auth.hasRole('Agent')) return 'Agent On Duty';
+  if (auth.hasRole('Management')) return 'Management On Duty';
+  return 'Non-CSO On Duty';
+});
+
 onMounted(async () => {
   loading.value = true;
   myHistoryLoading.value = true;
 
   try {
     const [dashRes, histRes] = await Promise.allSettled([
-      api.get('/agent/dashboard'),
+      canReportGangguan.value ? api.get('/agent/dashboard') : Promise.resolve({ data: { total_reports: 0, latest_status: null, latest_reports: [] } }),
       api.get('/cuti/naker-history'),
     ]);
     if (dashRes.status === 'fulfilled') {
@@ -122,7 +129,7 @@ onMounted(async () => {
         <div class="agent-meta-badges">
           <div class="agent-badge-pill">
             <span class="pulse-indicator"></span>
-            <span>Agent On Duty</span>
+            <span>{{ dutyBadgeLabel }}</span>
           </div>
           <span v-if="auth.accountName" class="agent-account-badge">
             SIP: <code>{{ auth.accountName }}</code>
@@ -329,8 +336,8 @@ onMounted(async () => {
       />
     </article>
 
-    <!-- Riwayat Laporan Terakhir -->
-    <article class="card history-section-card" style="grid-column: 1 / -1;">
+    <!-- Riwayat Laporan Terakhir (khusus Agent CSO) -->
+    <article v-if="canReportGangguan" class="card history-section-card" style="grid-column: 1 / -1;">
       <div class="history-header-row">
         <div>
           <h3 class="history-title">Riwayat Laporan Terakhir</h3>

@@ -26,10 +26,13 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::delete('/agent-shortcuts/{agentShortcut}', [\App\Http\Controllers\Api\AgentShortcutController::class, 'destroy']);
 
     Route::middleware('role:Agent,sanctum')->group(function () {
-        Route::get('/agent/dashboard', [AuthController::class, 'agentDashboard']);
         Route::get('/agent/laporan/{gangguan}', [GangguanController::class, 'showForAgent']);
+    });
 
-        // Operational Templates (Khusus Role Agent)
+    Route::middleware('role:Agent|Management|Non-CSO,sanctum')->group(function () {
+        Route::get('/agent/dashboard', [AuthController::class, 'agentDashboard']);
+
+        // Operational Templates (Agent, Management & Non-CSO)
         Route::get('/operational-templates', [\App\Http\Controllers\Api\OperationalTemplateController::class, 'index']);
         Route::post('/operational-templates', [\App\Http\Controllers\Api\OperationalTemplateController::class, 'store']);
         Route::get('/operational-templates/{operationalTemplate}', [\App\Http\Controllers\Api\OperationalTemplateController::class, 'show']);
@@ -37,7 +40,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::delete('/operational-templates/{operationalTemplate}', [\App\Http\Controllers\Api\OperationalTemplateController::class, 'destroy']);
     });
 
-    Route::middleware('role:Agent|TS|Admin|SPV|DC,sanctum')->group(function () {
+    Route::middleware('role:Agent|Management|Non-CSO|TS|Admin|SPV|DC,sanctum')->group(function () {
         // Monitoring Cuti: Rekap, List Requests, & Input Permohonan Cuti/Req OFF
         Route::get('/cuti/settings', [\App\Http\Controllers\Api\CutiController::class, 'getSettings']);
         Route::get('/cuti/daily-quota', [\App\Http\Controllers\Api\CutiController::class, 'dailyQuota']);
@@ -51,12 +54,14 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/cuti/requests/{cutiRequest}/cancel', [\App\Http\Controllers\Api\CutiController::class, 'cancelRequest']);
         // Pengajuan CTD (Cuti Mendadak) hari-H bulan berjalan oleh Agent/Naker (atau pencatatan DC)
         Route::post('/cuti/ctd', [\App\Http\Controllers\Api\CutiController::class, 'storeCtd']);
+        Route::get('/cubicles', [\App\Http\Controllers\Api\CubicleController::class, 'index']);
+    });
 
-        // Active Incidents check & Me-Too button
+    Route::middleware('role:Agent|TS|Admin|SPV|DC,sanctum')->group(function () {
+        // Active Incidents check, Me-Too & Tambah Gangguan (bukan untuk Management / Non-CSO)
         Route::get('/gangguan/active-incidents', [GangguanController::class, 'activeIncidents']);
         Route::post('/gangguan/{gangguan}/join-incident', [GangguanController::class, 'joinIncident']);
         Route::post('/gangguan', [GangguanController::class, 'store']);
-        Route::get('/cubicles', [\App\Http\Controllers\Api\CubicleController::class, 'index']);
     });
 
     Route::middleware('role:Admin|SPV|DC,sanctum')->group(function () {

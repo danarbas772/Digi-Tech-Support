@@ -13,6 +13,11 @@ use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 class OperationalTemplateController extends Controller
 {
+    private function canUseTemplates(?\App\Models\User $user): bool
+    {
+        return $user !== null && $user->hasAnyRole(['Agent', 'Management', 'Non-CSO']);
+    }
+
     /**
      * Display a listing of operational templates.
      */
@@ -20,10 +25,10 @@ class OperationalTemplateController extends Controller
     {
         $user = $request->user();
 
-        if (!$user->hasRole('Agent')) {
+        if (!$this->canUseTemplates($user)) {
             return response()->json([
                 'success' => false,
-                'message' => 'Fitur ini khusus untuk role Agent.',
+                'message' => 'Fitur ini khusus untuk role Agent, Management, atau Non-CSO.',
             ], 403);
         }
 
@@ -60,10 +65,10 @@ class OperationalTemplateController extends Controller
     {
         $user = $request->user();
 
-        if (!$user->hasRole('Agent')) {
+        if (!$this->canUseTemplates($user)) {
             return response()->json([
                 'success' => false,
-                'message' => 'Fitur ini khusus untuk role Agent.',
+                'message' => 'Fitur ini khusus untuk role Agent, Management, atau Non-CSO.',
             ], 403);
         }
 
@@ -141,10 +146,10 @@ class OperationalTemplateController extends Controller
     {
         $user = $request->user();
 
-        if (!$user->hasRole('Agent')) {
+        if (!$this->canUseTemplates($user)) {
             return response()->json([
                 'success' => false,
-                'message' => 'Fitur ini khusus untuk role Agent.',
+                'message' => 'Fitur ini khusus untuk role Agent, Management, atau Non-CSO.',
             ], 403);
         }
 
@@ -180,10 +185,10 @@ class OperationalTemplateController extends Controller
             return response()->json(['message' => 'Unauthenticated.'], 401);
         }
 
-        if (!$user->hasRole('Agent')) {
+        if (!$this->canUseTemplates($user)) {
             return response()->json([
                 'success' => false,
-                'message' => 'Fitur ini khusus untuk role Agent.',
+                'message' => 'Fitur ini khusus untuk role Agent, Management, atau Non-CSO.',
             ], 403);
         }
 
@@ -232,10 +237,10 @@ class OperationalTemplateController extends Controller
     {
         $user = $request->user();
 
-        if (!$user->hasRole('Agent')) {
+        if (!$this->canUseTemplates($user)) {
             return response()->json([
                 'success' => false,
-                'message' => 'Fitur ini khusus untuk role Agent.',
+                'message' => 'Fitur ini khusus untuk role Agent, Management, atau Non-CSO.',
             ], 403);
         }
 
@@ -287,10 +292,10 @@ class OperationalTemplateController extends Controller
     {
         $user = $request->user();
 
-        if (!$user->hasRole('Agent')) {
+        if (!$this->canUseTemplates($user)) {
             return response()->json([
                 'success' => false,
-                'message' => 'Fitur ini khusus untuk role Agent.',
+                'message' => 'Fitur ini khusus untuk role Agent, Management, atau Non-CSO.',
             ], 403);
         }
 

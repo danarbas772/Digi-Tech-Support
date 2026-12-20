@@ -455,6 +455,12 @@ class CutiRuleService
         ) {
             return 'SPV';
         }
+        if (str_starts_with($upper, 'NON CSO')) {
+            return 'Management';
+        }
+        if (str_contains($upper, 'PRAMULAYAN') || str_contains($upper, 'SECURITY')) {
+            return 'Non-CSO';
+        }
         return 'Agent';
     }
 

@@ -590,7 +590,7 @@ class CutiFinalScheduleController extends Controller
             return response()->json(['message' => 'Unauthenticated.'], 401);
         }
 
-        if (!$user->hasAnyRole(['Agent', 'TS', 'DC', 'SPV', 'Admin'])) {
+        if (!$user->hasAnyRole(['Agent', 'Management', 'Non-CSO', 'TS', 'DC', 'SPV', 'Admin'])) {
             return response()->json(['message' => 'Anda tidak memiliki izin mengakses file Jadwal Final.'], 403);
         }
 

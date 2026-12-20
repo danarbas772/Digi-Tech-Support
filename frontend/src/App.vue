@@ -146,14 +146,22 @@ const navItems = computed(() => {
     { key: 'create',    to: '/gangguan/create', label: 'Input Gangguan', mobileLabel: 'Tambah', icon: 'create', isPrimary: true },
     { key: 'profil-ts', to: '/profil-ts', label: 'Digi TS',            mobileLabel: 'Digi TS',   icon: 'profil'    },
   ];
-  if (auth.hasRole('Agent')) return [
-    { key: 'agent-dash', to: '/agent-dashboard', label: 'Dashboard Agent', mobileLabel: 'Dashboard', icon: 'dashboard', sectionLabel: 'DASHBOARD' },
-    { key: 'cuti-off',   to: '/digi-dc', tab: 'input_request', label: 'Cuti & OFF', mobileLabel: 'Cuti', icon: 'calendar', sectionLabel: 'LAYANAN & CUTI' },
-    { key: 'cuti-ctd',   to: { path: '/digi-dc', query: { tab: 'input_ctd' } }, tab: 'input_ctd', label: 'Pengajuan CTD', icon: 'ctd', desktopOnly: true },
-    { key: 'create',     to: '/gangguan/create', label: 'Tambah Gangguan', mobileLabel: 'Tambah',    icon: 'create', isPrimary: true },
-    { key: 'templates',  to: '/agent/templates', label: 'Template',        mobileLabel: 'Template',  icon: 'template' },
-    { key: 'shortcuts',  to: '/agent/shortcuts', label: 'Link Eskalasi',   mobileLabel: 'Link Cepat', icon: 'link' },
-  ];
+  if (auth.hasRole('Agent') || auth.hasRole('Management') || auth.hasRole('Non-CSO')) {
+    const isAgent = auth.hasRole('Agent');
+    const items = [
+      { key: 'agent-dash', to: '/agent-dashboard', label: isAgent ? 'Dashboard Agent' : 'Dashboard', mobileLabel: 'Dashboard', icon: 'dashboard', sectionLabel: 'DASHBOARD' },
+      { key: 'cuti-off',   to: '/digi-dc', tab: 'input_request', label: 'Cuti & OFF', mobileLabel: 'Cuti', icon: 'calendar', sectionLabel: 'LAYANAN & CUTI' },
+      { key: 'cuti-ctd',   to: { path: '/digi-dc', query: { tab: 'input_ctd' } }, tab: 'input_ctd', label: 'Pengajuan CTD', icon: 'ctd', desktopOnly: true },
+    ];
+    if (isAgent) {
+      items.push({ key: 'create', to: '/gangguan/create', label: 'Tambah Gangguan', mobileLabel: 'Tambah', icon: 'create', isPrimary: true });
+    }
+    items.push(
+      { key: 'templates', to: '/agent/templates', label: 'Template',      mobileLabel: 'Template',   icon: 'template' },
+      { key: 'shortcuts', to: '/agent/shortcuts', label: 'Link Eskalasi', mobileLabel: 'Link Cepat', icon: 'link' },
+    );
+    return items;
+  }
   return [];
 });
 

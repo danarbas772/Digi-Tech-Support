@@ -9,7 +9,7 @@ class RoleSeeder extends Seeder
 {
     public function run(): void
     {
-        $roles = ['Admin', 'SPV', 'DC', 'TS', 'Agent'];
+        $roles = ['Admin', 'SPV', 'DC', 'Management', 'TS', 'Agent', 'Non-CSO'];
 
         foreach ($roles as $role) {
             Role::firstOrCreate([

@@ -55,7 +55,7 @@ class UserController extends Controller
             'join_date'   => 'nullable|date',
             'finger_id'   => 'nullable|string|max:50',
             'team_leader' => 'nullable|string|max:255',
-            'role'        => 'nullable|string|in:Admin,SPV,DC,TS,Agent'
+            'role'        => 'nullable|string|in:Admin,SPV,DC,Management,TS,Agent,Non-CSO'
         ]);
 
         $cleanGender = isset($validated['gender']) && trim((string)$validated['gender']) !== ''
@@ -99,7 +99,7 @@ class UserController extends Controller
             'join_date'   => ['nullable', 'date'],
             'finger_id'   => ['nullable', 'string', 'max:50'],
             'team_leader' => ['nullable', 'string', 'max:255'],
-            'role'        => ['required', 'string', 'in:Admin,SPV,DC,TS,Agent'],
+            'role'        => ['required', 'string', 'in:Admin,SPV,DC,Management,TS,Agent,Non-CSO'],
         ]);
 
         $user->load('roles');
@@ -753,6 +753,8 @@ class UserController extends Controller
         $dcCount = 0;
         $agentCount = 0;
         $spvCount = 0;
+        $managementCount = 0;
+        $nonCsoCount = 0;
         $layananChangedCount = 0;
         $roleChangedCount = 0;
         $resignCount = 0;
@@ -862,6 +864,8 @@ class UserController extends Controller
             }
 
             if ($row['role'] === 'SPV') $spvCount++;
+            elseif ($row['role'] === 'Management') $managementCount++;
+            elseif ($row['role'] === 'Non-CSO') $nonCsoCount++;
             elseif ($row['role'] === 'TS') $tsCount++;
             elseif ($row['role'] === 'DC') $dcCount++;
             elseif ($row['role'] === 'Agent') $agentCount++;
@@ -876,6 +880,8 @@ class UserController extends Controller
             'role_changed_count'    => $roleChangedCount,
             'resign_count'          => $resignCount,
             'spv_count'             => $spvCount,
+            'management_count'      => $managementCount,
+            'non_cso_count'         => $nonCsoCount,
             'ts_count'              => $tsCount,
             'dc_count'              => $dcCount,
             'agent_count'           => $agentCount,
