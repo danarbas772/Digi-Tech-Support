@@ -678,7 +678,7 @@ class CutiController extends Controller
                     'kuota_id'               => null,
                     'user_id'                => $ru->id,
                     'nama'                   => $ru->name,
-                    'gender'                 => $ru->gender,
+                    'gender'                 => $this->ruleService->normalizeGender($ru->gender),
                     'layanan'                => $ru->jabatan,
                     'finger_id'              => $ru->finger_id,
                     'team_leader'            => $ru->team_leader,
@@ -1892,7 +1892,7 @@ class CutiController extends Controller
             'nama'         => $nama,
             'username_sip' => $sip,
             'finger_id'    => $finger,
-            'gender'       => $kuota?->gender ?: ($user?->gender ?? ''),
+            'gender'       => $this->ruleService->resolveGender($kuota, $user) ?? '',
             'level'        => $level,
             'layanan'      => $layanan,
             'team_leader'  => $teamLeader,
@@ -3046,7 +3046,7 @@ class CutiController extends Controller
             'nama'         => ['nullable', 'string', 'max:255'],
             'finger_id'    => ['nullable', 'string', 'max:50'],
             'team_leader'  => ['nullable', 'string', 'max:255'],
-            'gender'       => ['nullable', 'string', 'in:PRIA,WANITA,LAKI-LAKI,PEREMPUAN,'],
+            'gender'       => ['nullable', 'string', 'max:30'],
             'layanan'      => ['nullable', 'string', 'max:255'],
             'bulk_layanan' => ['nullable', 'string', 'max:255'],
             'reactivate'   => ['nullable', 'boolean'],
@@ -3154,14 +3154,14 @@ class CutiController extends Controller
                     $user->team_leader = $tl;
                 }
             }
-            if (!empty($validated['gender'])) {
-                $g = strtoupper(trim((string)$validated['gender']));
-                if ($g === 'LAKI-LAKI') $g = 'PRIA';
-                if ($g === 'PEREMPUAN') $g = 'WANITA';
-                $kuota->gender = $g;
-                $sharedProfileFields['gender'] = $g;
-                if ($user) {
-                    $user->gender = $g;
+            if (array_key_exists('gender', $validated) && trim((string)($validated['gender'] ?? '')) !== '') {
+                $g = $this->ruleService->normalizeGender($validated['gender']);
+                if ($g !== null) {
+                    $kuota->gender = $g;
+                    $sharedProfileFields['gender'] = $g;
+                    if ($user) {
+                        $user->gender = $g;
+                    }
                 }
             }
             if (!empty($validated['layanan'])) {
@@ -4088,7 +4088,7 @@ class CutiController extends Controller
                 'team_leader'            => $this->ruleService->resolveTeamLeader($targetKuota, $targetUser),
                 'finger_id'              => $this->ruleService->resolveFingerId($targetKuota, $targetUser),
                 'join_date'              => $targetUser?->join_date?->format('Y-m-d') ?: $targetKuota?->join_date?->format('Y-m-d'),
-                'gender'                 => $targetUser?->gender ?: $targetKuota?->gender,
+                'gender'                 => $this->ruleService->resolveGender($targetKuota, $targetUser),
                 'is_resigned'            => $resMeta['is_resigned'],
                 'eliminated_now'         => $resMeta['eliminated_now'],
                 'resign_category'        => $resMeta['resign_category'],

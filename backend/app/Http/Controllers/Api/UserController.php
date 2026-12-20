@@ -50,7 +50,7 @@ class UserController extends Controller
             'name'        => 'required|string|max:255',
             'email'       => 'required|string|email|max:255|unique:users',
             'password'    => 'required|string|min:5',
-            'gender'      => 'nullable|string|in:PRIA,WANITA,LAKI-LAKI,PEREMPUAN,',
+            'gender'      => 'nullable|string|max:30',
             'jabatan'     => 'nullable|string|max:255',
             'join_date'   => 'nullable|date',
             'finger_id'   => 'nullable|string|max:50',
@@ -58,9 +58,7 @@ class UserController extends Controller
             'role'        => 'nullable|string|in:Admin,SPV,DC,Management,TS,Agent,Non-CSO'
         ]);
 
-        $cleanGender = isset($validated['gender']) && trim((string)$validated['gender']) !== ''
-            ? strtoupper(trim((string)$validated['gender']))
-            : null;
+        $cleanGender = $this->ruleService->normalizeGender($validated['gender'] ?? null);
         $cleanJabatan = isset($validated['jabatan']) && $this->ruleService->hasOperationalLayanan($validated['jabatan'])
             ? trim((string)$validated['jabatan'])
             : null;
@@ -94,7 +92,7 @@ class UserController extends Controller
             'name'        => ['required', 'string', 'max:255'],
             'email'       => ['required', 'string', 'email', 'max:255', Rule::unique('users', 'email')->ignore($user->id)],
             'password'    => ['nullable', 'string', 'min:5'],
-            'gender'      => ['nullable', 'string', 'in:PRIA,WANITA,LAKI-LAKI,PEREMPUAN,'],
+            'gender'      => ['nullable', 'string', 'max:30'],
             'jabatan'     => ['nullable', 'string', 'max:255'],
             'join_date'   => ['nullable', 'date'],
             'finger_id'   => ['nullable', 'string', 'max:50'],
@@ -114,9 +112,7 @@ class UserController extends Controller
         $newJabatan = isset($validated['jabatan']) && $this->ruleService->hasOperationalLayanan($validated['jabatan'])
             ? trim((string)$validated['jabatan'])
             : null;
-        $cleanGender = isset($validated['gender']) && trim((string)$validated['gender']) !== ''
-            ? strtoupper(trim((string)$validated['gender']))
-            : null;
+        $cleanGender = $this->ruleService->normalizeGender($validated['gender'] ?? null);
 
         $user->name = trim($validated['name']);
         $user->email = strtolower(trim($validated['email']));
@@ -180,8 +176,9 @@ class UserController extends Controller
 
         $currentYear = (int)\Carbon\Carbon::now('Asia/Jakarta')->year;
         $kuota = $this->ruleService->ensureKuotaForNaker($user->name, $user, $user->jabatan, $currentYear);
-        if (!empty(trim((string)$user->gender)) && $kuota->gender !== trim((string)$user->gender)) {
-            $kuota->gender = trim((string)$user->gender);
+        $normGender = $this->ruleService->normalizeGender($user->gender);
+        if ($normGender !== null && $kuota->gender !== $normGender) {
+            $kuota->gender = $normGender;
             $kuota->save();
         }
     }
@@ -242,7 +239,7 @@ class UserController extends Controller
 
         return [
             'name'          => $cleanName,
-            'gender'        => trim($gender),
+            'gender'        => $this->ruleService->normalizeGender($gender) ?? '',
             'jabatan'       => $isResign && $upperLay === 'RESIGN' ? '' : $cleanLayanan,
             'account'       => $localPart,
             'email'         => $email,
@@ -946,7 +943,8 @@ class UserController extends Controller
                 $oldTl = $user->team_leader;
 
                 $user->name = $rawName;
-                $user->gender = $userData['gender'] ?? $user->gender;
+                $importedGender = $this->ruleService->normalizeGender($userData['gender'] ?? null);
+                $user->gender = $importedGender ?? $this->ruleService->normalizeGender($user->gender);
                 if (!$isResignRow && isset($userData['jabatan']) && trim((string)$userData['jabatan']) !== '') {
                     $user->jabatan = trim((string)$userData['jabatan']);
                 }

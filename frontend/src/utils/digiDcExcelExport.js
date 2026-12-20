@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import { normalizeGenderValue } from './genderHelper';
 
 const SHIFT_WORK_CODES = ['X', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'O', 'P'];
 const SHIFT_SUMMARY_COLS = [
@@ -422,7 +423,7 @@ function buildMatrixWorksheet(workbook, sheetName, bannerTitle, matrixData, nake
     styleCell(row.getCell(4), { bold: true, size: 11, align: 'center' });
 
     // E: JENIS KELAMIN
-    const jk = String(nk.gender || '').toUpperCase();
+    const jk = normalizeGenderValue(nk.gender);
     row.getCell(5).value = jk;
     styleCell(row.getCell(5), {
       bg: jk === 'WANITA' ? 'F4B083' : (jk === 'PRIA' ? 'A5A5A5' : null),
@@ -1075,7 +1076,7 @@ export async function exportRekapCutiExcel({ nakers = [], monthKeys = [], title 
     const r = 5 + idx;
     const row = ws.getRow(r);
     row.height = 18;
-    const jk = String(item.gender || '').toUpperCase();
+    const jk = normalizeGenderValue(item.gender);
     const rawFinger = String(item.finger_id ?? '').trim();
 
     const vals = [

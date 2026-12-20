@@ -331,7 +331,7 @@ class LabulImportService
                     'username_sip'                  => $resolvedSip,
                     'layanan'                       => $resolvedLayanan,
                     'site'                          => $headerInfo['col_site'] !== null ? (trim((string)($row[$headerInfo['col_site']] ?? '')) ?: null) : $periodMeta['site'],
-                    'gender'                        => $headerInfo['col_gender'] !== null ? (trim((string)($row[$headerInfo['col_gender']] ?? '')) ?: null) : null,
+                    'gender'                        => $headerInfo['col_gender'] !== null ? $this->ruleService->normalizeGender((string)($row[$headerInfo['col_gender']] ?? '')) : null,
                     'level'                         => $headerInfo['col_level'] !== null ? (trim((string)($row[$headerInfo['col_level']] ?? '')) ?: null) : null,
                     'total_hari_kerja'              => $totalHk,
                     'sk_days'                       => $this->parseIntMetric($row, $headerInfo['col_sk']),
@@ -456,6 +456,13 @@ class LabulImportService
                     $belowHundred++;
                 }
 
+                $normGender = $this->ruleService->normalizeGender($item['gender'] ?? null)
+                    ?: $this->ruleService->normalizeGender($user?->gender);
+                if ($kuota && $normGender !== null && $kuota->gender !== $normGender) {
+                    $kuota->gender = $normGender;
+                    $kuota->save();
+                }
+
                 CutiLabulEntry::create([
                     'labul_id'                      => $labul->id,
                     'user_id'                       => $user?->id ?? $kuota?->user_id,
@@ -467,7 +474,7 @@ class LabulImportService
                     'username_sip'                  => $sipInput !== '' ? strtolower($sipInput) : $this->ruleService->resolveUsernameSip($user, $canonicalName),
                     'layanan'                       => $layanan,
                     'site'                          => !empty($item['site']) ? trim((string)$item['site']) : $labul->site,
-                    'gender'                        => !empty($item['gender']) ? trim((string)$item['gender']) : null,
+                    'gender'                        => $normGender,
                     'level'                         => !empty($item['level']) ? trim((string)$item['level']) : null,
                     'total_hari_kerja'              => max(0, (int)($item['total_hari_kerja'] ?? 0)),
                     'sk_days'                       => max(0, (int)($item['sk_days'] ?? 0)),

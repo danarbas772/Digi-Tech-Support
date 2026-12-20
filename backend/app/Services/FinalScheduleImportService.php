@@ -1964,10 +1964,9 @@ class FinalScheduleImportService
                 $fingerRaw = '';
             }
 
-            $genderRaw = $colMap['gender'] !== null ? strtoupper(trim((string)($row[$colMap['gender']] ?? ''))) : '';
-            if ($genderRaw === 'LAKI-LAKI') $genderRaw = 'PRIA';
-            elseif ($genderRaw === 'PEREMPUAN') $genderRaw = 'WANITA';
-            elseif (!in_array($genderRaw, ['PRIA', 'WANITA'], true)) $genderRaw = '';
+            $genderRaw = $colMap['gender'] !== null
+                ? ($this->ruleService->normalizeGender((string)($row[$colMap['gender']] ?? '')) ?? '')
+                : '';
 
             $levelRaw = $colMap['level'] !== null ? trim((string)($row[$colMap['level']] ?? '')) : '';
             if ($levelRaw === '0') $levelRaw = '';

@@ -411,4 +411,63 @@ class DeskControlTest extends TestCase
             'problem'    => 'Headset bermasalah',
         ])->assertStatus(201);
     }
+
+    public function test_gender_inputs_normalize_consistently_across_import_and_cuti(): void
+    {
+        $admin = User::factory()->create(['name' => 'Admin Panel']);
+        $admin->assignRole('Admin');
+
+        // Upload CSV campuran format L, P, LAKI-LAKI, PEREMPUAN, WANITA
+        $csvBody = "NAMA,JK,LAYANAN\r\n"
+            . "BUDI SINGKAT,L,CSO INBOUND\r\n"
+            . "SITI SINGKAT,P,CSO INBOUND\r\n"
+            . "ANDI LENGKAP,LAKI-LAKI,CSO OUTBOUND\r\n"
+            . "RINA LENGKAP,PEREMPUAN,CSO EMAIL\r\n";
+
+        $csvUpload = UploadedFile::fake()->createWithContent('gender_mix.csv', $csvBody);
+
+        $previewRes = $this->actingAs($admin, 'sanctum')->post('/api/users/import/preview', ['file' => $csvUpload], ['Accept' => 'application/json']);
+        $previewRes->assertStatus(200)
+            ->assertJsonPath('data.0.gender', 'PRIA')
+            ->assertJsonPath('data.1.gender', 'WANITA')
+            ->assertJsonPath('data.2.gender', 'PRIA')
+            ->assertJsonPath('data.3.gender', 'WANITA');
+
+        $importPayload = array_map(fn($r) => [
+            'name'    => $r['name'],
+            'email'   => $r['email'],
+            'gender'  => $r['gender'],
+            'jabatan' => $r['jabatan'],
+            'role'    => $r['role'],
+        ], $previewRes->json('data'));
+
+        $this->actingAs($admin, 'sanctum')->postJson('/api/users/import', ['users' => $importPayload])
+            ->assertStatus(200);
+
+        $this->assertDatabaseHas('users', ['name' => 'BUDI SINGKAT', 'gender' => 'PRIA']);
+        $this->assertDatabaseHas('users', ['name' => 'SITI SINGKAT', 'gender' => 'WANITA']);
+        $this->assertDatabaseHas('cuti_kuotas', ['nama' => 'ANDI LENGKAP', 'gender' => 'PRIA']);
+        $this->assertDatabaseHas('cuti_kuotas', ['nama' => 'RINA LENGKAP', 'gender' => 'WANITA']);
+
+        // Update user memakai singkatan P/L harus ikut dinormalisasi ke PRIA / WANITA
+        $u1 = User::where('name', 'BUDI SINGKAT')->firstOrFail();
+        $this->actingAs($admin, 'sanctum')->putJson("/api/users/{$u1->id}", [
+            'name'    => $u1->name,
+            'email'   => $u1->email,
+            'role'    => 'Agent',
+            'jabatan' => 'CSO INBOUND',
+            'gender'  => 'P',
+        ])->assertStatus(200);
+
+        $this->assertDatabaseHas('users', ['id' => $u1->id, 'gender' => 'WANITA']);
+        $this->assertDatabaseHas('cuti_kuotas', ['user_id' => $u1->id, 'gender' => 'WANITA']);
+
+        $rekapRes = $this->actingAs($admin, 'sanctum')->getJson('/api/cuti/rekap');
+        $rekapRes->assertStatus(200);
+        $genders = collect($rekapRes->json('data'))->pluck('gender')->unique()->values()->all();
+        $this->assertNotContains('L', $genders);
+        $this->assertNotContains('P', $genders);
+        $this->assertContains('WANITA', $genders);
+        $this->assertContains('PRIA', $genders);
+    }
 }

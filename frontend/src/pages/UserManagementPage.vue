@@ -3,6 +3,7 @@ import { ref, onMounted, computed } from 'vue';
 import api from '../services/api';
 import { useAuthStore } from '../stores/auth';
 import NakerHistoryTimeline from '../components/NakerHistoryTimeline.vue';
+import { formatGenderShort } from '../utils/genderHelper';
 
 const auth       = useAuthStore();
 const fileInput  = ref(null);
@@ -765,14 +766,6 @@ async function confirmImport() {
 
 function displayAccount(email) {
   return email?.replace('@ts.internal', '') || email;
-}
-
-function formatGenderShort(gender) {
-  const g = String(gender || '').trim().toUpperCase();
-  if (!g) return '';
-  if (g === 'WANITA' || g === 'PEREMPUAN' || g === 'P' || g === 'W' || g === 'F') return 'P';
-  if (g === 'PRIA' || g === 'LAKI-LAKI' || g === 'L' || g === 'M') return 'L';
-  return g;
 }
 
 const deleting = ref(null);

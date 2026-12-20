@@ -11,6 +11,7 @@ import SearchableCombobox from '../components/SearchableCombobox.vue';
 import ActionDialogModal from '../components/ActionDialogModal.vue';
 import NakerHistoryTimeline from '../components/NakerHistoryTimeline.vue';
 import { exportDigiDcMatrixExcel, exportRekapCutiExcel } from '../utils/digiDcExcelExport';
+import { isWanitaGender, normalizeGenderValue } from '../utils/genderHelper';
 
 const route = useRoute();
 const router = useRouter();
@@ -2635,8 +2636,7 @@ function filterChangeTypeFromPill(type) {
 
 function openProfileModal(item, initialTab = 'profil') {
   if (!isDcOrAdmin.value) return;
-  const rawGender = String(item.gender || '').trim().toUpperCase();
-  const normalizedGender = (rawGender === 'WANITA' || rawGender === 'PEREMPUAN') ? 'WANITA' : 'PRIA';
+  const normalizedGender = isWanitaGender(item.gender) ? 'WANITA' : 'PRIA';
   profileModalTab.value = ['profil', 'layanan', 'jadwal'].includes(initialTab) ? initialTab : 'profil';
   profileForm.value = {
     kuota_id: item.id || item.kuota_id || null,
@@ -3463,8 +3463,8 @@ onUnmounted(() => {
                   <td class="td-excel-meta"><code>{{ naker.username_sip || '-' }}</code></td>
                   <td class="td-excel-meta">{{ naker.finger_id || '-' }}</td>
                   <td class="td-excel-meta">
-                    <span v-if="naker.gender" class="badge-jk" :class="naker.gender === 'WANITA' ? 'jk-w-excel' : 'jk-p-excel'">
-                      {{ naker.gender }}
+                    <span v-if="normalizeGenderValue(naker.gender)" class="badge-jk" :class="isWanitaGender(naker.gender) ? 'jk-w-excel' : 'jk-p-excel'">
+                      {{ normalizeGenderValue(naker.gender) }}
                     </span>
                     <span v-else>-</span>
                   </td>
@@ -3475,7 +3475,7 @@ onUnmounted(() => {
                 <td :class="{ 'td-sticky-col col-layanan': !showExcelMetadataCols }" class="td-layanan-cell">
                   <span class="layanan-short" :title="naker.layanan">{{ naker.layanan }}</span>
                   <div v-if="!showExcelMetadataCols" class="layanan-badges-micro">
-                    <span v-if="naker.gender" class="badge-jk" :class="naker.gender === 'WANITA' ? 'jk-w-excel' : 'jk-p-excel'">{{ naker.gender }}</span>
+                    <span v-if="normalizeGenderValue(naker.gender)" class="badge-jk" :class="isWanitaGender(naker.gender) ? 'jk-w-excel' : 'jk-p-excel'">{{ normalizeGenderValue(naker.gender) }}</span>
                     <span class="badge-level" :class="naker.level === 'NON CSO' ? 'lvl-non' : 'lvl-cso'">{{ naker.level || 'CSO' }}</span>
                   </div>
                 </td>
@@ -4001,8 +4001,8 @@ onUnmounted(() => {
                 </td>
                 <td>
                   <div class="flex-col-gap-4">
-                    <span class="badge-jk" :class="item.gender === 'WANITA' ? 'jk-w-excel' : 'jk-p-excel'">
-                      {{ item.gender || '-' }}
+                    <span class="badge-jk" :class="isWanitaGender(item.gender) ? 'jk-w-excel' : 'jk-p-excel'">
+                      {{ normalizeGenderValue(item.gender) || '-' }}
                     </span>
                     <span class="badge-level" :class="item.level === 'NON CSO' ? 'lvl-non' : 'lvl-cso'">
                       {{ item.level || 'CSO' }}

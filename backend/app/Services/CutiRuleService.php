@@ -434,6 +434,29 @@ class CutiRuleService
     }
 
     /**
+     * Normalisasi nilai Jenis Kelamin (JK) ke standar kanonik PRIA / WANITA.
+     */
+    public function normalizeGender(?string $raw): ?string
+    {
+        $g = strtoupper(trim((string)$raw));
+        if ($g === '' || $g === '-' || $g === '0') {
+            return null;
+        }
+        if (in_array($g, ['PRIA', 'L', 'LAKI-LAKI', 'LAKI LAKI', 'M', 'MALE'], true)) {
+            return 'PRIA';
+        }
+        if (in_array($g, ['WANITA', 'P', 'W', 'PEREMPUAN', 'F', 'FEMALE'], true)) {
+            return 'WANITA';
+        }
+        return null;
+    }
+
+    public function resolveGender(?CutiKuota $kuota = null, ?User $user = null): ?string
+    {
+        return $this->normalizeGender($kuota?->gender) ?: $this->normalizeGender($user?->gender);
+    }
+
+    /**
      * Tentukan role aplikasi default berdasarkan layanan/jabatan naker.
      */
     public function resolveRoleFromLayanan(?string $layanan): string
@@ -706,11 +729,12 @@ class CutiRuleService
 
         if (!$kuota) {
             $status = $this->computeStatusLabel($eval['eligible'], $expectedHak);
+            $resolvedGender = $this->normalizeGender($matchedUser?->gender) ?: $this->normalizeGender($priorKuota?->gender);
             return CutiKuota::create([
                 'user_id'             => $matchedUser?->id ?? $priorKuota?->user_id,
                 'nama'                => trim($matchedUser?->name ?: ($priorKuota?->nama ?: $nama)),
                 'site'                => $priorKuota?->site ?: 'SMG',
-                'gender'              => $matchedUser?->gender ?: $priorKuota?->gender,
+                'gender'              => $resolvedGender,
                 'layanan'             => $resolvedLayanan,
                 'finger_id'           => $resolvedFinger,
                 'team_leader'         => $resolvedTl,
@@ -774,6 +798,11 @@ class CutiRuleService
         }
         if ($matchedUser && !empty(trim((string)$matchedUser->jabatan)) && $kuota->layanan !== trim((string)$matchedUser->jabatan)) {
             $kuota->layanan = trim((string)$matchedUser->jabatan);
+            $dirty = true;
+        }
+        $targetGender = $this->normalizeGender($matchedUser?->gender) ?: $this->normalizeGender($kuota->gender);
+        if ($targetGender !== null && $kuota->gender !== $targetGender) {
+            $kuota->gender = $targetGender;
             $dirty = true;
         }
         if ($isResigned && (!(bool)$kuota->is_resigned || (int)$kuota->resigned_year !== (int)$resYear || (int)$kuota->resigned_month !== (int)$resMonth)) {
@@ -873,6 +902,11 @@ class CutiRuleService
                 $k->layanan = trim((string)$matchedUser->jabatan);
                 $dirty = true;
             }
+            $syncedGender = $this->normalizeGender($matchedUser?->gender) ?: $this->normalizeGender($k->gender);
+            if ($syncedGender !== null && $k->gender !== $syncedGender) {
+                $k->gender = $syncedGender;
+                $dirty = true;
+            }
             if ($dirty) {
                 $k->save();
             }
@@ -949,6 +983,7 @@ class CutiRuleService
 
         $arr = $kuota->toArray();
         unset($arr['user']);
+        $arr['gender'] = $this->resolveGender($kuota, $user);
         $arr['join_date'] = $eval['join_date'];
         $arr['is_below_min_tenure'] = (bool)$kuota->is_below_min_tenure;
         $arr['custom_hak_cuti'] = $kuota->custom_hak_cuti !== null ? (int)$kuota->custom_hak_cuti : null;
