@@ -2833,36 +2833,18 @@ onUnmounted(() => {
 <template>
   <div class="dc-cuti-page-wrap">
 
-    <!-- ─── 1. Header Sesuai Tema Aplikasi (Khusus DC / SPV / Admin) ─── -->
-    <div v-if="isDcOrAdmin" class="dc-page-header-card">
+    <!-- ─── 1. Header Ringkas (Tampil di tab monitoring/Cuti atau saat sidebar tertutup) ─── -->
+    <div
+      v-if="isDcOrAdmin && (!hasSidebarShell || sidebarCollapsed || ['cuti_terpakai', 'rekap_bulan'].includes(activeTab))"
+      class="dc-page-header-card is-compact"
+    >
       <div class="dc-header-left">
-        <div class="dc-brand-badges">
-          <span class="brand-chip chip-danantara">
-            <span class="danantara-dot"></span>
-            Danantara Indonesia
-          </span>
-          <span class="brand-chip chip-pln">
-            ⚡ PLN Icon Plus
-          </span>
-          <span class="brand-chip chip-iconnet">
-            📶 ICONNET SMG
-          </span>
-        </div>
-
         <h1 class="dc-main-title">
-          {{ isDcOrAdmin ? 'Digi DC \u2014 Monitoring Cuti & Request OFF' : 'Monitoring Cuti & Request OFF' }}
+          Digi DC &mdash; Monitoring Cuti &amp; Request OFF
         </h1>
       </div>
 
       <div class="dc-header-right">
-        <!-- Live Clock BMKG Widget -->
-        <div class="bmkg-telemetry-badge" title="Jam Resmi BMKG">
-          <span class="clock-icon">🕒</span>
-          <span class="clock-text">{{ timeDisplay }} WIB</span>
-          <span class="sync-indicator" :class="{ 'synced': isServerSynced }"></span>
-        </div>
-
-        <!-- Refresh Button Sesuai Tema -->
         <button class="btn-refresh-theme" @click="refreshAfterMutation()" :disabled="loading || matrixLoading" title="Refresh seluruh data">
           <svg :class="{ 'spin-anim': loading || matrixLoading }" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
             <polyline points="23 4 23 10 17 10"></polyline>
@@ -2874,8 +2856,11 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <!-- ─── 1B. Kartu Saldo Cuti Pribadi (Khusus DC / SPV / Admin) ─── -->
-    <div v-if="isDcOrAdmin && myKuota" class="my-quota-banner">
+    <!-- ─── 1B. Kartu Saldo Cuti Pribadi (Hanya di Tab Monitoring / Pengajuan) ─── -->
+    <div
+      v-if="isDcOrAdmin && myKuota && ['cuti_terpakai', 'rekap_bulan', 'input_request', 'input_ctd'].includes(activeTab)"
+      class="my-quota-banner"
+    >
       <div class="my-quota-identity">
         <div class="my-quota-eyebrow">
           <span class="role-chip-self" :class="isDcOrAdmin ? 'chip-dc' : 'chip-naker'">
@@ -6760,6 +6745,14 @@ onUnmounted(() => {
   box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
   flex-wrap: wrap;
   gap: 16px;
+}
+.dc-page-header-card.is-compact {
+  padding: 10px 16px;
+  border-radius: 12px;
+  gap: 10px;
+}
+.dc-page-header-card.is-compact .dc-main-title {
+  font-size: 1.08rem;
 }
 .dc-header-left {
   display: flex;

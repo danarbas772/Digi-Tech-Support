@@ -453,18 +453,8 @@ onMounted(() => {
 
 <template>
   <div class="ulp-wrap">
-    <!-- Top Info & Status -->
-    <div class="ulp-banner card">
-      <div class="ulp-banner-left">
-        <div class="ulp-eyebrow">
-          <span class="ulp-badge">📈 LABUL &amp; PARAMETER CUTI</span>
-          <span v-if="latestLabul" class="ulp-latest-chip">
-            Labul Aktif: <strong>{{ latestLabul.label }}</strong> ({{ latestLabul.imported_nakers_count }} Naker &bull; {{ latestLabul.below_hundred_count }} &lt; 100%)
-          </span>
-        </div>
-        <h3 class="ulp-title">Laporan Bulanan Kehadiran &amp; Ketepatan Hadir (Labul DC)</h3>
-      </div>
-
+    <!-- Sub-Menu Bar Ringkas (Tanpa Banner Berulang) -->
+    <div class="ulp-subnav-bar">
       <div class="ulp-subtab-bar">
         <button
           type="button"
@@ -500,6 +490,10 @@ onMounted(() => {
           <span v-if="labuls.length > 0" class="ulp-subtab-count">{{ labuls.length }}</span>
         </button>
       </div>
+
+      <span v-if="latestLabul" class="ulp-latest-chip">
+        Aktif: <strong>{{ latestLabul.label }}</strong> ({{ latestLabul.imported_nakers_count }} Naker &bull; {{ latestLabul.below_hundred_count }} &lt; 100%)
+      </span>
     </div>
 
     <div v-if="successMsg" class="ulp-alert is-ok">
@@ -607,32 +601,13 @@ onMounted(() => {
       </div>
     </div>
 
-    <!-- SUB-TAB 2: PREVIEW LABUL LENGKAP (PER SHEET & RESEARCH ARSIP AKTIF) -->
-    <div v-else-if="activeSubTab === 'preview'" class="ulp-card card">
-      <div class="ulp-card-head">
-        <div>
-          <h4>Preview Labul Lengkap (Raw Hingga Per Sheet)</h4>
-        </div>
-
-        <div v-if="labuls.length > 0" class="ulp-preview-selector">
-          <label class="ulp-sel-lbl">Pilih Arsip Labul:</label>
-          <select
-            v-model="selectedPreviewLabulId"
-            class="ulp-input-sm"
-            @change="loadPreviewLabulById(selectedPreviewLabulId)"
-          >
-            <option v-for="lb in labuls" :key="'prev-opt-' + lb.id" :value="lb.id">
-              {{ lb.month_name }} — {{ lb.title }} ({{ lb.imported_nakers_count }} Naker)
-            </option>
-          </select>
-        </div>
-      </div>
-
+    <!-- SUB-TAB 2: PREVIEW LABUL LENGKAP (SELECTOR TERPADU DALAM 1 TOOLBAR) -->
+    <div v-else-if="activeSubTab === 'preview'" class="ulp-card card is-tight">
       <div v-if="labuls.length === 0" class="ulp-empty">
         Belum ada arsip Labul yang tersimpan. Silakan unggah file Labul di tab <strong>Upload File Labul</strong> terlebih dahulu.
       </div>
       <div v-else-if="activePreviewLoading" class="ulp-loading">
-        Memuat data sheet &amp; hasil research Labul...
+        Memuat data sheet Labul...
       </div>
       <div v-else-if="activePreviewError" class="ulp-alert is-err">
         ⚠️ {{ activePreviewError }}
@@ -643,13 +618,27 @@ onMounted(() => {
         :entries="activePreviewData.entries || []"
         :research-summary="activePreviewData.research_summary || null"
         :source-sheet="activePreviewData.labul?.source_sheet || ''"
-        :title="activePreviewData.labul?.title || ''"
+        :title="''"
         :period-label="activePreviewData.labul?.month_name || ''"
         :has-file="Boolean(activePreviewData.labul?.has_file)"
         :downloading-file="downloadingArchiveId === activePreviewData.labul?.id"
+        :hide-meta-chips="true"
         initial-view-mode="sheets"
         @download-file="downloadOriginalLabulFile(activePreviewData.labul)"
-      />
+      >
+        <template #selector>
+          <select
+            v-if="labuls.length > 0"
+            v-model="selectedPreviewLabulId"
+            class="ulp-input-sm ulp-archive-select"
+            @change="loadPreviewLabulById(selectedPreviewLabulId)"
+          >
+            <option v-for="lb in labuls" :key="'prev-opt-' + lb.id" :value="lb.id">
+              {{ lb.month_name }} — {{ lb.title }} ({{ lb.imported_nakers_count }} Naker)
+            </option>
+          </select>
+        </template>
+      </LabulWorkbookPreview>
     </div>
 
     <!-- SUB-TAB 3: INPUT MANUAL PER NAKER -->
@@ -914,12 +903,30 @@ onMounted(() => {
   border-radius: 14px;
   padding: 16px 18px;
 }
-.ulp-banner {
+.ulp-card.is-tight {
+  padding: 12px 14px;
+}
+.ulp-archive-select {
+  width: auto !important;
+  min-width: 240px;
+  max-width: 390px;
+  height: 32px !important;
+  font-weight: 700;
+}
+.ulp-subnav-bar {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
+}
+.ulp-preview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 10px;
 }
 .ulp-eyebrow {
   display: flex;

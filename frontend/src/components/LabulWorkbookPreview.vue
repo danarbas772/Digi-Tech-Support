@@ -38,6 +38,10 @@ const props = defineProps({
     type: String,
     default: 'summary', // 'summary' | 'sheets' | 'layanan'
   },
+  hideMetaChips: {
+    type: Boolean,
+    default: false,
+  },
 });
 
 const emit = defineEmits(['download-file']);
@@ -48,7 +52,6 @@ const searchNaker = ref('');
 const filterLayanan = ref('');
 const filterEligibility = ref('all'); // 'all' | 'blocked' | 'eligible'
 const rawSheetSearch = ref('');
-const showResearchDetails = ref(true);
 
 watch(
   () => props.sheets,
@@ -277,7 +280,7 @@ function getRawCellClass(val, rIdx, cIdx) {
   }
 
   if (getRawCellFormula(rIdx, cIdx)) {
-    classes.push('has-formula-cell');
+    // Biarkan tampilan sel tetap bersih tanpa garis bawah putus-putus; formula tersedia lewat tooltip
   }
   return classes;
 }
@@ -300,24 +303,21 @@ const hasMatrixMetrics = computed(() => {
 
 <template>
   <div class="lwp-wrap">
-    <!-- Top Header & Actions -->
+    <!-- Top Header & Actions (1 baris terpadu) -->
     <div class="lwp-head">
       <div class="lwp-head-left">
-        <div class="lwp-chips">
-          <span v-if="periodLabel || researchSummary?.period_detected?.label" class="lwp-chip is-navy">
-            📅 {{ periodLabel || researchSummary?.period_detected?.label }}
-          </span>
-          <span v-if="researchSummary?.period_detected?.site" class="lwp-chip is-indigo">
-            📍 SITE {{ researchSummary.period_detected.site }}
-          </span>
-          <span v-if="sourceSheet" class="lwp-chip">
-            📄 Sheet Utama: <strong>{{ sourceSheet }}</strong>
-          </span>
-          <span class="lwp-chip">
-            📚 {{ sheets.length }} Sheet Terbaca
-          </span>
-        </div>
-        <h4 v-if="title" class="lwp-title">{{ title }}</h4>
+        <slot name="selector" />
+        <template v-if="!hideMetaChips">
+          <div class="lwp-chips">
+            <span v-if="periodLabel || researchSummary?.period_detected?.label" class="lwp-chip is-navy">
+              {{ periodLabel || researchSummary?.period_detected?.label }}
+            </span>
+            <span v-if="researchSummary?.period_detected?.site" class="lwp-chip is-indigo">
+              SITE {{ researchSummary.period_detected.site }}
+            </span>
+          </div>
+          <h4 v-if="title" class="lwp-title">{{ title }}</h4>
+        </template>
       </div>
 
       <div class="lwp-head-actions">
@@ -328,7 +328,7 @@ const hasMatrixMetrics = computed(() => {
             :class="{ active: viewMode === 'summary' }"
             @click="viewMode = 'summary'"
           >
-            📋 Ringkasan &amp; Parameter Cuti ({{ entries.length }})
+            Ringkasan ({{ entries.length }})
           </button>
           <button
             type="button"
@@ -336,7 +336,7 @@ const hasMatrixMetrics = computed(() => {
             :class="{ active: viewMode === 'sheets' }"
             @click="viewMode = 'sheets'"
           >
-            📑 Preview Per Sheet ({{ sheets.length }})
+            Per Sheet ({{ sheets.length }})
           </button>
           <button
             v-if="layananBreakdown.length > 0"
@@ -345,7 +345,16 @@ const hasMatrixMetrics = computed(() => {
             :class="{ active: viewMode === 'layanan' }"
             @click="viewMode = 'layanan'"
           >
-            📊 Per Layanan ({{ layananBreakdown.length }})
+            Per Layanan ({{ layananBreakdown.length }})
+          </button>
+          <button
+            v-if="researchSummary"
+            type="button"
+            class="lwp-mode-btn"
+            :class="{ active: viewMode === 'research' }"
+            @click="viewMode = 'research'"
+          >
+            Research
           </button>
         </div>
 
@@ -356,133 +365,49 @@ const hasMatrixMetrics = computed(() => {
           :disabled="downloadingFile"
           @click="emit('download-file')"
         >
-          {{ downloadingFile ? 'Mengunduh...' : '⬇ Unduh Excel Asli' }}
+          {{ downloadingFile ? '...' : '⬇ Unduh Asli' }}
         </button>
       </div>
     </div>
 
-    <!-- KPI Research Strip -->
-    <div class="lwp-kpi-grid">
-      <div class="lwp-kpi is-blue" @click="viewMode = 'summary'; filterEligibility = 'all'">
-        <span class="kpi-lbl">TOTAL NAKER LABUL</span>
-        <strong class="kpi-val">{{ nakerStats.total_nakers }}</strong>
-        <small class="kpi-sub">
-          {{ nakerStats.active_hk_count }} aktif HK &bull; {{ nakerStats.zero_hk_count }} HK = 0
-        </small>
-      </div>
-
-      <div class="lwp-kpi is-green" @click="viewMode = 'summary'; filterEligibility = 'eligible'">
-        <span class="kpi-lbl">BOLEH CUTI TAHUNAN (100%)</span>
-        <strong class="kpi-val">{{ nakerStats.eligible_cuti_count }}</strong>
-        <small class="kpi-sub">Kehadiran Tanpa Cuti = 100% &amp; Ketepatan = 100%</small>
-      </div>
-
-      <div class="lwp-kpi is-red" @click="viewMode = 'summary'; filterEligibility = 'blocked'">
-        <span class="kpi-lbl">TERBLOKIR CUTI (&lt; 100%)</span>
-        <strong class="kpi-val">{{ nakerStats.blocked_cuti_count }}</strong>
-        <small class="kpi-sub">
-          Khd &lt;100%: {{ nakerStats.kehadiran_tanpa_cuti_below_100 }} &bull; Ktptn &lt;100%: {{ nakerStats.ketepatan_hadir_below_100 }}
-        </small>
-      </div>
-
-      <div class="lwp-kpi is-slate">
-        <span class="kpi-lbl">CAPAIAN SITE (TERTIMBANG)</span>
-        <strong class="kpi-val">
-          {{ nakerStats.weighted_kehadiran_pct !== null ? `${nakerStats.weighted_kehadiran_pct}%` : '-' }}
-        </strong>
-        <small class="kpi-sub">
-          Ketepatan: {{ nakerStats.weighted_ketepatan_pct ?? '-' }}% &bull; Incl Cuti: {{ nakerStats.weighted_kehadiran_cuti_pct ?? '-' }}%
-        </small>
-      </div>
-    </div>
-
-    <!-- Research & Cross-Sheet Reconciliation Drawer -->
-    <div v-if="researchSummary" class="lwp-research-card">
-      <div class="lwp-research-head" @click="showResearchDetails = !showResearchDetails">
-        <div class="lwp-research-title">
-          <span>🔬 Hasil Research &amp; Validasi Silang Antar-Sheet</span>
-          <span v-if="crossChecks?.kehadiran?.is_matched" class="lwp-mini-pill is-ok">
-            ✓ Sheet KEHADIRAN Sinkron ({{ crossChecks.kehadiran.hari_penugasan?.toLocaleString('id-ID') }} HK)
-          </span>
-          <span v-if="crossChecks?.sdm?.is_matched" class="lwp-mini-pill is-ok">
-            ✓ Sheet SDM Sinkron ({{ crossChecks.sdm.sdm_total }} Naker)
-          </span>
-          <span v-if="circularFormulas.length > 0" class="lwp-mini-pill is-warn">
-            ⚠ {{ circularFormulas.length }} Formula Sirkular Ditangani Aman
-          </span>
-        </div>
-        <button type="button" class="lwp-toggle-btn">
-          {{ showResearchDetails ? '▲ Sembunyikan' : '▼ Tampilkan Detail Research' }}
-        </button>
-      </div>
-
-      <div v-if="showResearchDetails" class="lwp-research-body">
-        <div class="lwp-research-cols">
-          <!-- Validasi Silang Sheet -->
-          <div class="lwp-res-box">
-            <h5>1. Rekonsiliasi Per Sheet</h5>
-            <ul class="lwp-res-list">
-              <li v-for="so in researchSummary.sheets_overview" :key="'so-' + so.name">
-                <strong>{{ so.name }}</strong>: {{ so.row_count }} baris &times; {{ so.col_count }} kolom
-                <span v-if="so.formula_count">({{ so.formula_count }} formula dievaluasi)</span>
-              </li>
-              <li v-if="crossChecks?.kehadiran">
-                <strong>Cross-Check KEHADIRAN ({{ crossChecks.kehadiran.bulan }})</strong>:
-                Penugasan {{ crossChecks.kehadiran.hari_penugasan }} vs Labul {{ crossChecks.kehadiran.labul_hari_kerja }}
-                &mdash; <span :class="crossChecks.kehadiran.is_matched ? 'text-ok' : 'text-fail'">
-                  {{ crossChecks.kehadiran.is_matched ? '✓ Cocok 100%' : '⚠ Ada Selisih' }}
-                </span>
-              </li>
-              <li v-if="crossChecks?.sdm">
-                <strong>Cross-Check SDM ({{ crossChecks.sdm.bulan }})</strong>:
-                Total SDM {{ crossChecks.sdm.sdm_total }} vs Naker Aktif HK {{ crossChecks.sdm.active_hk_count }}
-                &mdash; <span :class="crossChecks.sdm.is_matched ? 'text-ok' : 'text-fail'">
-                  {{ crossChecks.sdm.is_matched ? '✓ Cocok 100%' : '⚠ Selisih' }}
-                </span>
-              </li>
-              <li v-if="crossChecks?.turnover">
-                <strong>TURN OVER</strong>: {{ crossChecks.turnover.total_events }} riwayat mutasi/resign/new-hire tercatat
-                <span v-if="crossChecks.turnover.month_events?.length">
-                  (Bulan ini: {{ crossChecks.turnover.month_events.map(ev => `${ev.nama} [${ev.type}]`).join(', ') }})
-                </span>
-              </li>
-            </ul>
-          </div>
-
-          <!-- Temuan & Anomali -->
-          <div class="lwp-res-box">
-            <h5>2. Temuan Data &amp; Anomali</h5>
-            <ul class="lwp-res-list">
-              <li v-if="nakerStats.sums">
-                <strong>Akumulasi Ketidakhadiran</strong>:
-                SK {{ nakerStats.sums.sk }} &bull; IZ {{ nakerStats.sums.iz }} &bull; IK {{ nakerStats.sums.ik }} &bull;
-                AL {{ nakerStats.sums.al }} &bull; CUTI {{ nakerStats.sums.cuti }} &bull; CTSK {{ nakerStats.sums.ctsk }} &bull;
-                CTD {{ nakerStats.sums.ctd }} &bull; Telat {{ nakerStats.sums.telat }}x
-              </li>
-              <li v-if="lateNakers.length > 0">
-                <strong>Terlambat ({{ lateNakers.length }} Naker)</strong>:
-                {{ lateNakers.map(l => `${l.nama} (${l.ketepatan_hadir_pct}%)`).join(', ') }}
-              </li>
-              <li v-if="zeroHkNakers.length > 0">
-                <strong>HK = 0 ({{ zeroHkNakers.length }} Naker)</strong>:
-                {{ zeroHkNakers.map(z => z.rsgn_days > 0 ? `${z.nama} [RESIGN ${z.rsgn_days} hr]` : `${z.nama} [Jadwal Kosong]`).join(', ') }}
-              </li>
-              <li v-if="unmatchedUsers.length > 0">
-                <strong>Belum Terhubung Akun User ({{ unmatchedUsers.length }})</strong>:
-                {{ unmatchedUsers.map(u => `${u.nama} (${u.username_sip || '-'})`).join(', ') }}
-              </li>
-              <li v-if="circularFormulas.length > 0">
-                <strong>Formula Sirkular Excel</strong>:
-                {{ circularFormulas.map(cf => `${cf.sheet}!${cf.cell} (${cf.formula})`).join(', ') }}
-              </li>
-            </ul>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- MODE 1: RINGKASAN NAKER & PARAMETER CUTI -->
+    <!-- MODE 1: RINGKASAN NAKER & PARAMETER CUTI (KPI hanya muncul di tab Ringkasan) -->
     <div v-if="viewMode === 'summary'" class="lwp-panel">
+      <div class="lwp-kpi-grid" style="margin-bottom: 10px;">
+        <div class="lwp-kpi is-blue" @click="filterEligibility = 'all'">
+          <div class="kpi-row-top">
+            <span class="kpi-lbl">Total Naker</span>
+            <strong class="kpi-val">{{ nakerStats.total_nakers }}</strong>
+          </div>
+          <small class="kpi-sub">{{ nakerStats.active_hk_count }} aktif HK &bull; {{ nakerStats.zero_hk_count }} HK = 0</small>
+        </div>
+
+        <div class="lwp-kpi is-green" @click="filterEligibility = 'eligible'">
+          <div class="kpi-row-top">
+            <span class="kpi-lbl">Boleh Cuti (100%)</span>
+            <strong class="kpi-val">{{ nakerStats.eligible_cuti_count }}</strong>
+          </div>
+          <small class="kpi-sub">100% hadir &amp; tepat</small>
+        </div>
+
+        <div class="lwp-kpi is-red" @click="filterEligibility = 'blocked'">
+          <div class="kpi-row-top">
+            <span class="kpi-lbl">Terblokir (&lt;100%)</span>
+            <strong class="kpi-val">{{ nakerStats.blocked_cuti_count }}</strong>
+          </div>
+          <small class="kpi-sub">Khd: {{ nakerStats.kehadiran_tanpa_cuti_below_100 }} &bull; Tpt: {{ nakerStats.ketepatan_hadir_below_100 }}</small>
+        </div>
+
+        <div class="lwp-kpi is-slate">
+          <div class="kpi-row-top">
+            <span class="kpi-lbl">Capaian Site</span>
+            <strong class="kpi-val">
+              {{ nakerStats.weighted_kehadiran_pct !== null ? `${nakerStats.weighted_kehadiran_pct}%` : '-' }}
+            </strong>
+          </div>
+          <small class="kpi-sub">Tepat: {{ nakerStats.weighted_ketepatan_pct ?? '-' }}% &bull; Cuti: {{ nakerStats.weighted_kehadiran_cuti_pct ?? '-' }}%</small>
+        </div>
+      </div>
+
       <div class="lwp-toolbar">
         <input
           v-model="searchNaker"
@@ -587,10 +512,10 @@ const hasMatrixMetrics = computed(() => {
             type="button"
             class="lwp-sheet-tab"
             :class="{ active: activeSheetIdx === sIdx }"
+            :title="`${sh.name} (${sh.row_count}×${sh.col_count})`"
             @click="activeSheetIdx = sIdx"
           >
-            <span>📄 {{ sh.name }}</span>
-            <small>{{ sh.row_count }}&times;{{ sh.col_count }}</small>
+            <span>{{ sh.name }}</span>
           </button>
         </div>
 
@@ -601,9 +526,6 @@ const hasMatrixMetrics = computed(() => {
             placeholder="Filter baris di sheet ini..."
             class="lwp-search-xs"
           />
-          <span v-if="activeSheet?.formula_count" class="lwp-formula-badge" title="Arahkan kursor ke sel bertanda fx untuk melihat formula Excel asli">
-            fx {{ activeSheet.formula_count }} formula
-          </span>
         </div>
       </div>
 
@@ -634,7 +556,7 @@ const hasMatrixMetrics = computed(() => {
     </div>
 
     <!-- MODE 3: REKAP PER LAYANAN -->
-    <div v-else class="lwp-panel">
+    <div v-else-if="viewMode === 'layanan'" class="lwp-panel">
       <div class="lwp-table-scroll">
         <table class="lwp-table">
           <thead>
@@ -660,6 +582,73 @@ const hasMatrixMetrics = computed(() => {
             </tr>
           </tbody>
         </table>
+      </div>
+    </div>
+
+    <!-- MODE 4: RESEARCH & VALIDASI SILANG -->
+    <div v-else class="lwp-panel">
+      <div v-if="researchSummary" class="lwp-research-card">
+        <div class="lwp-research-body" style="border-top: none;">
+          <div class="lwp-research-cols">
+            <div class="lwp-res-box">
+              <h5>1. Rekonsiliasi Per Sheet</h5>
+              <ul class="lwp-res-list">
+                <li v-for="so in researchSummary.sheets_overview" :key="'so-' + so.name">
+                  <strong>{{ so.name }}</strong>: {{ so.row_count }} baris &times; {{ so.col_count }} kolom
+                  <span v-if="so.formula_count">({{ so.formula_count }} formula)</span>
+                </li>
+                <li v-if="crossChecks?.kehadiran">
+                  <strong>KEHADIRAN ({{ crossChecks.kehadiran.bulan }})</strong>:
+                  {{ crossChecks.kehadiran.hari_penugasan }} vs {{ crossChecks.kehadiran.labul_hari_kerja }} HK
+                  &mdash; <span :class="crossChecks.kehadiran.is_matched ? 'text-ok' : 'text-fail'">
+                    {{ crossChecks.kehadiran.is_matched ? '✓ Cocok' : '⚠ Selisih' }}
+                  </span>
+                </li>
+                <li v-if="crossChecks?.sdm">
+                  <strong>SDM ({{ crossChecks.sdm.bulan }})</strong>:
+                  {{ crossChecks.sdm.sdm_total }} vs {{ crossChecks.sdm.active_hk_count }} HK&gt;0
+                  &mdash; <span :class="crossChecks.sdm.is_matched ? 'text-ok' : 'text-fail'">
+                    {{ crossChecks.sdm.is_matched ? '✓ Cocok' : '⚠ Selisih' }}
+                  </span>
+                </li>
+                <li v-if="crossChecks?.turnover">
+                  <strong>TURN OVER</strong>: {{ crossChecks.turnover.total_events }} riwayat
+                  <span v-if="crossChecks.turnover.month_events?.length">
+                    ({{ crossChecks.turnover.month_events.map(ev => `${ev.nama} [${ev.type}]`).join(', ') }})
+                  </span>
+                </li>
+              </ul>
+            </div>
+
+            <div class="lwp-res-box">
+              <h5>2. Temuan Data &amp; Anomali</h5>
+              <ul class="lwp-res-list">
+                <li v-if="nakerStats.sums">
+                  <strong>Ketidakhadiran</strong>:
+                  SK {{ nakerStats.sums.sk }} &bull; IZ {{ nakerStats.sums.iz }} &bull; IK {{ nakerStats.sums.ik }} &bull;
+                  AL {{ nakerStats.sums.al }} &bull; CUTI {{ nakerStats.sums.cuti }} &bull; CTSK {{ nakerStats.sums.ctsk }} &bull;
+                  CTD {{ nakerStats.sums.ctd }} &bull; Telat {{ nakerStats.sums.telat }}x
+                </li>
+                <li v-if="lateNakers.length > 0">
+                  <strong>Terlambat ({{ lateNakers.length }})</strong>:
+                  {{ lateNakers.map(l => `${l.nama} (${l.ketepatan_hadir_pct}%)`).join(', ') }}
+                </li>
+                <li v-if="zeroHkNakers.length > 0">
+                  <strong>HK = 0 ({{ zeroHkNakers.length }})</strong>:
+                  {{ zeroHkNakers.map(z => z.rsgn_days > 0 ? `${z.nama} [RESIGN ${z.rsgn_days} hr]` : `${z.nama} [Kosong]`).join(', ') }}
+                </li>
+                <li v-if="unmatchedUsers.length > 0">
+                  <strong>Non-Akun ({{ unmatchedUsers.length }})</strong>:
+                  {{ unmatchedUsers.map(u => `${u.nama} (${u.username_sip || '-'})`).join(', ') }}
+                </li>
+                <li v-if="circularFormulas.length > 0">
+                  <strong>Formula Sirkular</strong>:
+                  {{ circularFormulas.map(cf => `${cf.sheet}!${cf.cell} (${cf.formula})`).join(', ') }}
+                </li>
+              </ul>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -744,12 +733,12 @@ const hasMatrixMetrics = computed(() => {
 
 .lwp-kpi-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 8px;
 }
 .lwp-kpi {
-  padding: 10px 13px;
-  border-radius: 11px;
+  padding: 8px 12px;
+  border-radius: 10px;
   border: 1px solid #e2e8f0;
   background: #f8fafc;
   display: flex;
@@ -757,13 +746,19 @@ const hasMatrixMetrics = computed(() => {
   gap: 2px;
   cursor: pointer;
 }
-.lwp-kpi.is-blue { border-left: 4px solid #2563eb; background: #eff6ff; }
-.lwp-kpi.is-green { border-left: 4px solid #059669; background: #ecfdf5; }
-.lwp-kpi.is-red { border-left: 4px solid #dc2626; background: #fef2f2; }
-.lwp-kpi.is-slate { border-left: 4px solid #475569; background: #f8fafc; cursor: default; }
+.kpi-row-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.lwp-kpi.is-blue { border-left: 3px solid #2563eb; background: #eff6ff; }
+.lwp-kpi.is-green { border-left: 3px solid #059669; background: #ecfdf5; }
+.lwp-kpi.is-red { border-left: 3px solid #dc2626; background: #fef2f2; }
+.lwp-kpi.is-slate { border-left: 3px solid #475569; background: #f8fafc; cursor: default; }
 .kpi-lbl { font-size: 0.68rem; font-weight: 800; color: #475569; }
-.kpi-val { font-size: 1.25rem; font-weight: 800; color: #0f172a; }
-.kpi-sub { font-size: 0.7rem; color: #64748b; }
+.kpi-val { font-size: 1.08rem; font-weight: 800; color: #0f172a; }
+.kpi-sub { font-size: 0.67rem; color: #64748b; }
 
 .lwp-research-card {
   border: 1px solid #cbd5e1;
@@ -859,7 +854,7 @@ const hasMatrixMetrics = computed(() => {
 
 .lwp-table-scroll,
 .lwp-raw-scroll {
-  max-height: 490px;
+  max-height: 580px;
   overflow: auto;
   border: 1px solid #e2e8f0;
   border-radius: 10px;
