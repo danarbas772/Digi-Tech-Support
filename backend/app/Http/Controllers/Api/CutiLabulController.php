@@ -13,6 +13,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Storage;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 class CutiLabulController extends Controller
 {
@@ -45,9 +46,13 @@ class CutiLabulController extends Controller
                     'bulan'                 => (int)$labul->bulan,
                     'month_name'            => "{$monthLabel} {$labul->tahun}",
                     'layanan'               => $labul->layanan,
+                    'site'                  => $labul->site,
                     'source_type'           => $labul->source_type,
                     'original_filename'     => $labul->original_filename,
                     'source_sheet'          => $labul->source_sheet,
+                    'has_sheets_preview'    => !empty($labul->sheets_data) || ($labul->file_path && Storage::disk('local')->exists($labul->file_path)),
+                    'has_file'              => (bool)($labul->file_path && Storage::disk('local')->exists($labul->file_path)),
+                    'sheets_count'          => is_array($labul->sheets_data) ? count($labul->sheets_data) : ($labul->source_type === 'MANUAL' ? 1 : 0),
                     'notes'                 => $labul->notes,
                     'imported_nakers_count' => (int)$labul->imported_nakers_count,
                     'below_hundred_count'   => (int)$labul->below_hundred_count,
@@ -73,15 +78,17 @@ class CutiLabulController extends Controller
         $nakers = $kuotaQuery->get()->map(function (CutiKuota $k) {
             $khd = round((float)($k->kehadiran_pct ?? 100.0), 2);
             $ktp = round((float)($k->ketepatan_hadir_pct ?? 100.0), 2);
+            $eligibleAttendance = ($khd >= 100.0 && $ktp >= 100.0);
             return [
-                'kuota_id'            => $k->id,
-                'user_id'             => $k->user_id,
-                'nama'                => $k->nama,
-                'layanan'             => $k->layanan,
-                'kehadiran_pct'       => $khd,
-                'ketepatan_hadir_pct' => $ktp,
-                'total_late_minutes'  => (int)($k->total_late_minutes ?? 0),
-                'eligible_req_off'    => ($khd >= 100.0 && $ktp >= 100.0),
+                'kuota_id'                 => $k->id,
+                'user_id'                  => $k->user_id,
+                'nama'                     => $k->nama,
+                'layanan'                  => $k->layanan,
+                'kehadiran_pct'            => $khd,
+                'ketepatan_hadir_pct'      => $ktp,
+                'total_late_minutes'       => (int)($k->total_late_minutes ?? 0),
+                'eligible_cuti_attendance' => $eligibleAttendance,
+                'eligible_req_off'         => true,
             ];
         })->values();
 
@@ -97,19 +104,65 @@ class CutiLabulController extends Controller
     {
         $labul->load('uploader:id,name');
         $monthLabel = LabulImportService::MONTH_NAMES_ID[$labul->bulan] ?? (string)$labul->bulan;
-        $entries = $labul->entries()->orderBy('nama')->get()->map(function (CutiLabulEntry $e) {
+        $rawEntries = $labul->entries()->orderBy('nama')->get();
+
+        // Lazy backfill untuk arsip lama yang diunggah sebelum kolom sheets_data tersedia
+        $sheets = $labul->sheets_data;
+        $researchSummary = $labul->research_summary;
+        if (empty($sheets) && $labul->file_path && Storage::disk('local')->exists($labul->file_path)) {
+            try {
+                $fullPath = Storage::disk('local')->path($labul->file_path);
+                $ext = strtolower(pathinfo((string)($labul->original_filename ?: $labul->file_path), PATHINFO_EXTENSION) ?: 'xlsx');
+                $parsed = $this->labulService->parseSpreadsheet($fullPath, $ext, null, $labul->original_filename);
+                $sheets = $parsed['sheets'] ?? null;
+                $researchSummary = $researchSummary ?: ($parsed['research_summary'] ?? null);
+            } catch (\Throwable) {
+                $sheets = null;
+            }
+        }
+        if (empty($sheets)) {
+            $sheets = $this->labulService->buildSyntheticSheetsFromEntries($labul, $rawEntries);
+        }
+
+        $entries = $rawEntries->map(function (CutiLabulEntry $e) {
             $khd = round((float)$e->kehadiran_pct, 2);
+            $khdIncl = round((float)($e->kehadiran_dengan_cuti_pct ?? $khd), 2);
             $ktp = round((float)$e->ketepatan_hadir_pct, 2);
+            $eligibleAttendance = ($khd >= 100.0 && $ktp >= 100.0);
             return [
-                'id'                  => $e->id,
-                'nama'                => $e->nama,
-                'username_sip'        => $e->username_sip,
-                'layanan'             => $e->layanan,
-                'kehadiran_pct'       => $khd,
-                'ketepatan_hadir_pct' => $ktp,
-                'total_late_minutes'  => (int)$e->total_late_minutes,
-                'catatan'             => $e->catatan,
-                'eligible_req_off'    => ($khd >= 100.0 && $ktp >= 100.0),
+                'id'                            => $e->id,
+                'nama'                          => $e->nama,
+                'username_sip'                  => $e->username_sip,
+                'layanan'                       => $e->layanan,
+                'site'                          => $e->site,
+                'gender'                        => $e->gender,
+                'level'                         => $e->level,
+                'total_hari_kerja'              => (int)$e->total_hari_kerja,
+                'sk_days'                       => (int)$e->sk_days,
+                'iz_days'                       => (int)$e->iz_days,
+                'ik_days'                       => (int)$e->ik_days,
+                'al_days'                       => (int)$e->al_days,
+                'cuti_days'                     => (int)$e->cuti_days,
+                'ctsk_days'                     => (int)$e->ctsk_days,
+                'ctd_days'                      => (int)$e->ctd_days,
+                'rsgn_days'                     => (int)$e->rsgn_days,
+                'tr_days'                       => (int)$e->tr_days,
+                'total_tidak_masuk_tanpa_cuti'  => (int)$e->total_tidak_masuk_tanpa_cuti,
+                'total_masuk_tanpa_cuti'        => (int)$e->total_masuk_tanpa_cuti,
+                'total_tidak_masuk_dengan_cuti' => (int)$e->total_tidak_masuk_dengan_cuti,
+                'total_masuk_dengan_cuti'       => (int)$e->total_masuk_dengan_cuti,
+                'jumlah_telat'                  => (int)$e->jumlah_telat,
+                'total_ketepatan_hadir'         => (int)$e->total_ketepatan_hadir,
+                'kehadiran_pct'                 => $khd,
+                'kehadiran_dengan_cuti_pct'     => $khdIncl,
+                'ketepatan_hadir_pct'           => $ktp,
+                'total_late_minutes'            => (int)$e->total_late_minutes,
+                'catatan'                       => $e->catatan,
+                'ket_telat'                     => $e->ket_telat,
+                'ket_sakit_ctd'                 => $e->ket_sakit_ctd,
+                'daily_shifts'                  => $e->daily_shifts ?? [],
+                'eligible_cuti_attendance'      => $eligibleAttendance,
+                'eligible_req_off'              => true,
             ];
         })->values();
 
@@ -121,14 +174,36 @@ class CutiLabulController extends Controller
                 'bulan'                 => (int)$labul->bulan,
                 'month_name'            => "{$monthLabel} {$labul->tahun}",
                 'layanan'               => $labul->layanan,
+                'site'                  => $labul->site,
                 'source_type'           => $labul->source_type,
+                'source_sheet'          => $labul->source_sheet,
                 'original_filename'     => $labul->original_filename,
+                'has_file'              => (bool)($labul->file_path && Storage::disk('local')->exists($labul->file_path)),
                 'notes'                 => $labul->notes,
                 'imported_nakers_count' => (int)$labul->imported_nakers_count,
                 'below_hundred_count'   => (int)$labul->below_hundred_count,
                 'uploader_name'         => $labul->uploader?->name ?? 'Desk Control',
+                'created_at'            => $labul->created_at?->toIso8601String(),
             ],
-            'entries' => $entries,
+            'research_summary' => $researchSummary,
+            'sheets'           => $sheets,
+            'entries'          => $entries,
+        ]);
+    }
+
+    public function downloadFile(CutiLabul $labul): BinaryFileResponse|JsonResponse
+    {
+        if (!$labul->file_path || !Storage::disk('local')->exists($labul->file_path)) {
+            return response()->json(['message' => 'File asli Labul tidak ditemukan di penyimpanan server.'], 404);
+        }
+
+        $fullPath = Storage::disk('local')->path($labul->file_path);
+        $filename = str_replace('"', '', $labul->original_filename ?: "labul-{$labul->tahun}-{$labul->bulan}.xlsx");
+        $mimeType = $labul->mime_type ?: (@mime_content_type($fullPath) ?: 'application/octet-stream');
+
+        return response()->file($fullPath, [
+            'Content-Type'        => $mimeType,
+            'Content-Disposition' => 'attachment; filename="' . $filename . '"',
         ]);
     }
 
@@ -177,7 +252,8 @@ class CutiLabulController extends Controller
             $parsed = $this->labulService->parseSpreadsheet(
                 $file->getRealPath(),
                 $ext,
-                $request->filled('layanan') ? trim((string)$request->input('layanan')) : null
+                $request->filled('layanan') ? trim((string)$request->input('layanan')) : null,
+                $file->getClientOriginalName()
             );
         } catch (\Throwable $e) {
             return response()->json(['message' => $e->getMessage()], 422);
@@ -192,12 +268,13 @@ class CutiLabulController extends Controller
     public function store(Request $request): JsonResponse
     {
         $validated = $request->validate([
-            'file'    => ['required', 'file', 'mimes:xlsx,xls,csv,txt', 'max:20480'],
-            'tahun'   => ['required', 'integer', 'min:2020', 'max:2050'],
-            'bulan'   => ['required', 'integer', 'min:1', 'max:12'],
-            'layanan' => ['nullable', 'string', 'max:255'],
-            'title'   => ['nullable', 'string', 'max:255'],
-            'notes'   => ['nullable', 'string', 'max:1000'],
+            'file'               => ['required', 'file', 'mimes:xlsx,xls,csv,txt', 'max:20480'],
+            'tahun'              => ['required', 'integer', 'min:2020', 'max:2050'],
+            'bulan'              => ['required', 'integer', 'min:1', 'max:12'],
+            'layanan'            => ['nullable', 'string', 'max:255'],
+            'title'              => ['nullable', 'string', 'max:255'],
+            'notes'              => ['nullable', 'string', 'max:1000'],
+            'auto_detect_period' => ['nullable', 'boolean'],
         ]);
 
         $file = $request->file('file');
@@ -207,13 +284,19 @@ class CutiLabulController extends Controller
         $layananFilter = !empty($validated['layanan']) ? trim((string)$validated['layanan']) : null;
 
         try {
-            $parsed = $this->labulService->parseSpreadsheet($file->getRealPath(), $ext, $layananFilter);
+            $parsed = $this->labulService->parseSpreadsheet(
+                $file->getRealPath(),
+                $ext,
+                $layananFilter,
+                $file->getClientOriginalName()
+            );
         } catch (\Throwable $e) {
             return response()->json(['message' => $e->getMessage()], 422);
         }
 
-        $tahun = (int)$validated['tahun'];
-        $bulan = (int)$validated['bulan'];
+        $autoDetect = filter_var($request->input('auto_detect_period', false), FILTER_VALIDATE_BOOLEAN);
+        $tahun = ($autoDetect && !empty($parsed['detected_tahun'])) ? (int)$parsed['detected_tahun'] : (int)$validated['tahun'];
+        $bulan = ($autoDetect && !empty($parsed['detected_bulan'])) ? (int)$parsed['detected_bulan'] : (int)$validated['bulan'];
         $monthLabel = LabulImportService::MONTH_NAMES_ID[$bulan] ?? (string)$bulan;
         $title = trim((string)($validated['title'] ?? '')) ?: "Labul Kehadiran {$monthLabel} {$tahun}";
 
@@ -224,6 +307,7 @@ class CutiLabulController extends Controller
             'tahun'             => $tahun,
             'bulan'             => $bulan,
             'layanan'           => $layananFilter ?: 'ALL LAYANAN',
+            'site'              => $parsed['detected_site'] ?? null,
             'source_type'       => 'FILE',
             'original_filename' => $file->getClientOriginalName(),
             'file_path'         => $storedPath,
@@ -231,13 +315,15 @@ class CutiLabulController extends Controller
             'file_size'         => $file->getSize(),
             'notes'             => $validated['notes'] ?? null,
             'source_sheet'      => $parsed['source_sheet'] ?? null,
+            'sheets_data'       => $parsed['sheets'] ?? null,
+            'research_summary'  => $parsed['research_summary'] ?? null,
             'uploaded_by'       => $request->user()?->id,
         ]);
 
         $this->labulService->persistLabulEntries($labul, $parsed['entries']);
 
         return response()->json([
-            'message' => "Labul '{$labul->title}' berhasil diunggah ({$labul->imported_nakers_count} naker, {$labul->below_hundred_count} naker < 100%). Parameter REQ OFF telah diperbarui.",
+            'message' => "Labul '{$labul->title}' berhasil diunggah ({$labul->imported_nakers_count} naker, {$labul->below_hundred_count} naker < 100%). Parameter kelayakan Cuti Tahunan (wajib 100%) telah diperbarui.",
             'data'    => $labul->fresh(),
         ], 201);
     }

@@ -610,9 +610,6 @@ onMounted(() => {
           </span>
         </div>
         <h3 class="ncd-title">Saldo Cuti, Rekap Bulanan &amp; Jadwal Saya</h3>
-        <p class="ncd-subtitle">
-          Ringkasan kuota tahun {{ rekapTahun }}, pemakaian bulanan JAN–DES, dan jadwal libur / cuti resmi dari Desk Control.
-        </p>
       </div>
 
       <div class="ncd-header-actions">

@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\CutiKuota;
+use App\Models\CutiLabulEntry;
 use App\Models\Setting;
 use App\Models\User;
 use Carbon\Carbon;
@@ -820,8 +821,13 @@ class CutiRuleService
         );
     }
 
-    public function decorateKuotaForApi(CutiKuota $kuota, ?array $rules = null, ?User $matchedUser = null): array
-    {
+    public function decorateKuotaForApi(
+        CutiKuota $kuota,
+        ?array $rules = null,
+        ?User $matchedUser = null,
+        ?CutiLabulEntry $periodLabulEntry = null,
+        bool $strictPeriodScope = false
+    ): array {
         $rules = $rules ?? $this->getRules();
         $eval = $this->evaluateKuota($kuota, $rules);
         $user = $matchedUser ?: ($kuota->relationLoaded('user') ? $kuota->getRelation('user') : null);
@@ -841,16 +847,40 @@ class CutiRuleService
         $arr['level'] = $this->resolveLevel((string)$kuota->layanan);
         $arr['team_leader'] = $this->resolveTeamLeader($kuota, $user);
 
-        $khdPct = round((float)($kuota->kehadiran_pct ?? 100.0), 2);
-        $ktpPct = round((float)($kuota->ketepatan_hadir_pct ?? 100.0), 2);
-        $eligibleReqOff = ($khdPct >= 100.0 && $ktpPct >= 100.0);
+        if ($periodLabulEntry !== null) {
+            $khdPct = round((float)$periodLabulEntry->kehadiran_pct, 2);
+            $ktpPct = round((float)$periodLabulEntry->ketepatan_hadir_pct, 2);
+            $lateMin = (int)$periodLabulEntry->total_late_minutes;
+            $monthName = LabulImportService::MONTH_NAMES_ID[(int)$periodLabulEntry->bulan] ?? (string)$periodLabulEntry->bulan;
+            $labulPeriodLabel = "{$monthName} {$periodLabulEntry->tahun}";
+        } else {
+            $khdPct = $strictPeriodScope ? 100.0 : round((float)($kuota->kehadiran_pct ?? 100.0), 2);
+            $ktpPct = $strictPeriodScope ? 100.0 : round((float)($kuota->ketepatan_hadir_pct ?? 100.0), 2);
+            $lateMin = $strictPeriodScope ? 0 : (int)($kuota->total_late_minutes ?? 0);
+            $labulPeriodLabel = null;
+        }
+
+        $eligibleAttendance = ($khdPct >= 100.0 && $ktpPct >= 100.0);
+        $eligibleReqOff = ($eval['eligible'] || (bool)$rules['allow_req_off_below_tenure']);
 
         $arr['kehadiran_pct'] = $khdPct;
         $arr['ketepatan_hadir_pct'] = $ktpPct;
+        $arr['total_late_minutes'] = $lateMin;
+        $arr['labul_has_entry'] = $periodLabulEntry !== null;
+        $arr['labul_tahun'] = $periodLabulEntry ? (int)$periodLabulEntry->tahun : null;
+        $arr['labul_bulan'] = $periodLabulEntry ? (int)$periodLabulEntry->bulan : null;
+        $arr['labul_period_label'] = $labulPeriodLabel;
+        $arr['labul_site'] = $periodLabulEntry?->site;
+        $arr['eligible_cuti_attendance'] = $eligibleAttendance;
+        $arr['eligible_cuti_tahunan'] = ($eval['eligible'] && $eligibleAttendance);
         $arr['eligible_req_off'] = $eligibleReqOff;
+        $periodSuffix = $labulPeriodLabel ? " pada Labul {$labulPeriodLabel}" : '';
+        $arr['cuti_attendance_ineligible_reason'] = $eligibleAttendance
+            ? null
+            : "Kehadiran ({$khdPct}%) & Ketepatan Hadir ({$ktpPct}%){$periodSuffix} belum 100% — tidak dapat mengambil Cuti Tahunan, hanya dapat mengajukan Request OFF.";
         $arr['req_off_ineligible_reason'] = $eligibleReqOff
             ? null
-            : "Kehadiran ({$khdPct}%) & Ketepatan Hadir ({$ktpPct}%) belum 100% — hanya dapat mengajukan Cuti.";
+            : "Masa kerja belum memenuhi syarat minimal ({$eval['reason']}).";
 
         $resYear = $kuota->resigned_year ?: $user?->resigned_year;
         $resMonth = $kuota->resigned_month ?: $user?->resigned_month;

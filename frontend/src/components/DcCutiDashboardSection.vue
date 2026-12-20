@@ -691,9 +691,6 @@ onBeforeUnmount(() => {
             </span>
           </div>
           <h3 class="dc-hero-title">Analitik Pengajuan Cuti &amp; Request OFF Naker</h3>
-          <p class="dc-hero-subtitle">
-            Monitoring jumlah pengajuan cuti per layanan &amp; bulanan, sebaran tanggal pengajuan, persentase dari total naker, dan tren bulanan.
-          </p>
         </div>
 
         <div class="dc-hero-cta">
@@ -826,7 +823,6 @@ onBeforeUnmount(() => {
       <div class="dc-card-head">
         <div>
           <h4 class="dc-card-title">Jumlah Pengajuan Cuti &amp; OFF Per Layanan &amp; All ({{ dashboardData.meta?.month_name }})</h4>
-          <p class="dc-card-desc">Klik salah satu baris layanan untuk memfilter diagram tanggal, diagram bulat, dan tren bulanan.</p>
         </div>
         <button v-if="filterLayanan" type="button" class="dc-clear-chip" @click="filterLayanan = ''; fetchDcDashboard();">
           Filter Layanan: {{ filterLayanan }} &times;
@@ -909,7 +905,6 @@ onBeforeUnmount(() => {
         <div class="dc-card-head">
           <div>
             <h4 class="dc-card-title">Statistik Cuti &amp; OFF (% dari Total Naker)</h4>
-            <p class="dc-card-desc">Persentase naker mengambil Cuti/CTD &amp; Request OFF pada {{ dashboardData.meta?.month_name }}.</p>
           </div>
           <div class="dc-mini-toggle">
             <button type="button" class="m-tog-btn" :class="{ active: pieViewMode === 'naker' }" @click="pieViewMode = 'naker'">
@@ -1019,7 +1014,6 @@ onBeforeUnmount(() => {
         <div class="dc-card-head">
           <div>
             <h4 class="dc-card-title">Daftar Naker &amp; Layanan yang Mengajukan ({{ filteredApplicants.length }})</h4>
-            <p class="dc-card-desc">Rincian tanggal cuti/OFF yang diajukan naker pada {{ dashboardData.meta?.month_name }}.</p>
           </div>
 
           <button v-if="selectedDayFilter !== null" type="button" class="dc-clear-chip" @click="selectedDayFilter = null">

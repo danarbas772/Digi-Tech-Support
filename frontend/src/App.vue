@@ -43,7 +43,7 @@ const APPROVAL_TABS = [
   { tab: 'jadwal_matriks', label: 'Jadwal Matriks & Request' },
   { tab: 'input_ctd', label: 'Validasi & Approval CTD' },
   { tab: 'upload_final', label: 'Jadwal Final' },
-  { tab: 'upload_labul', label: 'Upload Labul' },
+  { tab: 'upload_labul', label: 'Labul & Preview' },
 ];
 
 const HISTORY_TABS = [

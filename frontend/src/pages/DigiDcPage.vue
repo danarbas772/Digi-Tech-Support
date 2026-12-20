@@ -74,6 +74,7 @@ const successMsg = ref('');
 const myKuota = ref(null);
 const mySubmissionKuota = ref(null);
 const latestLabulInfo = ref(null);
+const referenceLabulInfo = ref(null);
 const myRequestsList = ref([]);
 const loadingMyRequests = ref(false);
 const cutiRules = ref({
@@ -302,19 +303,6 @@ function getRequestTypeLabel(type, short = false) {
   }
 }
 
-function getRequestTypeTip(type) {
-  switch (type) {
-    case 'REQ_OFF':
-      return "Simbol 'L' • Maksimal 2 tanggal pilihan (TGL REQ OFF 1 & 2) • Tidak memotong kuota.";
-    case 'CTSK_MENIKAH':
-      return "Simbol 'CTSK' • Rentang maksimal 5 hari kalender (lintas bulan, memotong kuota).";
-    case 'CTSK_MELAHIRKAN':
-      return "Simbol 'CTSK' • Rentang maksimal 90 hari kalender (lintas bulan, memotong kuota).";
-    default:
-      return "Simbol 'CUTI' • Maksimal 2 tanggal pilihan (TGL CUTI 1 & 2) • Memotong kuota tahunan.";
-  }
-}
-
 function getRequestTypePillClass(type, matrixType = '') {
   if (matrixType === 'CTD' || type === 'CTD') return 'pill-ctd';
   if (matrixType === 'CTSK' || isCtskType(type)) return 'pill-ctsk';
@@ -339,7 +327,8 @@ const reqTotalDurationDays = computed(() => {
 const hasBlockedTypeInForm = computed(() => {
   return reqForm.value.items.some(it => (
     (it.request_type === 'REQ_OFF' && !isReqNakerEligibleForReqOff.value)
-    || (isQuotaCutiType(it.request_type) && !isReqNakerEligibleForCuti.value)
+    || (it.request_type === 'CUTI_TAHUNAN' && !isReqNakerEligibleForCutiTahunan.value)
+    || (isCtskType(it.request_type) && !isReqNakerEligibleForCuti.value)
   ));
 });
 
@@ -613,6 +602,9 @@ function isTypeOptionDisabled(type, currentItem) {
   if (type === 'REQ_OFF' && !isReqNakerEligibleForReqOff.value) {
     return true;
   }
+  if (type === 'CUTI_TAHUNAN' && !isReqNakerEligibleForCutiTahunan.value) {
+    return true;
+  }
   if (opt.requiresTenure && !isReqNakerEligibleForCuti.value) {
     return true;
   }
@@ -623,6 +615,7 @@ function getEligibleRequestTypes() {
   return REQUEST_TYPE_OPTIONS
     .filter((opt) => {
       if (opt.value === 'REQ_OFF') return isReqNakerEligibleForReqOff.value;
+      if (opt.value === 'CUTI_TAHUNAN') return isReqNakerEligibleForCutiTahunan.value;
       return isReqNakerEligibleForCuti.value;
     })
     .map(opt => opt.value);
@@ -702,12 +695,29 @@ const activeKetepatanPct = computed(() => {
   return v !== undefined && v !== null ? Number(v) : 100;
 });
 
+function formatNakerLabulLabel(stats) {
+  if (stats?.labul_period_label) {
+    return `Labul ${stats.labul_period_label}`;
+  }
+  if (referenceLabulInfo.value?.label) {
+    return stats?.labul_has_entry === false
+      ? `Default (belum di Labul ${referenceLabulInfo.value.label})`
+      : `Labul ${referenceLabulInfo.value.label}`;
+  }
+  return 'Default 100% (belum ada Labul)';
+}
+
+const activeLabulPeriodLabel = computed(() => formatNakerLabulLabel(activeReqNakerStats.value));
+
 const isReqNakerAttendanceFull = computed(() => {
   return activeKehadiranPct.value >= 100 && activeKetepatanPct.value >= 100;
 });
 
+const isReqNakerEligibleForCutiTahunan = computed(() => {
+  return isReqNakerEligibleForCuti.value && isReqNakerAttendanceFull.value;
+});
+
 const isReqNakerEligibleForReqOff = computed(() => {
-  if (!isReqNakerAttendanceFull.value) return false;
   return isReqNakerEligibleForCuti.value || Boolean(cutiRules.value.allow_req_off_below_tenure);
 });
 
@@ -719,6 +729,8 @@ const selectedCtdNakerStats = computed(() => {
   const norm = ctdForm.value.nama.trim().toLowerCase();
   return allNakersForSelect.value.find(n => (n.nama || '').trim().toLowerCase() === norm) || null;
 });
+
+const selectedCtdLabulPeriodLabel = computed(() => formatNakerLabulLabel(selectedCtdNakerStats.value));
 
 const currentMonthStartDate = computed(() => {
   return submissionPeriod.value.current_month_start
@@ -922,6 +934,7 @@ async function fetchRekap() {
     resignedNakersList.value = Array.isArray(data.resigned_nakers) ? data.resigned_nakers : [];
     myKuota.value      = data.my_kuota || null;
     latestLabulInfo.value = data.latest_labul || null;
+    referenceLabulInfo.value = data.reference_labul || data.latest_labul || null;
     if (!isDcOrAdmin.value) {
       if (Number(rekapTahun.value) === Number(submissionPeriod.value.year)) {
         mySubmissionKuota.value = myKuota.value;
@@ -929,6 +942,9 @@ async function fetchRekap() {
         api.get('/cuti/rekap', { params: { tahun: submissionPeriod.value.year, per_page: 1 } })
           .then((res) => {
             mySubmissionKuota.value = res.data?.my_kuota || null;
+            if (res.data?.reference_labul || res.data?.latest_labul) {
+              referenceLabulInfo.value = res.data.reference_labul || res.data.latest_labul;
+            }
           })
           .catch(() => {});
       }
@@ -1245,19 +1261,21 @@ function onCutiSettingsUpdated() {
 }
 
 watch(
-  [isReqNakerEligibleForCuti, isReqNakerEligibleForReqOff, () => cutiRules.value.allow_req_off_below_tenure],
-  ([eligibleCuti, eligibleReqOff, allowReqOff]) => {
-    if (!eligibleReqOff && eligibleCuti) {
+  [isReqNakerEligibleForCuti, isReqNakerEligibleForCutiTahunan, isReqNakerEligibleForReqOff, () => cutiRules.value.allow_req_off_below_tenure],
+  ([eligibleCuti, eligibleCutiTahunan, eligibleReqOff, allowReqOff]) => {
+    if ((!eligibleCutiTahunan || (!eligibleCuti && allowReqOff)) && eligibleReqOff) {
       reqForm.value.items.forEach((item) => {
-        if (item.request_type === 'REQ_OFF' && !reqForm.value.items.some(o => o.id !== item.id && o.request_type === 'CUTI_TAHUNAN')) {
-          item.request_type = 'CUTI_TAHUNAN';
+        const mustSwitch = (!eligibleCuti && isQuotaCutiType(item.request_type))
+          || (!eligibleCutiTahunan && item.request_type === 'CUTI_TAHUNAN');
+        if (mustSwitch && !reqForm.value.items.some(o => o.id !== item.id && o.request_type === 'REQ_OFF')) {
+          item.request_type = 'REQ_OFF';
           onItemTypeChange(item);
         }
       });
-    } else if (!eligibleCuti && allowReqOff && isReqNakerAttendanceFull.value) {
+    } else if (!eligibleReqOff && eligibleCutiTahunan) {
       reqForm.value.items.forEach((item) => {
-        if (isQuotaCutiType(item.request_type) && !reqForm.value.items.some(o => o.id !== item.id && o.request_type === 'REQ_OFF')) {
-          item.request_type = 'REQ_OFF';
+        if (item.request_type === 'REQ_OFF' && !reqForm.value.items.some(o => o.id !== item.id && o.request_type === 'CUTI_TAHUNAN')) {
+          item.request_type = 'CUTI_TAHUNAN';
           onItemTypeChange(item);
         }
       });
@@ -2834,14 +2852,6 @@ onUnmounted(() => {
         <h1 class="dc-main-title">
           {{ isDcOrAdmin ? 'Digi DC \u2014 Monitoring Cuti & Request OFF' : 'Monitoring Cuti & Request OFF' }}
         </h1>
-        <p class="dc-main-subtitle">
-          <template v-if="isDcOrAdmin">
-            Rekap kuota cuti seluruh naker ({{ cutiRules.annual_quota }} hari/tahun), matriks jadwal cuti &amp; request libur (OFF), validasi Desk Control, dan pencatatan CTD.
-          </template>
-          <template v-else>
-            Standar cuti tahunan {{ cutiRules.annual_quota }} hari/tahun (syarat minimal kerja {{ cutiRules.min_tenure_months }} bulan). Ajukan Cuti atau Request OFF dan pantau jadwal Desk Control.
-          </template>
-        </p>
       </div>
 
       <div class="dc-header-right">
@@ -3118,14 +3128,14 @@ onUnmounted(() => {
             <span>Jadwal Final</span>
           </button>
 
-          <!-- b5: Upload Labul (Kehadiran & Ketepatan Hadir DC) -->
+          <!-- b5: Upload & Preview Labul (Kehadiran & Ketepatan Hadir DC) -->
           <button
             type="button"
             class="seg-tab-btn"
             :class="{ active: activeTab === 'upload_labul' }"
             @click="handleTabChange('upload_labul')"
           >
-            <span>Upload Labul</span>
+            <span>Labul &amp; Preview</span>
           </button>
         </template>
       </div>
@@ -3863,7 +3873,6 @@ onUnmounted(() => {
         <div class="section-card-header flex-between flex-wrap gap-12">
           <div>
             <h3 class="section-heading">Daftar Sisa Kuota &amp; Identitas Naker</h3>
-            <p class="section-subheading">Informasi hak cuti, sisa kuota, Username SIP, No. Finger, Level, Layanan, serta Team Leader.</p>
           </div>
           <div class="flex-align-center gap-8 flex-wrap">
             <span class="table-counter-text">Total: <strong>{{ totalRecords }}</strong> naker</span>
@@ -4092,7 +4101,6 @@ onUnmounted(() => {
         <div class="section-card-header flex-between flex-wrap gap-12">
           <div>
             <h3 class="section-heading">Rekap Pengambilan Cuti Per Bulan ({{ rekapTahun }})</h3>
-            <p class="section-subheading">Distribusi pemakaian hari cuti tenaga kerja dari Januari sampai Desember beserta sisa kuota.</p>
           </div>
           <div class="flex-align-center gap-8 flex-wrap">
             <div class="table-counter-text">Total: <strong>{{ totalRecords }}</strong> naker</div>
@@ -4231,7 +4239,9 @@ onUnmounted(() => {
           </div>
           <div class="form-head-meta">
             <h3 class="section-heading">Pengajuan Cuti &amp; Request OFF</h3>
-            <p class="section-subheading">Periode target <strong>{{ submissionPeriod.label }}</strong> ({{ submissionPeriod.start_date }} s/d {{ submissionPeriod.end_date }})</p>
+            <p class="section-subheading">
+              Periode target <strong>{{ submissionPeriod.label }}</strong> ({{ submissionPeriod.start_date }} s/d {{ submissionPeriod.end_date }})<template v-if="activeReqNakerStats"> &bull; Acuan: <strong>{{ activeLabulPeriodLabel }}</strong></template>
+            </p>
           </div>
         </div>
 
@@ -4335,11 +4345,11 @@ onUnmounted(() => {
                 {{ activeReqNakerStats.sisa_cuti }} / {{ activeReqNakerStats.hak_cuti ?? 12 }} Hari
               </span>
             </div>
-            <div class="ns-col">
+            <div class="ns-col" :title="`Acuan performa: ${activeLabulPeriodLabel}`">
               <span class="ns-lbl">Kehadiran</span>
               <span class="ns-val" :class="activeKehadiranPct >= 100 ? 'text-green' : 'text-red'">{{ activeKehadiranPct }}%</span>
             </div>
-            <div class="ns-col">
+            <div class="ns-col" :title="`Acuan ketepatan hadir: ${activeLabulPeriodLabel}`">
               <span class="ns-lbl">Ketepatan</span>
               <span class="ns-val" :class="activeKetepatanPct >= 100 ? 'text-green' : 'text-red'">{{ activeKetepatanPct }}%</span>
             </div>
@@ -4357,8 +4367,8 @@ onUnmounted(() => {
           <div v-if="!isReqNakerAttendanceFull" class="rule-ineligible-alert span-2">
             <strong>Parameter Kehadiran / Ketepatan Hadir belum 100%</strong>
             <span>
-              (Kehadiran {{ activeKehadiranPct }}% &bull; Ketepatan {{ activeKetepatanPct }}%<template v-if="latestLabulInfo"> &bull; Labul {{ latestLabulInfo.label }}</template>) &mdash;
-              tidak dapat mengajukan <strong>Request OFF</strong>, hanya dapat mengajukan <strong>Cuti</strong>.
+              (Kehadiran {{ activeKehadiranPct }}% &bull; Ketepatan {{ activeKetepatanPct }}% &bull; {{ activeLabulPeriodLabel }}) &mdash;
+              tidak dapat mengambil <strong>Cuti Tahunan</strong>, hanya dapat mengajukan <strong>Request OFF</strong>.
             </span>
           </div>
 
@@ -4407,10 +4417,9 @@ onUnmounted(() => {
                         :value="opt.value"
                         :disabled="isTypeOptionDisabled(opt.value, item)"
                       >
-                        {{ opt.label }}<template v-if="opt.value === 'REQ_OFF' && !isReqNakerAttendanceFull"> (Butuh 100% Hadir &amp; Tepat)</template><template v-else-if="!isReqNakerEligibleForCuti && (opt.requiresTenure || !cutiRules.allow_req_off_below_tenure)"> (Min. 1 Thn)</template><template v-else-if="isTypeUsedElsewhere(opt.value, item)"> (Sudah dipilih)</template>
+                        {{ opt.label }}<template v-if="opt.value === 'CUTI_TAHUNAN' && isReqNakerEligibleForCuti && !isReqNakerAttendanceFull"> (Butuh 100% Hadir &amp; Tepat)</template><template v-else-if="opt.requiresTenure && !isReqNakerEligibleForCuti"> (Min. {{ cutiRules.min_tenure_months }} Bln)</template><template v-else-if="opt.value === 'REQ_OFF' && !isReqNakerEligibleForReqOff"> (Min. {{ cutiRules.min_tenure_months }} Bln)</template><template v-else-if="isTypeUsedElsewhere(opt.value, item)"> (Sudah dipilih)</template>
                       </option>
                     </select>
-                    <span class="form-tip-text">{{ getRequestTypeTip(item.request_type) }}</span>
                   </div>
                 </div>
 
@@ -4528,9 +4537,6 @@ onUnmounted(() => {
               >
                 + Tambah Jenis Lain
               </button>
-              <span v-else class="req-max-types-hint">
-                Semua jenis permohonan yang tersedia sudah ditambahkan.
-              </span>
 
               <div class="req-total-summary-chip">
                 <span class="tot-lbl">Total:</span>
@@ -4588,7 +4594,6 @@ onUnmounted(() => {
         <div class="section-card-header flex-between flex-wrap gap-12">
           <div>
             <h3 class="section-heading">Riwayat Pengajuan Cuti &amp; Request OFF Saya</h3>
-            <p class="section-subheading">Pantau status pengajuan pribadi Anda yang menunggu atau telah divalidasi oleh Desk Control.</p>
           </div>
           <span class="table-counter-text">Total: <strong>{{ myRequestsList.length }}</strong> pengajuan</span>
         </div>
@@ -4666,9 +4671,6 @@ onUnmounted(() => {
         <div class="section-card-header flex-between flex-wrap gap-12">
           <div>
             <h3 class="section-heading">Validasi &amp; Approval Desk Control (DC)</h3>
-            <p class="section-subheading">
-              DC memvalidasi permohonan naker berdasarkan parameter <strong>Kehadiran 100%</strong>, <strong>Ketepatan Hadir 100%</strong>, dan <strong>Keterlambatan</strong>, lalu menetapkan jadwal final.
-            </p>
           </div>
 
           <!-- Mode Tampilan Switcher: List / Tabel vs Kartu / Grid -->
@@ -5099,7 +5101,7 @@ onUnmounted(() => {
               <div>
                 <h3 class="section-heading text-red">Pengajuan CTD (Cuti Mendadak)</h3>
                 <p class="section-subheading">
-                  CTD bersifat insidental saat hari-H duty (khusus <strong>bulan berjalan: {{ submissionPeriod.current_month_label }}</strong>). Pengajuan Anda akan divalidasi oleh Desk Control (DC). Setelah disetujui DC, kuota cuti tahunan terpotong <strong>1 hari kerja</strong> dan otomatis memperbarui tanggal terkait menjadi <strong>CTD</strong> pada <strong>Jadwal Bulanan</strong> (bukan pada Jadwal Matriks &amp; Request).
+                  Bulan berjalan: <strong>{{ submissionPeriod.current_month_label }}</strong><template v-if="selectedCtdNakerStats"> &bull; Acuan: <strong>{{ selectedCtdLabulPeriodLabel }}</strong></template>
                 </p>
               </div>
             </div>
@@ -5125,13 +5127,13 @@ onUnmounted(() => {
                   {{ selectedCtdNakerStats.sisa_cuti }} / {{ selectedCtdNakerStats.hak_cuti ?? 12 }} Hari
                 </span>
               </div>
-              <div class="ns-col">
+              <div class="ns-col" :title="`Acuan performa: ${selectedCtdLabulPeriodLabel}`">
                 <span class="ns-lbl">Kehadiran</span>
                 <span class="ns-val" :class="Number(selectedCtdNakerStats.kehadiran_pct ?? 100) >= 100 ? 'text-green' : 'text-red'">
                   {{ selectedCtdNakerStats.kehadiran_pct ?? 100 }}%
                 </span>
               </div>
-              <div class="ns-col">
+              <div class="ns-col" :title="`Acuan ketepatan hadir: ${selectedCtdLabulPeriodLabel}`">
                 <span class="ns-lbl">Ketepatan</span>
                 <span class="ns-val" :class="Number(selectedCtdNakerStats.ketepatan_hadir_pct ?? 100) >= 100 ? 'text-green' : 'text-red'">
                   {{ selectedCtdNakerStats.ketepatan_hadir_pct ?? 100 }}%
@@ -5151,9 +5153,6 @@ onUnmounted(() => {
                 class="theme-form-input"
                 required
               />
-              <span class="form-tip-text">
-                Rentang diizinkan: {{ currentMonthStartDate }} s/d {{ currentMonthEndDate }}. CTD dapat diajukan kapan saja pada hari-H duty (tidak menunggu tanggal 5&ndash;10).
-              </span>
             </div>
 
             <div class="form-group span-2">
@@ -5243,9 +5242,7 @@ onUnmounted(() => {
               <span class="form-icon-circle ctd-icon">🚨</span>
               <div>
                 <h3 class="section-heading text-red">Validasi &amp; Approval CTD (Cuti Mendadak)</h3>
-                <p class="section-subheading">
-                  CTD diajukan langsung oleh agent saat hari-H duty (khusus bulan berjalan). DC memvalidasi &amp; menyetujui di sini: saat <strong>di-ACC</strong>, kuota cuti tahunan terpotong <strong>1 hari kerja</strong> dan otomatis memperbarui tanggal terkait menjadi <strong>CTD</strong> pada <strong>Jadwal Bulanan</strong> yang telah diunggah DC (bukan ke Jadwal Matriks &amp; Request).
-                </p>
+                <p class="section-subheading">Bulan berjalan: <strong>{{ submissionPeriod.current_month_label }}</strong></p>
               </div>
             </div>
             <button
@@ -5513,9 +5510,6 @@ onUnmounted(() => {
           <div class="section-card-header flex-between flex-wrap gap-12">
             <div>
               <h3 class="section-heading">Monitoring Perubahan Layanan &amp; Mutasi Naker</h3>
-              <p class="section-subheading">
-                Log otomatis saat upload plottingan bulanan Data Naker maupun Jadwal Final — kredensial login, Template, &amp; Link Eskalasi tetap aman terjaga.
-              </p>
             </div>
             <div class="dc-changes-kpi-pills">
               <button
@@ -5653,9 +5647,6 @@ onUnmounted(() => {
           <div class="section-card-header flex-between flex-wrap gap-12">
             <div>
               <h3 class="section-heading">Pemilihan Naker — Resign, Akan Resign &amp; Pemutusan Perusahaan</h3>
-              <p class="section-subheading">
-                Pilih 1 atau beberapa naker dari daftar untuk menetapkan status <strong>Sudah Resign</strong>, <strong>Akan Resign</strong> (terjadwal), atau <strong>Pemutusan Mendadak oleh Perusahaan</strong>.
-              </p>
             </div>
             <div class="dc-changes-kpi-pills">
               <button
@@ -5819,10 +5810,6 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <div v-else class="mutasi-hint-strip">
-            Centang 1 atau beberapa naker dari daftar di bawah (atau klik tombol <strong>Pilih / Atur</strong> pada baris) untuk menetapkan status <strong>Sudah Resign</strong>, <strong>Akan Resign</strong>, atau <strong>Pemutusan Mendadak oleh Perusahaan</strong>.
-          </div>
-
           <!-- Toolbar Search & Filter List Naker -->
           <div class="dc-toolbar-wrap" style="margin-bottom: 12px;">
             <div class="dc-search-box">
@@ -5973,9 +5960,6 @@ onUnmounted(() => {
         <div class="section-card-header flex-between flex-wrap gap-12">
           <div>
             <h3 class="section-heading">Daftar Naker RESIGN &amp; Tereliminasi Otomatis</h3>
-            <p class="section-subheading">
-              Naker yang ditandai <strong>RESIGN</strong> pada Jadwal Final otomatis tereliminasi mulai bulan selanjutnya (tidak tampil di plottingan bulan berikutnya dan akses login dinonaktifkan).
-            </p>
           </div>
           <div class="dc-changes-kpi-pills">
             <span class="chg-kpi-pill is-resign">Total Tereliminasi: {{ combinedResignedNakers.length }} Naker</span>
@@ -6079,9 +6063,6 @@ onUnmounted(() => {
         <div class="section-card-header flex-between flex-wrap gap-12">
           <div>
             <h3 class="section-heading">Riwayat Layanan &amp; Jadwal Upload per Naker</h3>
-            <p class="section-subheading">
-              Pilih naker aktif maupun resign untuk melihat kronologi perpindahan layanan / assesment serta snapshot setiap jadwal bulanan yang pernah diupload.
-            </p>
           </div>
           <div class="dc-changes-kpi-pills">
             <span class="chg-kpi-pill is-layanan">{{ historyExplorerAllCandidates.length }} Total Naker Terindeks</span>
@@ -6195,12 +6176,8 @@ onUnmounted(() => {
         </div>
 
         <div class="modal-body">
-          <p class="modal-desc">
-            Menggeser tanggal libur / cuti naker <strong>{{ switchTarget.nama }}</strong> untuk pemenuhan kebutuhan kuota lantai.
-          </p>
-
           <div class="form-group mb-16">
-            <label class="theme-form-label">Tanggal yang Diajukan Awal:</label>
+            <label class="theme-form-label">Tanggal yang Diajukan Awal ({{ switchTarget.nama }}):</label>
             <div class="font-bold text-slate">{{ (switchTarget.dates_requested || [switchTarget.start_date]).join(', ') }}</div>
           </div>
 
@@ -6212,7 +6189,6 @@ onUnmounted(() => {
               class="theme-form-input"
               :placeholder="specificDatesPlaceholder"
             />
-            <span class="form-tip-text">Format: YYYY-MM-DD. Pisahkan dengan koma jika lebih dari 1 hari.</span>
           </div>
 
           <div class="form-group">
@@ -6297,9 +6273,6 @@ onUnmounted(() => {
               <div class="shift-alert-title">
                 Jadwal Digeser dari Tanggal <strong>{{ cellEditorForm.original_date }}</strong> &rarr; <strong>{{ cellEditorForm.date }}</strong>
               </div>
-              <div class="shift-alert-desc">
-                State pada tanggal awal ({{ cellEditorForm.original_date }}) akan otomatis dipindahkan ke tanggal baru (tanggal awal langsung dikosongkan tanpa perlu hapus manual).
-              </div>
             </div>
           </div>
 
@@ -6307,7 +6280,6 @@ onUnmounted(() => {
           <div class="edr-target-status-box">
             <div class="edr-ts-header">
               <span class="edr-ts-title">TINGKAT STATUS PENJADWALAN TARGET:</span>
-              <span class="edr-ts-hint">Jadwal yang ditandai akan otomatis masuk ke tingkat status ini</span>
             </div>
             <div class="edr-ts-pills">
               <button
@@ -6347,7 +6319,6 @@ onUnmounted(() => {
           <div class="quick-actions-card">
             <div class="qac-title-wrap">
               <span class="qac-title">⚡ AKSI CEPAT (1-KLIK LANGSUNG SIMPAN):</span>
-              <span class="qac-hint">Klik tombol untuk langsung menetapkan jadwal tanpa konfirmasi tambahan</span>
             </div>
 
             <div class="quick-btn-grid">
@@ -6678,7 +6649,6 @@ onUnmounted(() => {
                 :options="teamLeadersList"
                 placeholder="Pilih atau ketik nama Team Leader"
               />
-              <span class="form-tip-text">Data ini tampil pada Matriks Jadwal &amp; otomatis ikut saat Ekspor Excel (.xlsx).</span>
             </div>
           </div>
 
@@ -6734,7 +6704,6 @@ onUnmounted(() => {
                 :options="teamLeadersList"
                 placeholder="Pilih atau ketik nama Team Leader..."
               />
-              <span class="form-tip-text">Kosongkan bila ingin mereset Team Leader di layanan tersebut.</span>
             </div>
           </div>
 

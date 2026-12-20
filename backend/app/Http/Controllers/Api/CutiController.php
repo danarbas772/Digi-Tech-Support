@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\CutiFinalSchedule;
 use App\Models\CutiFinalScheduleEntry;
 use App\Models\CutiKuota;
+use App\Models\CutiLabul;
 use App\Models\CutiRequest;
 use App\Models\User;
 use App\Services\CutiRuleService;
@@ -659,8 +660,10 @@ class CutiController extends Controller
                     'hak_cuti'               => 0,
                     'cuti_diambil'           => 0,
                     'sisa_cuti'              => 0,
-                    'eligible_cuti'          => false,
-                    'eligible_req_off'       => false,
+                    'eligible_cuti'            => false,
+                    'eligible_cuti_attendance' => false,
+                    'eligible_cuti_tahunan'    => false,
+                    'eligible_req_off'         => false,
                     'is_resigned'            => $resMeta['is_resigned'],
                     'eliminated_now'         => $resMeta['eliminated_now'],
                     'resign_category'        => $resMeta['resign_category'],
@@ -688,6 +691,17 @@ class CutiController extends Controller
         // Pagination
         $perPage = (int)$request->input('per_page', 15);
         if ($perPage <= 0) $perPage = 15;
+
+        $submissionPeriod = $this->getSubmissionPeriodWib();
+        $referenceLabulSummary = $this->labulService->getLatestLabulSummaryBeforePeriod(
+            (int)$submissionPeriod['year'],
+            (int)$submissionPeriod['month']
+        );
+        $periodEntriesMap = $this->labulService->getLatestEntriesMapBeforePeriod(
+            (int)$submissionPeriod['year'],
+            (int)$submissionPeriod['month']
+        );
+        $strictPeriodScope = CutiLabul::exists();
 
         if ($elig === 'resigned' && $isManager) {
             $searchQ = strtolower(trim((string)$request->input('search', '')));
@@ -718,7 +732,13 @@ class CutiController extends Controller
         } else {
             $items = $query->orderBy('nama', 'asc')->paginate($perPage);
             $decoratedItems = collect($items->items())
-                ->map(fn($k) => $this->ruleService->decorateKuotaForApi($k, $rules))
+                ->map(fn($k) => $this->ruleService->decorateKuotaForApi(
+                    $k,
+                    $rules,
+                    null,
+                    $this->labulService->pickEntryForKuota($k, $periodEntriesMap),
+                    $strictPeriodScope
+                ))
                 ->values()
                 ->all();
             $respCurrentPage = $items->currentPage();
@@ -728,9 +748,17 @@ class CutiController extends Controller
         }
 
         $ineligibleList = $ineligibleRows->sortBy('nama')
-            ->map(fn($k) => $this->ruleService->decorateKuotaForApi($k, $rules))
+            ->map(fn($k) => $this->ruleService->decorateKuotaForApi(
+                $k,
+                $rules,
+                null,
+                $this->labulService->pickEntryForKuota($k, $periodEntriesMap),
+                $strictPeriodScope
+            ))
             ->values()
             ->all();
+
+        $myKuotaEntry = $myKuota ? $this->labulService->pickEntryForKuota($myKuota, $periodEntriesMap) : null;
 
         return response()->json([
             'summary' => [
@@ -749,12 +777,13 @@ class CutiController extends Controller
                 'mutated_count'       => $mutatedCount,
             ],
             'tahun'             => $tahun,
-            'submission_period' => $this->getSubmissionPeriodWib(),
+            'submission_period' => $submissionPeriod,
             'latest_labul'      => $this->labulService->getLatestLabulSummary(),
+            'reference_labul'   => $referenceLabulSummary,
             'rules'             => $rules,
             'ineligible_nakers' => $ineligibleList,
             'resigned_nakers'   => $isManager ? $resignedDecoratedList : [],
-            'my_kuota'          => $myKuota ? $this->ruleService->decorateKuotaForApi($myKuota, $rules) : null,
+            'my_kuota'          => $myKuota ? $this->ruleService->decorateKuotaForApi($myKuota, $rules, null, $myKuotaEntry, $strictPeriodScope) : null,
             'layanans'          => $layanans,
             'team_leaders'      => $isManager ? $this->getTeamLeaderOptions($tahun) : [],
             'data'              => $decoratedItems,
@@ -1126,13 +1155,28 @@ class CutiController extends Controller
                 (int)$period['year'],
                 (int)$period['month']
             );
-            $effectiveKhd = round((float)($latestLabul?->kehadiran_pct ?? $kuota->kehadiran_pct ?? 100.0), 2);
-            $effectiveKtp = round((float)($latestLabul?->ketepatan_hadir_pct ?? $kuota->ketepatan_hadir_pct ?? 100.0), 2);
-            $effectiveLate = (int)($latestLabul?->total_late_minutes ?? $kuota->total_late_minutes ?? 0);
+            $anyLabulExists = CutiLabul::exists();
+            if ($latestLabul !== null) {
+                $effectiveKhd = round((float)$latestLabul->kehadiran_pct, 2);
+                $effectiveKtp = round((float)$latestLabul->ketepatan_hadir_pct, 2);
+                $effectiveLate = (int)$latestLabul->total_late_minutes;
+            } elseif ($anyLabulExists) {
+                $effectiveKhd = 100.0;
+                $effectiveKtp = 100.0;
+                $effectiveLate = 0;
+            } else {
+                $effectiveKhd = round((float)($kuota->kehadiran_pct ?? 100.0), 2);
+                $effectiveKtp = round((float)($kuota->ketepatan_hadir_pct ?? 100.0), 2);
+                $effectiveLate = (int)($kuota->total_late_minutes ?? 0);
+            }
 
-            if ($reqType === 'REQ_OFF' && ($effectiveKhd < 100.0 || $effectiveKtp < 100.0)) {
+            if ($reqType === 'CUTI_TAHUNAN' && ($effectiveKhd < 100.0 || $effectiveKtp < 100.0)) {
+                $refMonthName = $latestLabul
+                    ? (LabulImportService::MONTH_NAMES_ID[(int)$latestLabul->bulan] ?? (string)$latestLabul->bulan)
+                    : null;
+                $refPeriodText = ($latestLabul && $refMonthName) ? " pada Labul {$refMonthName} {$latestLabul->tahun}" : '';
                 return response()->json([
-                    'message' => "Pengajuan Request OFF tidak dapat diproses karena Kehadiran ({$effectiveKhd}%) dan Ketepatan Hadir ({$effectiveKtp}%) harus 100%. Anda hanya dapat mengajukan Cuti.",
+                    'message' => "Pengajuan Cuti Tahunan untuk {$kuota->nama} tidak dapat diproses karena Kehadiran ({$effectiveKhd}%) dan Ketepatan Hadir ({$effectiveKtp}%){$refPeriodText} harus 100%. Anda hanya dapat mengajukan Request OFF.",
                 ], 422);
             }
 

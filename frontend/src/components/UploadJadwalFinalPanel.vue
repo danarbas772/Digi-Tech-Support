@@ -633,9 +633,6 @@ watch(
       <div class="uf-card-head">
         <div>
           <h3 class="uf-title">📤 Upload &amp; Import Jadwal Final</h3>
-          <p class="uf-desc">
-            Unggah file jadwal final gabungan (sheet <strong>GABUNGAN</strong>) maupun per layanan (.xlsx, .xls, .csv), atau dokumen arsip (.pdf, gambar). Sistem otomatis mendeteksi periode, layanan, dan jadwal shift seluruh naker untuk ditampilkan di Dashboard Agent.
-          </p>
         </div>
       </div>
 
@@ -994,7 +991,6 @@ watch(
       <div class="uf-card-head uf-head-wrap">
         <div>
           <h3 class="uf-title">📁 Arsip Jadwal Final ({{ schedules.length }})</h3>
-          <p class="uf-desc">Daftar file jadwal final resmi yang sudah diunggah dan diimpor oleh Desk Control.</p>
         </div>
 
         <div class="uf-filters">
@@ -1110,9 +1106,6 @@ watch(
       <div class="uf-card-head uf-head-wrap">
         <div>
           <h3 class="uf-title">📅 Jadwal Bulanan All Layanan</h3>
-          <p class="uf-desc">
-            Matriks jadwal kerja &amp; libur seluruh naker semua layanan berdasarkan file Excel/CSV yang diunggah dari tab <strong>Upload Jadwal</strong>.
-          </p>
         </div>
 
         <div class="uf-filters">

@@ -2820,7 +2820,7 @@ class CutiMonitoringTest extends TestCase
         ])->assertStatus(422);
     }
 
-    public function test_labul_upload_and_manual_attendance_gates_req_off(): void
+    public function test_labul_upload_and_manual_attendance_gates_cuti_tahunan(): void
     {
         Storage::fake('local');
         Carbon::setTestNow(Carbon::create(2026, 12, 8, 10, 0, 0, 'Asia/Jakarta'));
@@ -2884,65 +2884,80 @@ class CutiMonitoringTest extends TestCase
             ->assertJsonPath('labul.imported_nakers_count', 3)
             ->assertJsonCount(3, 'entries');
 
-        // 3. Cek rekap tahun 2027 membawa status eligible_req_off & latest_labul
-        $agentRekap = $this->actingAs($agentA, 'sanctum')
+        // 3. Cek rekap tahun 2027 membawa status eligible_cuti_attendance=false namun eligible_req_off=true + reference_labul
+        $this->actingAs($agentA, 'sanctum')
             ->getJson('/api/cuti/rekap?tahun=2027')
             ->assertStatus(200)
             ->assertJsonPath('latest_labul.tahun', 2026)
             ->assertJsonPath('latest_labul.bulan', 12)
-            ->assertJsonPath('my_kuota.eligible_req_off', false);
+            ->assertJsonPath('reference_labul.tahun', 2026)
+            ->assertJsonPath('reference_labul.bulan', 12)
+            ->assertJsonPath('reference_labul.label', 'Desember 2026')
+            ->assertJsonPath('my_kuota.labul_has_entry', true)
+            ->assertJsonPath('my_kuota.labul_period_label', 'Desember 2026')
+            ->assertJsonPath('my_kuota.eligible_cuti_attendance', false)
+            ->assertJsonPath('my_kuota.eligible_cuti_tahunan', false)
+            ->assertJsonPath('my_kuota.eligible_req_off', true);
 
         $rekapRes = $this->actingAs($dc, 'sanctum')
             ->getJson('/api/cuti/rekap?tahun=2027&per_page=50')
             ->assertStatus(200);
 
         $rows = collect($rekapRes->json('data'))->keyBy('nama');
-        $this->assertFalse($rows['Agent Kurang Hadir']['eligible_req_off']);
-        $this->assertFalse($rows['Agent Kurang Tepat']['eligible_req_off']);
+        $this->assertFalse($rows['Agent Kurang Hadir']['eligible_cuti_attendance']);
+        $this->assertFalse($rows['Agent Kurang Hadir']['eligible_cuti_tahunan']);
+        $this->assertTrue($rows['Agent Kurang Hadir']['eligible_req_off']);
+
+        $this->assertFalse($rows['Agent Kurang Tepat']['eligible_cuti_attendance']);
+        $this->assertFalse($rows['Agent Kurang Tepat']['eligible_cuti_tahunan']);
+        $this->assertTrue($rows['Agent Kurang Tepat']['eligible_req_off']);
+
+        $this->assertTrue($rows['Agent Sempurna']['eligible_cuti_attendance']);
+        $this->assertTrue($rows['Agent Sempurna']['eligible_cuti_tahunan']);
         $this->assertTrue($rows['Agent Sempurna']['eligible_req_off']);
 
-        // 4. Pengajuan REQ_OFF oleh Agent A & Agent B ditolak 422, tapi CUTI_TAHUNAN diizinkan 201
+        // 4. Pengajuan CUTI_TAHUNAN oleh Agent A & Agent B ditolak 422, tapi REQ_OFF tetap diizinkan 201
         $this->actingAs($agentA, 'sanctum')->postJson('/api/cuti/requests', [
             'nama'            => 'Agent Kurang Hadir',
-            'request_type'    => 'REQ_OFF',
+            'request_type'    => 'CUTI_TAHUNAN',
             'start_date'      => '2027-01-12',
             'end_date'        => '2027-01-12',
             'dates_requested' => ['2027-01-12'],
             'total_days'      => 1,
-            'alasan'          => 'Coba REQ OFF saat kehadiran 95%',
+            'alasan'          => 'Coba Cuti Tahunan saat kehadiran 95%',
         ])->assertStatus(422);
 
         $this->actingAs($agentB, 'sanctum')->postJson('/api/cuti/requests', [
             'nama'            => 'Agent Kurang Tepat',
-            'request_type'    => 'REQ_OFF',
+            'request_type'    => 'CUTI_TAHUNAN',
             'start_date'      => '2027-01-13',
             'end_date'        => '2027-01-13',
             'dates_requested' => ['2027-01-13'],
             'total_days'      => 1,
-            'alasan'          => 'Coba REQ OFF saat ketepatan 98%',
+            'alasan'          => 'Coba Cuti Tahunan saat ketepatan 98%',
         ])->assertStatus(422);
 
         $this->actingAs($agentA, 'sanctum')->postJson('/api/cuti/requests', [
             'nama'            => 'Agent Kurang Hadir',
-            'request_type'    => 'CUTI_TAHUNAN',
+            'request_type'    => 'REQ_OFF',
             'start_date'      => '2027-01-14',
             'end_date'        => '2027-01-14',
             'dates_requested' => ['2027-01-14'],
             'total_days'      => 1,
-            'alasan'          => 'Ambil Cuti Tahunan meski kehadiran 95%',
+            'alasan'          => 'Ambil REQ OFF meski kehadiran 95%',
         ])->assertStatus(201);
 
         $this->actingAs($agentC, 'sanctum')->postJson('/api/cuti/requests', [
             'nama'            => 'Agent Sempurna',
-            'request_type'    => 'REQ_OFF',
+            'request_type'    => 'CUTI_TAHUNAN',
             'start_date'      => '2027-01-15',
             'end_date'        => '2027-01-15',
             'dates_requested' => ['2027-01-15'],
             'total_days'      => 1,
-            'alasan'          => 'Ambil REQ OFF dengan kehadiran 100%',
+            'alasan'          => 'Ambil Cuti Tahunan dengan kehadiran 100%',
         ])->assertStatus(201);
 
-        // 5. DC koreksi manual ke 100% / 100% membuka kembali akses REQ_OFF
+        // 5. DC koreksi manual ke 100% / 100% membuka kembali akses CUTI_TAHUNAN
         $manualRes = $this->actingAs($dc, 'sanctum')
             ->postJson('/api/cuti/labul/manual', [
                 'tahun'   => 2026,
@@ -2972,28 +2987,307 @@ class CutiMonitoringTest extends TestCase
 
         $this->actingAs($agentA, 'sanctum')->postJson('/api/cuti/requests', [
             'nama'            => 'Agent Kurang Hadir',
-            'request_type'    => 'REQ_OFF',
+            'request_type'    => 'CUTI_TAHUNAN',
             'start_date'      => '2027-01-16',
             'end_date'        => '2027-01-16',
             'dates_requested' => ['2027-01-16'],
             'total_days'      => 1,
-            'alasan'          => 'Ambil REQ OFF setelah koreksi DC 100%',
+            'alasan'          => 'Ambil Cuti Tahunan setelah koreksi DC 100%',
         ])->assertStatus(201);
 
-        // 6. Hapus arsip manual Labul merekalkulasi dari arsip CSV sebelumnya (Agent B kembali terblokir)
+        // 6. Hapus arsip manual Labul merekalkulasi dari arsip CSV sebelumnya (Agent B kembali terblokir Cuti Tahunan)
         $this->actingAs($dc, 'sanctum')
             ->deleteJson("/api/cuti/labul/{$manualLabulId}")
             ->assertStatus(200);
 
         $this->actingAs($agentB, 'sanctum')->postJson('/api/cuti/requests', [
             'nama'            => 'Agent Kurang Tepat',
-            'request_type'    => 'REQ_OFF',
+            'request_type'    => 'CUTI_TAHUNAN',
             'start_date'      => '2027-01-18',
             'end_date'        => '2027-01-18',
             'dates_requested' => ['2027-01-18'],
             'total_days'      => 1,
-            'alasan'          => 'Coba REQ OFF lagi setelah arsip manual dihapus',
+            'alasan'          => 'Coba Cuti Tahunan lagi setelah arsip manual dihapus',
         ])->assertStatus(422);
+    }
+
+    public function test_labul_multi_sheet_xlsx_preview_research_and_file_download(): void
+    {
+        Storage::fake('local');
+        Carbon::setTestNow(Carbon::create(2026, 12, 8, 10, 0, 0, 'Asia/Jakarta'));
+
+        $dc = User::factory()->create(['name' => 'DC Semarang', 'jabatan' => 'DESK CONTROL']);
+        $dc->assignRole('DC');
+
+        // User memakai email SIP & alias nama berbeda untuk menguji matching FAUZI PRASETYO & ERY SUTRIANTO
+        $fauzi = User::factory()->create([
+            'name' => 'FAUZI',
+            'email' => 'fauzi.prasetyo@sip.co.id',
+            'jabatan' => 'MYICON+ (ICHAT)',
+            'join_date' => '2024-01-01',
+        ]);
+        $fauzi->assignRole('Agent');
+
+        $ery = User::factory()->create([
+            'name' => 'ERY',
+            'email' => 'ery_sys@sip.co.id',
+            'jabatan' => 'CSO DIGILIVE CHAT - MY ICON+',
+            'join_date' => '2024-01-01',
+        ]);
+        $ery->assignRole('Agent');
+
+        $spreadsheet = new \PhpOffice\PhpSpreadsheet\Spreadsheet();
+
+        // Sheet 1: LABUL ICONNET
+        $s1 = $spreadsheet->getActiveSheet();
+        $s1->setTitle('LABUL ICONNET');
+        $s1->setCellValue('A1', 'LAPORAN BULANAN KEHADIRAN TENAGA KERJA');
+        $s1->setCellValue('A2', 'NOVEMBER 2026 SITE SEMARANG');
+        $s1->mergeCells('A1:S1');
+        $s1->mergeCells('A2:S2');
+
+        $headers = [
+            'A3' => 'NO',
+            'B3' => 'NAMA PEGAWAI',
+            'C3' => 'NAMA ONLINE SYSCCA',
+            'D3' => 'LAYANAN/JABATAN',
+            'E3' => '1',
+            'F3' => 'TOTAL HARI KERJA',
+            'G3' => 'SAKIT',
+            'H3' => 'IZIN',
+            'I3' => 'CUTI',
+            'J3' => 'CTSK',
+            'K3' => 'CTD',
+            'L3' => 'TELAT',
+            'M3' => 'TOTAL KETEPATAN HADIR',
+            'N3' => '%TASE KEHADIRAN (Tanpa Cuti)',
+            'O3' => '%TASE KEHADIRAN (Dengan Cuti)',
+            'P3' => '%TASE KETEPATAN HADIR',
+            'Q3' => 'KET. TELAT',
+            'R3' => 'KET. SAKIT & CTD',
+        ];
+        foreach ($headers as $cell => $val) {
+            $s1->setCellValue($cell, $val);
+        }
+        $s1->setCellValue('E4', '1');
+
+        // Fauzi: Tanpa Cuti 100%, Dengan Cuti 90.91%, Ketepatan 100% -> HARUS eligible CUTI_TAHUNAN
+        $s1->fromArray([1, 'Fauzi Prasetyo', 'FAUZI_SYS', 'MYICON+ (ICHAT)', 'CT', 22, 0, 0, 2, 0, 0, 0, 20, 1, 0.9091, 1, '-', 'Cuti 2 hari'], null, 'A5');
+        $s1->getStyle('N5')->getNumberFormat()->setFormatCode('0.00%');
+        $s1->getStyle('O5')->getNumberFormat()->setFormatCode('0.00%');
+        $s1->getStyle('P5')->getNumberFormat()->setFormatCode('0.00%');
+
+        // Ery: Tanpa Cuti 95.45% (Sakit 1), Ketepatan 100% -> HARUS blocked CUTI_TAHUNAN
+        $s1->fromArray([2, 'Ery Sutrianto', 'ERY_SYS', 'CSO DIGILIVE CHAT - MY ICON+', 'SK', 22, 1, 0, 0, 0, 0, 0, 21, 0.9545, 0.9545, 1, '-', 'Sakit 1 hari'], null, 'A6');
+        $s1->getStyle('N6')->getNumberFormat()->setFormatCode('0.00%');
+        $s1->getStyle('O6')->getNumberFormat()->setFormatCode('0.00%');
+        $s1->getStyle('P6')->getNumberFormat()->setFormatCode('0.00%');
+
+        // Baris TOTAL formula
+        $s1->setCellValue('B7', 'TOTAL');
+        $s1->setCellValue('F7', '=SUM(F5:F6)');
+        $s1->setCellValue('N7', '=AVERAGE(N5:N6)');
+        $s1->setCellValue('O7', '=AVERAGE(O5:O6)');
+        $s1->setCellValue('P7', '=AVERAGE(P5:P6)');
+
+        // Sheet 2: KEHADIRAN
+        $s2 = $spreadsheet->createSheet();
+        $s2->setTitle('KEHADIRAN');
+        $s2->fromArray(['BULAN', 'TOTAL HARI KERJA', 'SAKIT', 'CUTI', '%TASE KEHADIRAN (Tanpa Cuti)'], null, 'A1');
+        $s2->fromArray(['NOVEMBER', 44, 1, 2, 0.9773], null, 'A2');
+
+        // Sheet 3: SDM NOVEMBER
+        $s3 = $spreadsheet->createSheet();
+        $s3->setTitle('SDM NOVEMBER');
+        $s3->fromArray(['NO', 'JOBTITLE', 'NOVEMBER'], null, 'A1');
+        $s3->fromArray([1, 'MYICON+ (ICHAT)', 1], null, 'A2');
+        $s3->fromArray([2, 'CSO DIGILIVE CHAT - MY ICON+', 1], null, 'A3');
+        $s3->setCellValue('B4', 'TOTAL');
+        $s3->setCellValue('C4', '=SUM(C2:C3)');
+
+        // Sheet 4: TURN OVER NEW (sertakan circular self-reference '=C3' seperti F17 di file asli)
+        $s4 = $spreadsheet->createSheet();
+        $s4->setTitle('TURN OVER NEW');
+        $s4->fromArray(['BULAN', 'AWAL', 'AKHIR', 'EVENT', 'NAMA'], null, 'A1');
+        $s4->fromArray(['NOVEMBER', 2, 2, 'RESIGN', 'CONTOH NAKER'], null, 'A2');
+        $s4->setCellValue('C3', '=C3');
+
+        $tmpXlsx = tempnam(sys_get_temp_dir(), 'labul_multi_') . '.xlsx';
+        (new \PhpOffice\PhpSpreadsheet\Writer\Xlsx($spreadsheet))->save($tmpXlsx);
+
+        try {
+            $uploadPreview = new UploadedFile(
+                $tmpXlsx,
+                'LABUL_ICONNET_NOVEMBER_2026_SITE_SEMARANG.xlsx',
+                'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                null,
+                true
+            );
+
+            $previewRes = $this->actingAs($dc, 'sanctum')
+                ->post('/api/cuti/labul/preview', ['file' => $uploadPreview])
+                ->assertStatus(200)
+                ->assertJsonPath('detected', true)
+                ->assertJsonPath('preview.detected_tahun', 2026)
+                ->assertJsonPath('preview.detected_bulan', 11)
+                ->assertJsonPath('preview.detected_site', 'SEMARANG')
+                ->assertJsonPath('preview.nakers_count', 2)
+                ->assertJsonPath('preview.full_hundred', 1)
+                ->assertJsonPath('preview.below_hundred', 1)
+                ->assertJsonCount(4, 'preview.sheets');
+
+            $sheetsPreview = collect($previewRes->json('preview.sheets'))->keyBy('name');
+            $this->assertTrue($sheetsPreview->has('LABUL ICONNET'));
+            $this->assertTrue($sheetsPreview->has('KEHADIRAN'));
+            $this->assertTrue($sheetsPreview->has('SDM NOVEMBER'));
+            $this->assertTrue($sheetsPreview->has('TURN OVER NEW'));
+
+            // Copy temp file lagi untuk endpoint store (karena Laravel memindahkan file saat upload)
+            $tmpStoreXlsx = tempnam(sys_get_temp_dir(), 'labul_store_') . '.xlsx';
+            copy($tmpXlsx, $tmpStoreXlsx);
+            $uploadStore = new UploadedFile(
+                $tmpStoreXlsx,
+                'LABUL_ICONNET_NOVEMBER_2026_SITE_SEMARANG.xlsx',
+                'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                null,
+                true
+            );
+
+            $storeRes = $this->actingAs($dc, 'sanctum')
+                ->post('/api/cuti/labul', [
+                    'file'               => $uploadStore,
+                    'tahun'              => 2026,
+                    'bulan'              => 12,
+                    'auto_detect_period' => 1,
+                ])
+                ->assertStatus(201)
+                ->assertJsonPath('data.tahun', 2026)
+                ->assertJsonPath('data.bulan', 11)
+                ->assertJsonPath('data.site', 'SEMARANG')
+                ->assertJsonPath('data.imported_nakers_count', 2)
+                ->assertJsonPath('data.below_hundred_count', 1);
+
+            $labulId = $storeRes->json('data.id');
+
+            // Endpoint detail /show harus mengembalikan sheets per-sheet + research_summary + detail entries
+            $showRes = $this->actingAs($dc, 'sanctum')
+                ->getJson("/api/cuti/labul/{$labulId}")
+                ->assertStatus(200)
+                ->assertJsonCount(4, 'sheets')
+                ->assertJsonCount(2, 'entries')
+                ->assertJsonPath('research_summary.naker_stats.eligible_cuti_count', 1)
+                ->assertJsonPath('research_summary.naker_stats.blocked_cuti_count', 1);
+
+            $this->assertNotEmpty($showRes->json('research_summary.circular_formulas'));
+
+            $entries = collect($showRes->json('entries'))->keyBy('nama');
+            $this->assertTrue($entries->has('FAUZI'));
+            $this->assertEquals(100.0, (float) $entries['FAUZI']['kehadiran_pct']);
+            $this->assertEquals(90.91, (float) $entries['FAUZI']['kehadiran_dengan_cuti_pct']);
+            $this->assertEquals(100.0, (float) $entries['FAUZI']['ketepatan_hadir_pct']);
+
+            $this->assertTrue($entries->has('ERY'));
+            $this->assertEquals(95.45, (float) $entries['ERY']['kehadiran_pct']);
+
+            $this->assertSame(
+                $fauzi->id,
+                \App\Models\CutiLabulEntry::where('labul_id', $labulId)->where('nama', 'FAUZI')->value('user_id')
+            );
+            $this->assertSame(
+                $ery->id,
+                \App\Models\CutiLabulEntry::where('labul_id', $labulId)->where('nama', 'ERY')->value('user_id')
+            );
+
+            // Endpoint download file asli berhasil 200
+            $this->actingAs($dc, 'sanctum')
+                ->get("/api/cuti/labul/{$labulId}/file")
+                ->assertStatus(200);
+
+            // Fauzi (Tanpa Cuti 100% meski Dengan Cuti 90.91%) bisa mengajukan CUTI_TAHUNAN; Ery (95.45%) terblokir
+            $fauziReqRes = $this->actingAs($fauzi, 'sanctum')->postJson('/api/cuti/requests', [
+                'nama'            => 'FAUZI',
+                'request_type'    => 'CUTI_TAHUNAN',
+                'start_date'      => '2027-01-15',
+                'end_date'        => '2027-01-15',
+                'dates_requested' => ['2027-01-15'],
+                'total_days'      => 1,
+                'alasan'          => 'Tanpa cuti 100% dan ketepatan 100%',
+            ]);
+            $this->assertSame(201, $fauziReqRes->status(), (string) $fauziReqRes->getContent());
+
+            $this->actingAs($ery, 'sanctum')->postJson('/api/cuti/requests', [
+                'nama'            => 'ERY',
+                'request_type'    => 'CUTI_TAHUNAN',
+                'start_date'      => '2027-01-16',
+                'end_date'        => '2027-01-16',
+                'dates_requested' => ['2027-01-16'],
+                'total_days'      => 1,
+                'alasan'          => 'Harus ditolak karena Tanpa Cuti 95.45%',
+            ])->assertStatus(422);
+
+            // Rekap target Jan 2027 harus menandai acuan Labul November 2026
+            $this->actingAs($fauzi, 'sanctum')
+                ->getJson('/api/cuti/rekap?tahun=2027')
+                ->assertStatus(200)
+                ->assertJsonPath('reference_labul.tahun', 2026)
+                ->assertJsonPath('reference_labul.bulan', 11)
+                ->assertJsonPath('reference_labul.label', 'November 2026')
+                ->assertJsonPath('my_kuota.labul_period_label', 'November 2026')
+                ->assertJsonPath('my_kuota.kehadiran_pct', 100);
+
+            // Jika ada Labul periode masa depan (Feb 2027 >= target Jan 2027), rekap & submit Jan 2027 tetap mengacu pada Nov 2026
+            $this->actingAs($dc, 'sanctum')
+                ->postJson('/api/cuti/labul/manual', [
+                    'tahun'   => 2027,
+                    'bulan'   => 2,
+                    'entries' => [
+                        [
+                            'nama'                => 'FAUZI',
+                            'user_id'             => $fauzi->id,
+                            'layanan'             => 'MYICON+ (ICHAT)',
+                            'kehadiran_pct'       => 90,
+                            'ketepatan_hadir_pct' => 100,
+                            'total_late_minutes'  => 0,
+                        ],
+                        [
+                            'nama'                => 'ERY',
+                            'user_id'             => $ery->id,
+                            'layanan'             => 'CSO DIGILIVE CHAT - MY ICON+',
+                            'kehadiran_pct'       => 100,
+                            'ketepatan_hadir_pct' => 100,
+                            'total_late_minutes'  => 0,
+                        ],
+                    ],
+                ])
+                ->assertStatus(200);
+
+            $this->actingAs($ery, 'sanctum')
+                ->getJson('/api/cuti/rekap?tahun=2027')
+                ->assertStatus(200)
+                ->assertJsonPath('latest_labul.tahun', 2027)
+                ->assertJsonPath('latest_labul.bulan', 2)
+                ->assertJsonPath('reference_labul.tahun', 2026)
+                ->assertJsonPath('reference_labul.bulan', 11)
+                ->assertJsonPath('reference_labul.label', 'November 2026')
+                ->assertJsonPath('my_kuota.labul_period_label', 'November 2026')
+                ->assertJsonPath('my_kuota.kehadiran_pct', 95.45)
+                ->assertJsonPath('my_kuota.eligible_cuti_attendance', false);
+
+            $this->actingAs($ery, 'sanctum')->postJson('/api/cuti/requests', [
+                'nama'            => 'ERY',
+                'request_type'    => 'CUTI_TAHUNAN',
+                'start_date'      => '2027-01-18',
+                'end_date'        => '2027-01-18',
+                'dates_requested' => ['2027-01-18'],
+                'total_days'      => 1,
+                'alasan'          => 'Masih terblokir oleh Labul Nov 2026 meski Feb 2027 sudah 100%',
+            ])->assertStatus(422);
+        } finally {
+            @unlink($tmpXlsx);
+            if (isset($tmpStoreXlsx) && is_file($tmpStoreXlsx)) {
+                @unlink($tmpStoreXlsx);
+            }
+        }
     }
 
     public function test_agent_submits_current_month_ctd_and_dc_approves_updates_quota_and_final_schedule(): void

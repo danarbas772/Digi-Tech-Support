@@ -688,9 +688,6 @@ defineExpose({ fetchData });
             🚨 Sorotan: Naker Belum 1 Tahun / Belum Dapat Cuti
             <span class="sq-count-badge">{{ ineligibleNakers.length }}</span>
           </h3>
-          <p class="sq-spotlight-sub">
-            Jatah cuti otomatis <strong>0 hari</strong> dan belum bisa mengajukan cuti tahunan.
-          </p>
         </div>
 
         <div class="sq-quick-add-box">
@@ -741,7 +738,6 @@ defineExpose({ fetchData });
       <div class="sq-card-head">
         <div>
           <h3 class="sq-card-title">Daftar Kuota Naker</h3>
-          <p class="sq-card-sub">Klik <strong>Belum 1 Thn</strong> atau <strong>Sesuaikan</strong> pada naker yang memerlukan penyesuaian.</p>
         </div>
 
         <div class="sq-filter-pills">
@@ -954,13 +950,11 @@ defineExpose({ fetchData });
             <div v-if="!editForm.is_below_min_tenure" class="sq-modal-field">
               <label class="sq-modal-label">Jatah Kuota Naker Ini (Hari / Tahun)</label>
               <input v-model.number="editForm.custom_hak_cuti" type="number" min="0" max="60" class="sq-modal-input" />
-              <span class="sq-modal-hint">Standar saat ini adalah {{ rulesForm.annual_quota }} hari. Ubah jika naker ini memiliki jatah khusus.</span>
             </div>
 
             <div class="sq-modal-field">
               <label class="sq-modal-label">Tanggal Masuk / TMT (Opsional)</label>
               <input v-model="editForm.join_date" type="date" class="sq-modal-input" />
-              <span class="sq-modal-hint">Kosongkan bila tidak ingin menghitung otomatis berdasarkan tanggal masuk.</span>
             </div>
 
             <div class="sq-modal-field">

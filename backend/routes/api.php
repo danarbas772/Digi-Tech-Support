@@ -70,6 +70,7 @@ Route::middleware('auth:sanctum')->group(function () {
         // Upload & Kelola Labul Kehadiran & Ketepatan Hadir (khusus DC / SPV / Admin)
         Route::get('/cuti/labul', [\App\Http\Controllers\Api\CutiLabulController::class, 'index']);
         Route::get('/cuti/labul/template', [\App\Http\Controllers\Api\CutiLabulController::class, 'downloadTemplate']);
+        Route::get('/cuti/labul/{labul}/file', [\App\Http\Controllers\Api\CutiLabulController::class, 'downloadFile']);
         Route::get('/cuti/labul/{labul}', [\App\Http\Controllers\Api\CutiLabulController::class, 'show']);
         Route::post('/cuti/labul/preview', [\App\Http\Controllers\Api\CutiLabulController::class, 'preview']);
         Route::post('/cuti/labul/manual', [\App\Http\Controllers\Api\CutiLabulController::class, 'storeManual']);

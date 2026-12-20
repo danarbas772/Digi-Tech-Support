@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import api from '../services/api';
 import ActionDialogModal from './ActionDialogModal.vue';
+import LabulWorkbookPreview from './LabulWorkbookPreview.vue';
 
 const props = defineProps({
   layanans: {
@@ -33,7 +34,7 @@ function getDefaultPreviousMonth() {
 
 const prevPeriod = getDefaultPreviousMonth();
 
-const activeSubTab = ref('upload'); // 'upload' | 'manual'
+const activeSubTab = ref('upload'); // 'upload' | 'preview' | 'manual'
 const loading = ref(false);
 const latestLabul = ref(null);
 const labuls = ref([]);
@@ -54,10 +55,15 @@ const fileInputRef = ref(null);
 const previewLoading = ref(false);
 const previewError = ref('');
 const previewData = ref(null);
-const previewSearch = ref('');
-const previewOnlyBelow100 = ref(false);
 const uploading = ref(false);
 const downloadingTpl = ref(false);
+
+// Dedicated Preview Labul Sub-Tab State
+const selectedPreviewLabulId = ref(null);
+const activePreviewLoading = ref(false);
+const activePreviewError = ref('');
+const activePreviewData = ref(null);
+const downloadingArchiveId = ref(null);
 
 // Manual Edit & Archive Filter State
 const manualBulan = ref(prevPeriod.bulan);
@@ -78,21 +84,6 @@ const deleteDialog = ref({
   open: false,
   target: null,
   loading: false,
-});
-
-const filteredPreviewEntries = computed(() => {
-  let list = previewData.value?.entries || [];
-  if (previewOnlyBelow100.value) {
-    list = list.filter(r => !r.eligible_req_off);
-  }
-  const q = previewSearch.value.trim().toLowerCase();
-  if (q) {
-    list = list.filter(r =>
-      (r.nama || '').toLowerCase().includes(q)
-      || (r.layanan || '').toLowerCase().includes(q)
-    );
-  }
-  return list;
 });
 
 const filteredManualNakers = computed(() => {
@@ -118,7 +109,7 @@ const manualBelowHundredCount = computed(() => {
   return manualNakers.value.filter(n => Number(n.kehadiran_pct) < 100 || Number(n.ketepatan_hadir_pct) < 100).length;
 });
 
-function isRowEligibleReqOff(row) {
+function isRowEligibleCuti(row) {
   return Number(row.kehadiran_pct ?? 100) >= 100 && Number(row.ketepatan_hadir_pct ?? 100) >= 100;
 }
 
@@ -140,11 +131,75 @@ async function fetchLabulIndex() {
         catatan: n.catatan || '',
         dirty: false,
       }));
+
+      if (labuls.value.length > 0) {
+        const currentExists = labuls.value.some(l => l.id === selectedPreviewLabulId.value);
+        if (!currentExists) {
+          selectedPreviewLabulId.value = latestLabul.value?.id || labuls.value[0].id;
+        }
+        if (activeSubTab.value === 'preview') {
+          await loadPreviewLabulById(selectedPreviewLabulId.value);
+        }
+      } else {
+        selectedPreviewLabulId.value = null;
+        activePreviewData.value = null;
+      }
     }
   } catch (err) {
     errorMsg.value = err.response?.data?.message || 'Gagal memuat data Upload Labul.';
   } finally {
     loading.value = false;
+  }
+}
+
+async function loadPreviewLabulById(labulId) {
+  if (!labulId) {
+    activePreviewData.value = null;
+    return;
+  }
+  activePreviewLoading.value = true;
+  activePreviewError.value = '';
+  try {
+    const { data } = await api.get(`/cuti/labul/${labulId}`);
+    activePreviewData.value = data;
+  } catch (err) {
+    activePreviewError.value = err.response?.data?.message || 'Gagal memuat Preview Labul.';
+  } finally {
+    activePreviewLoading.value = false;
+  }
+}
+
+async function openPreviewTabForLabul(labulId = null) {
+  activeSubTab.value = 'preview';
+  if (labulId) {
+    selectedPreviewLabulId.value = labulId;
+  } else if (!selectedPreviewLabulId.value && labuls.value.length > 0) {
+    selectedPreviewLabulId.value = latestLabul.value?.id || labuls.value[0].id;
+  }
+  if (selectedPreviewLabulId.value) {
+    await loadPreviewLabulById(selectedPreviewLabulId.value);
+  }
+}
+
+async function downloadOriginalLabulFile(labulObj) {
+  const id = labulObj?.id;
+  if (!id) return;
+  downloadingArchiveId.value = id;
+  errorMsg.value = '';
+  try {
+    const res = await api.get(`/cuti/labul/${id}/file`, { responseType: 'blob' });
+    const url = window.URL.createObjectURL(new Blob([res.data]));
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', labulObj.original_filename || `LABUL_${labulObj.tahun}_${labulObj.bulan}.xlsx`);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.URL.revokeObjectURL(url);
+  } catch (err) {
+    errorMsg.value = err.response?.data?.message || 'Gagal mengunduh file asli Labul.';
+  } finally {
+    downloadingArchiveId.value = null;
   }
 }
 
@@ -188,7 +243,19 @@ async function handleFileSelect(evt) {
     const { data } = await api.post('/cuti/labul/preview', fd, {
       headers: { 'Content-Type': 'multipart/form-data' },
     });
-    previewData.value = data?.preview || null;
+    const prev = data?.preview || null;
+    previewData.value = prev;
+    if (prev?.detected_bulan) {
+      fileForm.value.bulan = Number(prev.detected_bulan);
+    }
+    if (prev?.detected_tahun) {
+      fileForm.value.tahun = Number(prev.detected_tahun);
+    }
+    if (prev?.detected_bulan && prev?.detected_tahun && !fileForm.value.title) {
+      const mLabel = monthNamesFullId[Number(prev.detected_bulan) - 1] || prev.detected_bulan;
+      const siteTag = prev.detected_site ? ` Site ${prev.detected_site}` : '';
+      fileForm.value.title = `Labul Iconnet ${mLabel} ${prev.detected_tahun}${siteTag}`;
+    }
   } catch (err) {
     previewError.value = err.response?.data?.message || 'Gagal membaca format file Labul.';
   } finally {
@@ -226,10 +293,14 @@ async function submitLabulFile() {
       headers: { 'Content-Type': 'multipart/form-data' },
     });
     successMsg.value = data?.message || 'File Labul berhasil disimpan & disinkronkan.';
+    const savedId = data?.data?.id || null;
     clearSelectedFile();
     fileForm.value.title = '';
     fileForm.value.notes = '';
     await fetchLabulIndex();
+    if (savedId) {
+      await openPreviewTabForLabul(savedId);
+    }
     emit('updated');
   } catch (err) {
     errorMsg.value = err.response?.data?.message || 'Gagal mengunggah file Labul.';
@@ -339,16 +410,12 @@ onMounted(() => {
     <div class="ulp-banner card">
       <div class="ulp-banner-left">
         <div class="ulp-eyebrow">
-          <span class="ulp-badge">📈 UPLOAD LABUL &amp; KEHADIRAN</span>
+          <span class="ulp-badge">📈 LABUL &amp; PARAMETER CUTI</span>
           <span v-if="latestLabul" class="ulp-latest-chip">
-            Labul Aktif: <strong>{{ latestLabul.label }}</strong> ({{ latestLabul.imported_nakers_count }} Naker • {{ latestLabul.below_hundred_count }} &lt; 100%)
+            Labul Aktif: <strong>{{ latestLabul.label }}</strong> ({{ latestLabul.imported_nakers_count }} Naker &bull; {{ latestLabul.below_hundred_count }} &lt; 100%)
           </span>
         </div>
         <h3 class="ulp-title">Laporan Bulanan Kehadiran &amp; Ketepatan Hadir (Labul DC)</h3>
-        <p class="ulp-subtitle">
-          Data Labul bulan sebelumnya menjadi ketentuan pengajuan <strong>Request OFF</strong> agent. Agent dengan
-          <strong>Kehadiran &lt; 100%</strong> atau <strong>Ketepatan Hadir &lt; 100%</strong> tidak dapat mengajukan Request OFF dan hanya dapat mengajukan <strong>Cuti</strong>.
-        </p>
       </div>
 
       <div class="ulp-subtab-bar">
@@ -359,6 +426,15 @@ onMounted(() => {
           @click="activeSubTab = 'upload'"
         >
           📤 Upload File Labul
+        </button>
+        <button
+          type="button"
+          class="ulp-subtab-btn"
+          :class="{ active: activeSubTab === 'preview' }"
+          @click="openPreviewTabForLabul()"
+        >
+          📊 Preview Labul
+          <span v-if="labuls.length > 0" class="ulp-subtab-count">{{ labuls.length }}</span>
         </button>
         <button
           type="button"
@@ -380,12 +456,11 @@ onMounted(() => {
       <button type="button" class="ulp-alert-close" @click="errorMsg = ''">&times;</button>
     </div>
 
-    <!-- SUB-TAB 1: UPLOAD FILE LABUL -->
+    <!-- SUB-TAB 1: UPLOAD FILE LABUL + PRE-UPLOAD MULTI-SHEET PREVIEW -->
     <div v-if="activeSubTab === 'upload'" class="ulp-card card">
       <div class="ulp-card-head">
         <div>
           <h4>Import File Labul (.xlsx / .csv)</h4>
-          <p>Unggah laporan bulanan kehadiran &amp; ketepatan hadir periode bulan sebelumnya untuk diterapkan otomatis ke aturan pengajuan naker.</p>
         </div>
         <button
           type="button"
@@ -423,7 +498,7 @@ onMounted(() => {
           <input
             v-model="fileForm.title"
             type="text"
-            placeholder="Contoh: Labul Kehadiran Desember 2026"
+            placeholder="Contoh: Labul Iconnet November 2026"
             class="ulp-input"
           />
         </div>
@@ -439,7 +514,7 @@ onMounted(() => {
         />
         <div v-if="!selectedFile" class="ulp-drop-placeholder">
           <strong>Pilih File Labul Excel / CSV</strong>
-          <span>Format kolom yang didukung: Nama, Layanan (opsional), Kehadiran (%), Ketepatan Hadir (%), Telat (menit).</span>
+          <span>Format .xlsx / .xls / .csv</span>
         </div>
         <div v-else class="ulp-file-selected">
           <div>
@@ -450,67 +525,19 @@ onMounted(() => {
         </div>
       </div>
 
-      <div v-if="previewLoading" class="ulp-loading">Mendeteksi dan memparsing file Labul...</div>
+      <div v-if="previewLoading" class="ulp-loading">Membaca raw sheet, mengevaluasi formula, dan melakukan research Labul...</div>
       <div v-else-if="previewError" class="ulp-alert is-err">⚠️ {{ previewError }}</div>
 
       <div v-else-if="previewData" class="ulp-preview-box">
-        <div class="ulp-preview-head">
-          <div class="ulp-preview-stats">
-            <span class="stat-chip">Sheet: <strong>{{ previewData.source_sheet }}</strong></span>
-            <span class="stat-chip is-blue">Total Terdeteksi: <strong>{{ previewData.nakers_count }} Naker</strong></span>
-            <span class="stat-chip is-green">Memenuhi REQ OFF (100%): <strong>{{ previewData.full_hundred }}</strong></span>
-            <span class="stat-chip is-red">Hanya Bisa Cuti (&lt; 100%): <strong>{{ previewData.below_hundred }}</strong></span>
-          </div>
-
-          <div class="ulp-preview-filters">
-            <input v-model="previewSearch" type="text" placeholder="Cari nama / layanan..." class="ulp-search-sm" />
-            <label class="ulp-chk-inline">
-              <input v-model="previewOnlyBelow100" type="checkbox" />
-              <span>Tampilkan &lt; 100% saja</span>
-            </label>
-          </div>
-        </div>
-
-        <div class="ulp-table-scroll">
-          <table class="ulp-table">
-            <thead>
-              <tr>
-                <th>No</th>
-                <th>Nama Naker</th>
-                <th>Layanan</th>
-                <th>Kehadiran</th>
-                <th>Ketepatan Hadir</th>
-                <th>Telat (Mnt)</th>
-                <th>Ketentuan Pengajuan</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="(row, idx) in filteredPreviewEntries"
-                :key="'prev-' + idx + '-' + row.norm_nama"
-                :class="{ 'is-blocked-row': !row.eligible_req_off }"
-              >
-                <td>{{ idx + 1 }}</td>
-                <td class="td-left">
-                  <strong>{{ row.nama }}</strong>
-                  <span v-if="!row.matched_user" class="ulp-unmatched-badge" title="Nama belum terhubung dengan akun User">Baru</span>
-                </td>
-                <td class="td-left">{{ row.layanan || '-' }}</td>
-                <td :class="row.kehadiran_pct >= 100 ? 'text-ok' : 'text-fail'">
-                  <strong>{{ row.kehadiran_pct }}%</strong>
-                </td>
-                <td :class="row.ketepatan_hadir_pct >= 100 ? 'text-ok' : 'text-fail'">
-                  <strong>{{ row.ketepatan_hadir_pct }}%</strong>
-                </td>
-                <td>{{ row.total_late_minutes }} mnt</td>
-                <td>
-                  <span v-if="row.eligible_req_off" class="status-pill is-ok">✓ REQ OFF + Cuti</span>
-                  <span v-else class="status-pill is-blocked">⛔ Hanya Bisa Cuti</span>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+        <LabulWorkbookPreview
+          :sheets="previewData.sheets || []"
+          :entries="previewData.entries || []"
+          :research-summary="previewData.research_summary || null"
+          :source-sheet="previewData.source_sheet || ''"
+          :title="fileForm.title || selectedFile?.name || 'Preview File Labul'"
+          :period-label="`${monthNamesFullId[fileForm.bulan - 1] || fileForm.bulan} ${fileForm.tahun}`"
+          :has-file="false"
+        />
 
         <div class="ulp-actions-end">
           <button
@@ -519,21 +546,65 @@ onMounted(() => {
             :disabled="uploading"
             @click="submitLabulFile"
           >
-            {{ uploading ? 'Menyimpan...' : '💾 Simpan & Terapkan Parameter Labul' }}
+            {{ uploading ? 'Menyimpan & Menyinkronkan...' : '💾 Simpan & Terapkan Parameter Cuti 100%' }}
           </button>
         </div>
       </div>
     </div>
 
-    <!-- SUB-TAB 2: INPUT MANUAL & ARSIP LABUL -->
+    <!-- SUB-TAB 2: PREVIEW LABUL LENGKAP (PER SHEET & RESEARCH ARSIP AKTIF) -->
+    <div v-else-if="activeSubTab === 'preview'" class="ulp-card card">
+      <div class="ulp-card-head">
+        <div>
+          <h4>Preview Labul Lengkap (Raw Hingga Per Sheet)</h4>
+        </div>
+
+        <div v-if="labuls.length > 0" class="ulp-preview-selector">
+          <label class="ulp-sel-lbl">Pilih Arsip Labul:</label>
+          <select
+            v-model="selectedPreviewLabulId"
+            class="ulp-input-sm"
+            @change="loadPreviewLabulById(selectedPreviewLabulId)"
+          >
+            <option v-for="lb in labuls" :key="'prev-opt-' + lb.id" :value="lb.id">
+              {{ lb.month_name }} — {{ lb.title }} ({{ lb.imported_nakers_count }} Naker)
+            </option>
+          </select>
+        </div>
+      </div>
+
+      <div v-if="labuls.length === 0" class="ulp-empty">
+        Belum ada arsip Labul yang tersimpan. Silakan unggah file Labul di tab <strong>Upload File Labul</strong> terlebih dahulu.
+      </div>
+      <div v-else-if="activePreviewLoading" class="ulp-loading">
+        Memuat data sheet &amp; hasil research Labul...
+      </div>
+      <div v-else-if="activePreviewError" class="ulp-alert is-err">
+        ⚠️ {{ activePreviewError }}
+      </div>
+      <LabulWorkbookPreview
+        v-else-if="activePreviewData"
+        :sheets="activePreviewData.sheets || []"
+        :entries="activePreviewData.entries || []"
+        :research-summary="activePreviewData.research_summary || null"
+        :source-sheet="activePreviewData.labul?.source_sheet || ''"
+        :title="activePreviewData.labul?.title || ''"
+        :period-label="activePreviewData.labul?.month_name || ''"
+        :has-file="Boolean(activePreviewData.labul?.has_file)"
+        :downloading-file="downloadingArchiveId === activePreviewData.labul?.id"
+        initial-view-mode="sheets"
+        @download-file="downloadOriginalLabulFile(activePreviewData.labul)"
+      />
+    </div>
+
+    <!-- SUB-TAB 3: INPUT MANUAL & ARSIP LABUL -->
     <template v-else>
       <div class="ulp-card card">
         <div class="ulp-card-head">
           <div>
             <h4>Input / Koreksi Manual Kehadiran &amp; Ketepatan Hadir</h4>
-            <p>
-              Digunakan untuk memperbarui persentase kehadiran &amp; ketepatan hadir bulan sebelumnya secara langsung per naker.
-              Naker yang bernilai &lt; 100%: <strong>{{ manualBelowHundredCount }}</strong> dari <strong>{{ manualNakers.length }}</strong> naker.
+            <p v-if="manualNakers.length > 0">
+              <strong>{{ manualBelowHundredCount }}</strong> / {{ manualNakers.length }} naker &lt; 100% (hanya Request OFF)
             </p>
           </div>
           <div class="ulp-manual-period">
@@ -581,15 +652,15 @@ onMounted(() => {
                 <th>Layanan</th>
                 <th>Kehadiran (%)</th>
                 <th>Ketepatan (%)</th>
-                <th>Telat (Mnt)</th>
-                <th>Hak Pengajuan</th>
+                <th>Telat (Mnt/Kali)</th>
+                <th>Ketentuan Cuti</th>
               </tr>
             </thead>
             <tbody>
               <tr
                 v-for="(row, idx) in filteredManualNakers"
                 :key="'man-' + (row.kuota_id || row.nama)"
-                :class="{ 'is-blocked-row': !isRowEligibleReqOff(row), 'is-dirty-row': row.dirty }"
+                :class="{ 'is-blocked-row': !isRowEligibleCuti(row), 'is-dirty-row': row.dirty }"
               >
                 <td>{{ idx + 1 }}</td>
                 <td class="td-left"><strong>{{ row.nama }}</strong></td>
@@ -628,8 +699,8 @@ onMounted(() => {
                   />
                 </td>
                 <td>
-                  <span v-if="isRowEligibleReqOff(row)" class="status-pill is-ok">✓ REQ OFF + Cuti</span>
-                  <span v-else class="status-pill is-blocked">⛔ Hanya Bisa Cuti</span>
+                  <span v-if="isRowEligibleCuti(row)" class="status-pill is-ok">✓ Boleh Cuti + REQ OFF</span>
+                  <span v-else class="status-pill is-blocked">⛔ Hanya Request OFF</span>
                 </td>
               </tr>
             </tbody>
@@ -657,6 +728,7 @@ onMounted(() => {
                 <span class="ua-type-badge" :class="lb.source_type === 'FILE' ? 'is-file' : 'is-manual'">
                   {{ lb.source_type === 'FILE' ? 'Excel/CSV' : 'Manual' }}
                 </span>
+                <span v-if="lb.sheets_count > 1" class="ua-sheet-badge">{{ lb.sheets_count }} Sheet</span>
                 <strong>{{ lb.title }}</strong>
               </div>
               <div class="ua-meta">
@@ -671,7 +743,17 @@ onMounted(() => {
               </div>
             </div>
             <div class="ua-actions">
+              <button type="button" class="ulp-btn-sm is-primary" @click="openPreviewTabForLabul(lb.id)">📊 Preview Labul</button>
               <button type="button" class="ulp-btn-sm" @click="openDetailModal(lb)">👁️ Detail</button>
+              <button
+                v-if="lb.has_file"
+                type="button"
+                class="ulp-btn-sm"
+                :disabled="downloadingArchiveId === lb.id"
+                @click="downloadOriginalLabulFile(lb)"
+              >
+                {{ downloadingArchiveId === lb.id ? '...' : '⬇ Unduh' }}
+              </button>
               <button type="button" class="ulp-btn-sm is-danger" @click="promptDeleteLabul(lb)">🗑️ Hapus</button>
             </div>
           </div>
@@ -679,10 +761,10 @@ onMounted(() => {
       </div>
     </template>
 
-    <!-- Modal Detail Entri Labul -->
+    <!-- Modal Detail Entri Labul (Multi-Sheet & Research) -->
     <Teleport to="body">
       <div v-if="detailOpen" class="ulp-modal-backdrop" @click.self="detailOpen = false">
-        <div class="ulp-modal-card">
+        <div class="ulp-modal-card ulp-modal-wide">
           <div class="ulp-modal-head">
             <div>
               <h4 v-if="detailData?.labul">{{ detailData.labul.title }}</h4>
@@ -695,38 +777,19 @@ onMounted(() => {
             <button type="button" class="ulp-modal-close" @click="detailOpen = false">&times;</button>
           </div>
           <div class="ulp-modal-body">
-            <div v-if="detailLoading" class="ulp-loading">Memuat rincian naker...</div>
-            <div v-else-if="detailData?.entries" class="ulp-table-scroll">
-              <table class="ulp-table">
-                <thead>
-                  <tr>
-                    <th>No</th>
-                    <th>Nama</th>
-                    <th>Layanan</th>
-                    <th>Kehadiran</th>
-                    <th>Ketepatan</th>
-                    <th>Status REQ OFF</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr
-                    v-for="(en, idx) in detailData.entries"
-                    :key="'det-' + en.id"
-                    :class="{ 'is-blocked-row': !en.eligible_req_off }"
-                  >
-                    <td>{{ idx + 1 }}</td>
-                    <td class="td-left"><strong>{{ en.nama }}</strong></td>
-                    <td class="td-left">{{ en.layanan || '-' }}</td>
-                    <td :class="en.kehadiran_pct >= 100 ? 'text-ok' : 'text-fail'"><strong>{{ en.kehadiran_pct }}%</strong></td>
-                    <td :class="en.ketepatan_hadir_pct >= 100 ? 'text-ok' : 'text-fail'"><strong>{{ en.ketepatan_hadir_pct }}%</strong></td>
-                    <td>
-                      <span v-if="en.eligible_req_off" class="status-pill is-ok">✓ Bisa REQ OFF</span>
-                      <span v-else class="status-pill is-blocked">⛔ Hanya Cuti</span>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
+            <div v-if="detailLoading" class="ulp-loading">Memuat rincian &amp; sheet Labul...</div>
+            <LabulWorkbookPreview
+              v-else-if="detailData"
+              :sheets="detailData.sheets || []"
+              :entries="detailData.entries || []"
+              :research-summary="detailData.research_summary || null"
+              :source-sheet="detailData.labul?.source_sheet || ''"
+              :title="''"
+              :period-label="detailData.labul?.month_name || ''"
+              :has-file="Boolean(detailData.labul?.has_file)"
+              :downloading-file="downloadingArchiveId === detailData.labul?.id"
+              @download-file="downloadOriginalLabulFile(detailData.labul)"
+            />
           </div>
         </div>
       </div>
@@ -809,12 +872,16 @@ onMounted(() => {
 }
 .ulp-subtab-bar {
   display: inline-flex;
+  flex-wrap: wrap;
   background: #f1f5f9;
   padding: 4px;
   border-radius: 10px;
   gap: 4px;
 }
 .ulp-subtab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   padding: 7px 14px;
   border-radius: 8px;
   border: none;
@@ -828,6 +895,13 @@ onMounted(() => {
   background: #ffffff;
   color: #1d4ed8;
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+}
+.ulp-subtab-count {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  background: #dbeafe;
+  color: #1e40af;
 }
 
 .ulp-alert {
@@ -875,6 +949,17 @@ onMounted(() => {
   margin: 3px 0 0;
   font-size: 0.78rem;
   color: #64748b;
+}
+
+.ulp-preview-selector {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ulp-sel-lbl {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: #475569;
 }
 
 .ulp-form-grid {
@@ -962,31 +1047,6 @@ onMounted(() => {
   font-weight: 700;
 }
 
-.ulp-preview-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-bottom: 10px;
-}
-.ulp-preview-stats {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.stat-chip {
-  font-size: 0.73rem;
-  padding: 3px 9px;
-  border-radius: 999px;
-  background: #f1f5f9;
-  color: #334155;
-}
-.stat-chip.is-blue { background: #eff6ff; color: #1d4ed8; }
-.stat-chip.is-green { background: #ecfdf5; color: #047857; }
-.stat-chip.is-red { background: #fef2f2; color: #b91c1c; }
-
-.ulp-preview-filters,
 .ulp-filter-bar,
 .ulp-manual-period {
   display: flex;
@@ -1047,15 +1107,6 @@ onMounted(() => {
 }
 .ulp-table tr.is-dirty-row {
   background: #eff6ff;
-}
-.ulp-unmatched-badge {
-  margin-left: 6px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 0.62rem;
-  font-weight: 800;
-  background: #fef3c7;
-  color: #92400e;
 }
 .ulp-num-input {
   width: 78px;
@@ -1156,6 +1207,14 @@ onMounted(() => {
 }
 .ua-type-badge.is-file { background: #dbeafe; color: #1e40af; }
 .ua-type-badge.is-manual { background: #ede9fe; color: #5b21b6; }
+.ua-sheet-badge {
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 0.66rem;
+  font-weight: 800;
+  background: #ecfdf5;
+  color: #047857;
+}
 .ua-meta {
   font-size: 0.74rem;
   color: #64748b;
@@ -1163,6 +1222,7 @@ onMounted(() => {
 }
 .ua-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 .ulp-btn-sm {
@@ -1173,6 +1233,11 @@ onMounted(() => {
   color: #1e293b;
   font-size: 0.74rem;
   font-weight: 700;
+}
+.ulp-btn-sm.is-primary {
+  border-color: #bfdbfe;
+  background: #eff6ff;
+  color: #1d4ed8;
 }
 .ulp-btn-sm.is-danger {
   border-color: #fecaca;
@@ -1204,8 +1269,8 @@ onMounted(() => {
 }
 .ulp-modal-card {
   width: 100%;
-  max-width: 820px;
-  max-height: 85vh;
+  max-width: 1120px;
+  max-height: 90vh;
   background: #ffffff;
   border-radius: 16px;
   border: 1px solid #e2e8f0;
