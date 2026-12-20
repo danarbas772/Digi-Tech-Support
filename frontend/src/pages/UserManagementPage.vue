@@ -740,6 +740,14 @@ function displayAccount(email) {
   return email?.replace('@ts.internal', '') || email;
 }
 
+function formatGenderShort(gender) {
+  const g = String(gender || '').trim().toUpperCase();
+  if (!g) return '';
+  if (g === 'WANITA' || g === 'PEREMPUAN' || g === 'P' || g === 'W' || g === 'F') return 'P';
+  if (g === 'PRIA' || g === 'LAKI-LAKI' || g === 'L' || g === 'M') return 'L';
+  return g;
+}
+
 const deleting = ref(null);
 
 async function deleteUser(user) {
@@ -1326,8 +1334,13 @@ async function deleteUser(user) {
                 </div>
               </td>
               <td class="utd utd-center">
-                <span v-if="user.gender" class="jk-badge" :class="user.gender.toUpperCase() === 'WANITA' || user.gender.toUpperCase() === 'PEREMPUAN' ? 'jk-f' : 'jk-m'">
-                  {{ user.gender }}
+                <span
+                  v-if="user.gender"
+                  class="jk-badge"
+                  :class="formatGenderShort(user.gender) === 'P' ? 'jk-f' : 'jk-m'"
+                  :title="user.gender"
+                >
+                  {{ formatGenderShort(user.gender) }}
                 </span>
                 <span v-else class="muted-dash">-</span>
               </td>
@@ -1338,7 +1351,7 @@ async function deleteUser(user) {
                 <span v-else class="layanan-badge badge-support-empty">Tanpa Layanan</span>
               </td>
               <td class="utd">
-                <code class="account-code-pill">{{ displayAccount(user.email) }}</code>
+                <code class="account-code-pill" :title="displayAccount(user.email)">{{ displayAccount(user.email) }}</code>
               </td>
               <td class="utd utd-center">
                 <span v-for="r in user.roles" :key="r.id" class="role-chip" :class="r.name.toLowerCase()">
@@ -1347,7 +1360,7 @@ async function deleteUser(user) {
                 <span v-if="!user.roles?.length" class="role-chip default">Tanpa Role</span>
               </td>
               <td class="utd utd-right">
-                <div style="display:inline-flex; align-items:center; gap:6px; justify-content:flex-end;">
+                <div class="um-table-actions">
                   <button
                     type="button"
                     @click="openEditUserModal(user)"
@@ -1434,7 +1447,7 @@ async function deleteUser(user) {
             <span class="mob-meta-account">{{ displayAccount(user.email) }}</span>
             <span v-if="hasUserLayanan(user)" class="layanan-badge" :class="getLayananBadgeClass(user.jabatan)">{{ user.jabatan }}</span>
             <span v-else class="layanan-badge badge-support-empty">Tanpa Layanan</span>
-            <span v-if="user.gender" class="jk-badge" :class="user.gender.toUpperCase() === 'WANITA' || user.gender.toUpperCase() === 'PEREMPUAN' ? 'jk-f' : 'jk-m'">{{ user.gender }}</span>
+            <span v-if="user.gender" class="jk-badge" :class="formatGenderShort(user.gender) === 'P' ? 'jk-f' : 'jk-m'" :title="user.gender">{{ formatGenderShort(user.gender) }}</span>
           </div>
 
           <div class="mob-user-roles">
@@ -1956,16 +1969,17 @@ async function deleteUser(user) {
 .uth {
   text-align: left;
   border-bottom: 1.5px solid #e2e8f0;
-  padding: 11px 14px;
-  font-size: 0.74rem;
+  padding: 10px 9px;
+  font-size: 0.72rem;
   text-transform: uppercase;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.04em;
   color: #475569;
   font-weight: 700;
   vertical-align: middle;
 }
 .uth-num {
-  width: 48px;
+  width: 34px;
+  padding: 10px 6px;
   text-align: center;
   color: #94a3b8;
 }
@@ -1974,7 +1988,8 @@ async function deleteUser(user) {
 }
 .uth-right {
   text-align: right;
-  width: 105px;
+  width: 1%;
+  white-space: nowrap;
 }
 .uth-sortable {
   cursor: pointer;
@@ -2003,9 +2018,9 @@ async function deleteUser(user) {
   background: #f8fafc !important;
 }
 .utd {
-  padding: 11px 14px;
+  padding: 10px 9px;
   border-bottom: 1px solid #f1f5f9;
-  font-size: 0.86rem;
+  font-size: 0.84rem;
   color: #1e293b;
   vertical-align: middle;
 }
@@ -2013,20 +2028,26 @@ async function deleteUser(user) {
   border-bottom: none;
 }
 .utd-num {
+  padding: 10px 6px;
   text-align: center;
   color: #94a3b8;
-  font-size: 0.78rem;
+  font-size: 0.76rem;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 .utd-name {
   font-weight: 600;
   color: #0f172a;
+  white-space: normal;
+  min-width: 145px;
+  max-width: 210px;
+  line-height: 1.3;
 }
 .user-name-cell {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 5px;
 }
 .self-badge {
   display: inline-block;
@@ -2075,7 +2096,9 @@ async function deleteUser(user) {
 
 .jk-badge {
   display: inline-block;
-  padding: 2px 8px;
+  min-width: 24px;
+  text-align: center;
+  padding: 2px 7px;
   border-radius: 6px;
   font-size: 0.72rem;
   font-weight: 700;
@@ -2093,10 +2116,15 @@ async function deleteUser(user) {
 }
 
 .account-code-pill {
+  display: inline-block;
+  max-width: 138px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
   background: #f1f5f9;
-  padding: 3px 9px;
+  padding: 2px 7px;
   border-radius: 6px;
-  font-size: 0.81rem;
+  font-size: 0.76rem;
   color: #1d4ed8;
   font-weight: 600;
   border: 1px solid #e2e8f0;
@@ -2105,9 +2133,13 @@ async function deleteUser(user) {
 /* ─── Role & Layanan Badges ─── */
 .layanan-badge {
   display: inline-block;
-  padding: 3px 9px;
+  max-width: 215px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+  padding: 3px 8px;
   border-radius: 6px;
-  font-size: 0.78rem;
+  font-size: 0.74rem;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -2134,12 +2166,12 @@ async function deleteUser(user) {
 
 .role-chip {
   display: inline-block;
-  padding: 3px 9px;
+  padding: 2px 7px;
   border-radius: 6px;
-  font-size: 0.72rem;
+  font-size: 0.69rem;
   font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.03em;
   margin-right: 4px;
 }
 .role-chip:last-child {
@@ -2152,17 +2184,25 @@ async function deleteUser(user) {
 .role-chip.agent { background: #ecfdf5; color: #059669; border: 1px solid #a7f3d0; }
 .role-chip.default { background: #f1f5f9; color: #475569; border: 1px solid #e2e8f0; }
 
+.um-table-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  justify-content: flex-end;
+  white-space: nowrap;
+}
+
 .btn-table-del {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   background: #fff;
   border: 1px solid #fecaca;
   color: #dc2626;
-  border-radius: 7px;
-  padding: 5px 10px;
+  border-radius: 6px;
+  padding: 4px 8px;
   cursor: pointer;
-  font-size: 0.78rem;
+  font-size: 0.73rem;
   font-weight: 600;
   transition: all 0.15s ease;
 }
@@ -2581,12 +2621,12 @@ async function deleteUser(user) {
 }
 
 .btn-table-hist {
-  padding: 5px 10px;
-  border-radius: 7px;
+  padding: 4px 8px;
+  border-radius: 6px;
   border: 1px solid #cbd5e1;
   background: #f8fafc;
   color: #1e293b;
-  font-size: 0.76rem;
+  font-size: 0.73rem;
   font-weight: 700;
   cursor: pointer;
 }
@@ -2598,12 +2638,12 @@ async function deleteUser(user) {
 }
 
 .btn-table-edit {
-  padding: 5px 10px;
-  border-radius: 7px;
+  padding: 4px 8px;
+  border-radius: 6px;
   border: 1px solid #bfdbfe;
   background: #eff6ff;
   color: #1d4ed8;
-  font-size: 0.76rem;
+  font-size: 0.73rem;
   font-weight: 700;
   cursor: pointer;
 }
