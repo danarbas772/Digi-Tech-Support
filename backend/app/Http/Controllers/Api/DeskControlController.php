@@ -5,19 +5,25 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Gangguan;
 use App\Models\User;
+use App\Services\CutiRuleService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
 class DeskControlController extends Controller
 {
+    public function __construct(private CutiRuleService $ruleService)
+    {
+    }
     /**
      * Get comprehensive Desk Control operational overview.
      */
     public function overview(Request $request): JsonResponse
     {
-        // 1. Role distribution counts
-        $users = User::with('roles')->get();
+        // 1. Role distribution counts (hanya hitung naker operasional yang memiliki layanan; akun dummy/support tanpa layanan dikecualikan)
+        $allUsers = User::with('roles')->get();
+        $users = $allUsers->filter(fn($u) => $this->ruleService->isOperationalNakerUser($u))->values();
+        $supportAccountsCount = $allUsers->count() - $users->count();
         $totalUsers = $users->count();
 
         $dcUsers = [];
@@ -156,14 +162,15 @@ class DeskControlController extends Controller
 
         return response()->json([
             'summary' => [
-                'total_naker'           => $totalUsers,
-                'total_dc'              => count($dcUsers),
-                'total_ts'              => count($tsUsers),
-                'total_agent'           => count($agentUsers),
-                'total_spv_admin'       => $adminSpvCount,
-                'active_incidents_count'=> $activeIncidents->count(),
-                'affected_agents_count' => count($affectedUserIds),
-                'server_time'           => now()->format('Y-m-d H:i:s'),
+                'total_naker'            => $totalUsers,
+                'total_support_accounts' => $supportAccountsCount,
+                'total_dc'               => count($dcUsers),
+                'total_ts'               => count($tsUsers),
+                'total_agent'            => count($agentUsers),
+                'total_spv_admin'        => $adminSpvCount,
+                'active_incidents_count' => $activeIncidents->count(),
+                'affected_agents_count'  => count($affectedUserIds),
+                'server_time'            => now()->format('Y-m-d H:i:s'),
             ],
             'dc_roster'         => $dcUsers,
             'layanan_breakdown' => $sortedLayanan,

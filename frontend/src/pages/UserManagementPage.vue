@@ -147,12 +147,156 @@ function showToast(type, text) {
 }
 
 const userSearch    = ref('');
+const accountScope  = ref('naker'); // 'naker' | 'support' | 'all'
 const filterLayanan = ref('');
 const filterRole    = ref('');
 const userPage      = ref(1);
 const userPerPage   = ref(10);
 const sortField     = ref('name');
 const sortDir       = ref('asc');
+
+// Add / Edit User Modal State
+const showUserModal  = ref(false);
+const savingUser     = ref(false);
+const editingUserId  = ref(null);
+const userForm = ref({
+  is_support: false,
+  name: '',
+  email: '',
+  password: '',
+  role: 'Agent',
+  jabatan: '',
+  gender: '',
+  join_date: '',
+  team_leader: '',
+});
+
+function hasUserLayanan(u) {
+  const j = (u?.jabatan || '').trim();
+  if (!j || j === '-' || j.startsWith('=')) return false;
+  if (j.toLowerCase() === 'tanpa layanan') return false;
+  return true;
+}
+
+const operationalNakers = computed(() => users.value.filter(u => hasUserLayanan(u)));
+const supportAccounts = computed(() => users.value.filter(u => !hasUserLayanan(u)));
+
+const scopedUsers = computed(() => {
+  if (accountScope.value === 'naker') return operationalNakers.value;
+  if (accountScope.value === 'support') return supportAccounts.value;
+  return users.value;
+});
+
+function setAccountScope(scope) {
+  accountScope.value = scope;
+  if (scope === 'support' || (scope === 'naker' && filterLayanan.value === '__EMPTY__')) {
+    filterLayanan.value = '';
+  }
+  userPage.value = 1;
+}
+
+const allKnownLayanans = computed(() => {
+  const set = new Set();
+  for (const u of operationalNakers.value) {
+    const j = (u.jabatan || '').trim();
+    if (j) set.add(j);
+  }
+  return Array.from(set).sort((a, b) => a.localeCompare(b));
+});
+
+function openCreateUserModal() {
+  editingUserId.value = null;
+  const defaultSupport = accountScope.value === 'support';
+  userForm.value = {
+    is_support: defaultSupport,
+    name: '',
+    email: '',
+    password: '',
+    role: defaultSupport ? 'TS' : 'Agent',
+    jabatan: '',
+    gender: '',
+    join_date: '',
+    team_leader: '',
+  };
+  showUserModal.value = true;
+}
+
+function openEditUserModal(user) {
+  editingUserId.value = user.id;
+  const isSupport = !hasUserLayanan(user);
+  userForm.value = {
+    is_support: isSupport,
+    name: user.name || '',
+    email: displayAccount(user.email) || '',
+    password: '',
+    role: getPrimaryRole(user) || 'Agent',
+    jabatan: isSupport ? '' : (user.jabatan || ''),
+    gender: user.gender || '',
+    join_date: user.join_date ? String(user.join_date).slice(0, 10) : '',
+    team_leader: user.team_leader || '',
+  };
+  showUserModal.value = true;
+}
+
+function normalizeEmailPayload(rawInput) {
+  const clean = (rawInput || '').trim().toLowerCase();
+  if (!clean) return '';
+  return clean.includes('@') ? clean : `${clean.replace(/\s+/g, '.')}@ts.internal`;
+}
+
+async function saveUserModal() {
+  const f = userForm.value;
+  if (!f.name.trim()) {
+    showToast('error', 'Nama wajib diisi.');
+    return;
+  }
+  const normalizedEmail = normalizeEmailPayload(f.email);
+  if (!normalizedEmail) {
+    showToast('error', 'Account / Email wajib diisi.');
+    return;
+  }
+  if (!editingUserId.value && (!f.password || f.password.length < 5)) {
+    showToast('error', 'Password minimal 5 karakter untuk user baru.');
+    return;
+  }
+  if (!f.is_support && !f.jabatan.trim()) {
+    showToast('error', 'Pilih atau isi Layanan untuk Naker site, atau aktifkan mode Akun Support / Dummy.');
+    return;
+  }
+
+  savingUser.value = true;
+  try {
+    const payload = {
+      name: f.name.trim(),
+      email: normalizedEmail,
+      role: f.role,
+      jabatan: f.is_support ? '' : f.jabatan.trim(),
+      gender: f.is_support ? '' : (f.gender || ''),
+      join_date: f.is_support ? null : (f.join_date || null),
+      team_leader: f.is_support ? '' : (f.team_leader || '').trim(),
+    };
+    if (f.password && f.password.trim() !== '') {
+      payload.password = f.password;
+    }
+
+    if (editingUserId.value) {
+      const { data } = await api.put(`/users/${editingUserId.value}`, payload);
+      showToast('success', data.message || 'Akun berhasil diperbarui.');
+    } else {
+      const { data } = await api.post('/users', payload);
+      showToast('success', data.message || 'Akun baru berhasil ditambahkan.');
+    }
+    showUserModal.value = false;
+    await fetchUsers();
+  } catch (err) {
+    const firstErr = err.response?.data?.errors
+      ? Object.values(err.response.data.errors).flat()[0]
+      : null;
+    showToast('error', firstErr || err.response?.data?.message || 'Gagal menyimpan data user.');
+  } finally {
+    savingUser.value = false;
+  }
+}
 
 function getUserRoleNames(user) {
   return (user?.roles || [])
@@ -175,8 +319,9 @@ function matchesSearch(u, q) {
 
 function matchesLayanan(u, lay) {
   if (!lay) return true;
+  if (lay === '__EMPTY__') return !hasUserLayanan(u);
+  if (!hasUserLayanan(u)) return false;
   const uJab = (u.jabatan || '').trim();
-  if (lay === '__EMPTY__') return uJab === '';
   if (lay === '__GROUP_CSO__') return uJab.toUpperCase().startsWith('CSO');
   if (lay === '__GROUP_NON_CSO__') return uJab.toUpperCase().startsWith('NON CSO');
   return uJab.toLowerCase() === lay.toLowerCase();
@@ -192,22 +337,21 @@ function matchesRole(u, rol) {
 const usersMatchingSearchAndRole = computed(() => {
   const q   = userSearch.value.toLowerCase().trim();
   const rol = filterRole.value;
-  return users.value.filter(u => matchesSearch(u, q) && matchesRole(u, rol));
+  return scopedUsers.value.filter(u => matchesSearch(u, q) && matchesRole(u, rol));
 });
 
 const usersMatchingSearchAndLayanan = computed(() => {
   const q   = userSearch.value.toLowerCase().trim();
   const lay = filterLayanan.value;
-  return users.value.filter(u => matchesSearch(u, q) && matchesLayanan(u, lay));
+  return scopedUsers.value.filter(u => matchesSearch(u, q) && matchesLayanan(u, lay));
 });
 
 const availableLayanan = computed(() => {
   const map = {};
   for (const u of usersMatchingSearchAndRole.value) {
+    if (!hasUserLayanan(u)) continue;
     const j = (u.jabatan || '').trim();
-    if (j) {
-      map[j] = (map[j] || 0) + 1;
-    }
+    map[j] = (map[j] || 0) + 1;
   }
   const selected = filterLayanan.value;
   if (
@@ -253,7 +397,7 @@ function getLayananBadgeClass(jabatan) {
 }
 
 const countTanpaLayanan = computed(() => {
-  return usersMatchingSearchAndRole.value.filter(u => !u.jabatan || u.jabatan.trim() === '').length;
+  return usersMatchingSearchAndRole.value.filter(u => !hasUserLayanan(u)).length;
 });
 
 const availableRoles = computed(() => {
@@ -323,7 +467,7 @@ const filteredUsers = computed(() => {
   const lay = filterLayanan.value;
   const rol = filterRole.value;
 
-  let list = users.value.filter(u =>
+  let list = scopedUsers.value.filter(u =>
     matchesSearch(u, q) && matchesLayanan(u, lay) && matchesRole(u, rol)
   );
 
@@ -830,19 +974,176 @@ async function deleteUser(user) {
     </Transition>
   </Teleport>
 
+  <!-- Modal Tambah / Edit User -->
+  <Teleport to="body">
+    <Transition name="modal-fade">
+      <div v-if="showUserModal" class="modal-overlay" @click.self="showUserModal = false">
+        <div class="modal-box" style="max-width: 540px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; padding: 16px 22px; border-bottom: 1px solid #e2e8f0;">
+            <h3 style="margin:0; font-size:1.06rem; font-weight:800; color:#0f172a;">
+              {{ editingUserId ? 'Edit Akun User' : 'Tambah User Baru' }}
+            </h3>
+            <button @click="showUserModal = false" style="background:none; border:none; cursor:pointer; font-size:1.4rem; color:#94a3b8; line-height:1;">&times;</button>
+          </div>
+
+          <form @submit.prevent="saveUserModal" style="padding: 18px 22px; max-height: 75vh; overflow-y: auto; display:flex; flex-direction:column; gap:14px;">
+            <!-- Tipe Akun Switch -->
+            <div class="um-modal-type-switch" role="group">
+              <button
+                type="button"
+                class="um-type-btn"
+                :class="{ active: !userForm.is_support }"
+                @click="userForm.is_support = false"
+              >
+                Naker Site (Punya Layanan)
+              </button>
+              <button
+                type="button"
+                class="um-type-btn support-mode"
+                :class="{ active: userForm.is_support }"
+                @click="userForm.is_support = true; userForm.jabatan = ''"
+              >
+                Support / Dummy (Tanpa Layanan)
+              </button>
+            </div>
+            <div v-if="userForm.is_support" class="um-support-hint">
+              Akun tanpa layanan tidak masuk hitungan naker bulanan site maupun kuota cuti.
+            </div>
+
+            <div class="um-form-grid">
+              <div class="um-field um-span-2">
+                <label class="um-label">Nama Lengkap *</label>
+                <input v-model="userForm.name" type="text" required placeholder="Contoh: RINA WIJAYA / Support NOC" class="um-input" />
+              </div>
+
+              <div class="um-field">
+                <label class="um-label">Account / Email *</label>
+                <input v-model="userForm.email" type="text" required placeholder="username atau user@email.com" class="um-input" />
+              </div>
+
+              <div class="um-field">
+                <label class="um-label">Role *</label>
+                <select v-model="userForm.role" class="um-input">
+                  <option value="Agent">Agent</option>
+                  <option value="TS">TS</option>
+                  <option value="DC">DC</option>
+                  <option value="SPV">SPV</option>
+                  <option value="Admin">Admin</option>
+                </select>
+              </div>
+
+              <div class="um-field um-span-2">
+                <label class="um-label">
+                  Password {{ editingUserId ? '(opsional, isi untuk ganti)' : '*' }}
+                </label>
+                <input
+                  v-model="userForm.password"
+                  type="password"
+                  :required="!editingUserId"
+                  minlength="5"
+                  placeholder="Minimal 5 karakter"
+                  class="um-input"
+                />
+              </div>
+
+              <template v-if="!userForm.is_support">
+                <div class="um-field um-span-2">
+                  <label class="um-label">Layanan / Jabatan *</label>
+                  <input
+                    v-model="userForm.jabatan"
+                    type="text"
+                    list="um-layanan-datalist"
+                    required
+                    placeholder="Pilih atau ketik nama layanan..."
+                    class="um-input"
+                  />
+                  <datalist id="um-layanan-datalist">
+                    <option v-for="l in allKnownLayanans" :key="l" :value="l" />
+                  </datalist>
+                </div>
+
+                <div class="um-field">
+                  <label class="um-label">Jenis Kelamin</label>
+                  <select v-model="userForm.gender" class="um-input">
+                    <option value="">- Kosongkan -</option>
+                    <option value="PRIA">PRIA</option>
+                    <option value="WANITA">WANITA</option>
+                  </select>
+                </div>
+
+                <div class="um-field">
+                  <label class="um-label">Tanggal Masuk (TMT)</label>
+                  <input v-model="userForm.join_date" type="date" class="um-input" />
+                </div>
+
+                <div class="um-field um-span-2">
+                  <label class="um-label">Team Leader</label>
+                  <input v-model="userForm.team_leader" type="text" placeholder="Opsional" class="um-input" />
+                </div>
+              </template>
+            </div>
+
+            <div style="display:flex; justify-content:flex-end; gap:10px; padding-top:8px; border-top:1px solid #f1f5f9;">
+              <button type="button" @click="showUserModal = false" class="um-btn-cancel">Batal</button>
+              <button type="submit" :disabled="savingUser" class="um-btn-save">
+                {{ savingUser ? 'Menyimpan...' : editingUserId ? 'Simpan Perubahan' : 'Buat Akun' }}
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </Transition>
+  </Teleport>
+
   <section class="section-card card">
     <div class="section-header-wrap">
       <div class="header-left">
         <h2 class="page-title">User Management</h2>
-        <p class="page-subtitle">Kelola user dan role (Admin, SPV, DC, TS, Agent).</p>
+        <div class="um-scope-tabs" role="tablist" aria-label="Kategori Akun">
+          <button
+            type="button"
+            class="um-scope-tab"
+            :class="{ active: accountScope === 'naker' }"
+            @click="setAccountScope('naker')"
+          >
+            <span>Naker Site</span>
+            <span class="um-scope-count">{{ operationalNakers.length }}</span>
+          </button>
+          <button
+            type="button"
+            class="um-scope-tab scope-support"
+            :class="{ active: accountScope === 'support' }"
+            @click="setAccountScope('support')"
+          >
+            <span>Support / Dummy</span>
+            <span class="um-scope-count">{{ supportAccounts.length }}</span>
+          </button>
+          <button
+            type="button"
+            class="um-scope-tab"
+            :class="{ active: accountScope === 'all' }"
+            @click="setAccountScope('all')"
+          >
+            <span>Semua</span>
+            <span class="um-scope-count">{{ users.length }}</span>
+          </button>
+        </div>
       </div>
       <div class="header-right">
         <input type="file" ref="fileInput" @change="onFileChange" accept=".xlsx,.xls,.csv,.txt" style="display: none;" />
+        <button type="button" class="btn-add-user" @click="openCreateUserModal">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          <span>Tambah User</span>
+        </button>
         <button class="btn-import-header" @click="triggerFileInput" :disabled="uploading || previewing">
-          <svg v-if="!uploading && !previewing" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-          <span>{{ uploading ? 'Mengimport...' : previewing ? 'Membaca File...' : 'Import Data Naker (Excel / CSV)' }}</span>
+          <svg v-if="!uploading && !previewing" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          <span>{{ uploading ? 'Mengimport...' : previewing ? 'Membaca File...' : 'Import Excel / CSV' }}</span>
         </button>
       </div>
+    </div>
+
+    <div v-if="accountScope === 'support'" class="um-support-notice">
+      Akun tanpa layanan (support akses / dummy) otomatis dikecualikan dari perhitungan Naker bulanan site &amp; kuota cuti.
     </div>
 
     <!-- Progress Bar -->
@@ -871,35 +1172,35 @@ async function deleteUser(user) {
         </div>
 
         <!-- Filter Layanan -->
-        <div class="filter-pill-wrap layanan-filter-wrap">
+        <div v-if="accountScope !== 'support'" class="filter-pill-wrap layanan-filter-wrap">
           <span class="filter-pill-label">Layanan</span>
           <select v-model="filterLayanan" @change="userPage=1" class="filter-pill-select">
             <option value="">Semua Layanan ({{ usersMatchingSearchAndRole.length }})</option>
 
-            <optgroup label="── GRUP KATEGORI ──" v-if="countAllCso > 0 || countAllNonCso > 0">
+            <optgroup label="Grup Kategori" v-if="countAllCso > 0 || countAllNonCso > 0">
               <option value="__GROUP_CSO__">Semua Kanal CSO ({{ countAllCso }})</option>
               <option value="__GROUP_NON_CSO__">Semua Non-CSO ({{ countAllNonCso }})</option>
             </optgroup>
 
-            <optgroup label="── KANAL CSO ──" v-if="csoLayananList.length">
+            <optgroup label="Kanal CSO" v-if="csoLayananList.length">
               <option v-for="l in csoLayananList" :key="l.name" :value="l.name">
                 {{ l.name }} ({{ l.count }})
               </option>
             </optgroup>
 
-            <optgroup label="── NON CSO & MANAJEMEN ──" v-if="nonCsoLayananList.length">
+            <optgroup label="Non-CSO & Manajemen" v-if="nonCsoLayananList.length">
               <option v-for="l in nonCsoLayananList" :key="l.name" :value="l.name">
                 {{ l.name }} ({{ l.count }})
               </option>
             </optgroup>
 
-            <optgroup label="── FASILITAS & OPERASIONAL ──" v-if="otherLayananList.length">
+            <optgroup label="Operasional Lain" v-if="otherLayananList.length">
               <option v-for="l in otherLayananList" :key="l.name" :value="l.name">
                 {{ l.name }} ({{ l.count }})
               </option>
             </optgroup>
 
-            <optgroup label="── LAINNYA ──" v-if="countTanpaLayanan > 0 || filterLayanan === '__EMPTY__'">
+            <optgroup label="Support / Dummy" v-if="accountScope === 'all' && (countTanpaLayanan > 0 || filterLayanan === '__EMPTY__')">
               <option value="__EMPTY__">Tanpa Layanan ({{ countTanpaLayanan }})</option>
             </optgroup>
           </select>
@@ -908,7 +1209,7 @@ async function deleteUser(user) {
         <!-- Counter & Perpage Select -->
         <div class="user-toolbar-sub">
           <span class="user-count-badge">
-            Total: <strong>{{ filteredUsers.length }}</strong><span v-if="filteredUsers.length !== users.length" class="user-count-muted"> / {{ users.length }}</span> user
+            Total: <strong>{{ filteredUsers.length }}</strong><span v-if="filteredUsers.length !== scopedUsers.length" class="user-count-muted"> / {{ scopedUsers.length }}</span> {{ accountScope === 'naker' ? 'naker' : 'akun' }}
           </span>
           <select v-model="userPerPage" @change="userPage=1" class="user-perpage-select">
             <option :value="10">10 / hal</option>
@@ -1013,6 +1314,7 @@ async function deleteUser(user) {
                 <div class="user-name-cell">
                   <span class="user-name-text">{{ user.name }}</span>
                   <span v-if="auth.user?.id === user.id" class="self-badge">Anda</span>
+                  <span v-if="!hasUserLayanan(user)" class="support-acct-badge">Support / Dummy</span>
                   <span v-if="user.resigned_year" class="resign-user-badge">
                     Resign (Mulai {{ user.resign_effective_label || '-' }})
                   </span>
@@ -1020,7 +1322,7 @@ async function deleteUser(user) {
                 <div v-if="user.join_date || (user.ploting_history && user.ploting_history.length)" style="font-size: 0.72rem; color: #64748b; margin-top: 2px;">
                   <span v-if="user.join_date">TMT: {{ user.join_date }}</span>
                   <span v-if="user.join_date && user.ploting_history?.length"> &bull; </span>
-                  <span v-if="user.ploting_history?.length" style="color:#0369a1; font-weight:600;">{{ user.ploting_history.length }} riwayat layanan</span>
+                  <span v-if="user.ploting_history?.length" style="color:#0369a1; font-weight:600;">{{ user.ploting_history.length }} riwayat</span>
                 </div>
               </td>
               <td class="utd utd-center">
@@ -1030,10 +1332,10 @@ async function deleteUser(user) {
                 <span v-else class="muted-dash">-</span>
               </td>
               <td class="utd">
-                <span v-if="user.jabatan" class="layanan-badge" :class="getLayananBadgeClass(user.jabatan)" :title="user.jabatan">
+                <span v-if="hasUserLayanan(user)" class="layanan-badge" :class="getLayananBadgeClass(user.jabatan)" :title="user.jabatan">
                   {{ user.jabatan }}
                 </span>
-                <span v-else class="muted-dash">-</span>
+                <span v-else class="layanan-badge badge-support-empty">Tanpa Layanan</span>
               </td>
               <td class="utd">
                 <code class="account-code-pill">{{ displayAccount(user.email) }}</code>
@@ -1047,6 +1349,15 @@ async function deleteUser(user) {
               <td class="utd utd-right">
                 <div style="display:inline-flex; align-items:center; gap:6px; justify-content:flex-end;">
                   <button
+                    type="button"
+                    @click="openEditUserModal(user)"
+                    class="btn-table-edit"
+                    title="Edit akun, layanan, atau role"
+                  >
+                    Edit
+                  </button>
+                  <button
+                    v-if="hasUserLayanan(user) || (user.ploting_history && user.ploting_history.length)"
                     type="button"
                     @click="openUserHistoryModal(user)"
                     class="btn-table-hist"
@@ -1096,21 +1407,33 @@ async function deleteUser(user) {
             <h4 class="mob-user-name">
               {{ user.name }}
               <span v-if="auth.user?.id === user.id" class="self-badge">Anda</span>
+              <span v-if="!hasUserLayanan(user)" class="support-acct-badge">Support</span>
             </h4>
-            <button
-              v-if="auth.user?.id !== user.id"
-              @click="deleteUser(user)"
-              :disabled="deleting === user.id"
-              class="mob-icon-del"
-              title="Hapus user"
-            >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
-            </button>
+            <div style="display:inline-flex; align-items:center; gap:6px; flex-shrink:0;">
+              <button
+                type="button"
+                @click="openEditUserModal(user)"
+                class="mob-icon-edit"
+                title="Edit user"
+              >
+                Edit
+              </button>
+              <button
+                v-if="auth.user?.id !== user.id"
+                @click="deleteUser(user)"
+                :disabled="deleting === user.id"
+                class="mob-icon-del"
+                title="Hapus user"
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+              </button>
+            </div>
           </div>
           
           <div class="mob-user-meta-row">
             <span class="mob-meta-account">{{ displayAccount(user.email) }}</span>
-            <span v-if="user.jabatan" class="layanan-badge" :class="getLayananBadgeClass(user.jabatan)">{{ user.jabatan }}</span>
+            <span v-if="hasUserLayanan(user)" class="layanan-badge" :class="getLayananBadgeClass(user.jabatan)">{{ user.jabatan }}</span>
+            <span v-else class="layanan-badge badge-support-empty">Tanpa Layanan</span>
             <span v-if="user.gender" class="jk-badge" :class="user.gender.toUpperCase() === 'WANITA' || user.gender.toUpperCase() === 'PEREMPUAN' ? 'jk-f' : 'jk-m'">{{ user.gender }}</span>
           </div>
 
@@ -1184,23 +1507,106 @@ async function deleteUser(user) {
 }
 .header-left {
   flex: 1;
-  min-width: 220px;
+  min-width: 240px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 .page-title {
-  margin: 0 0 4px;
+  margin: 0;
   font-size: 1.32rem;
   font-weight: 800;
   color: #0f172a;
   letter-spacing: -0.01em;
 }
-.page-subtitle {
-  color: #64748b;
-  margin: 0;
-  font-size: 0.85rem;
+.um-scope-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #f1f5f9;
+  padding: 4px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  width: fit-content;
+  flex-wrap: wrap;
+}
+.um-scope-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: #475569;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.um-scope-tab:hover {
+  color: #0f172a;
+  background: rgba(255, 255, 255, 0.55);
+}
+.um-scope-tab.active {
+  background: #ffffff;
+  color: #1d4ed8;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
+}
+.um-scope-tab.scope-support.active {
+  color: #b45309;
+}
+.um-scope-count {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  color: #334155;
+  font-variant-numeric: tabular-nums;
+}
+.um-scope-tab.active .um-scope-count {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+.um-scope-tab.scope-support.active .um-scope-count {
+  background: #fef3c7;
+  color: #b45309;
+}
+.um-support-notice {
+  margin: -4px 0 14px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #92400e;
+  font-size: 0.8rem;
+  font-weight: 500;
 }
 .header-right {
   display: flex;
   align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.btn-add-user {
+  background: #ffffff;
+  color: #1d4ed8;
+  border: 1.5px solid #bfdbfe;
+  border-radius: 10px;
+  padding: 9px 15px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+}
+.btn-add-user:hover {
+  background: #eff6ff;
+  border-color: #60a5fa;
 }
 .btn-import-header {
   background: linear-gradient(135deg, #2563eb, #1d4ed8);
@@ -1916,14 +2322,28 @@ async function deleteUser(user) {
     border-bottom: none;
     flex-direction: column;
     align-items: stretch;
-    gap: 12px;
+    gap: 10px;
   }
-  .header-left {
-    display: none !important;
+  .page-title {
+    display: none;
+  }
+  .um-scope-tabs {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .um-scope-tab {
+    flex: 1;
+    justify-content: center;
+    padding: 6px 8px;
+    font-size: 0.78rem;
   }
   .header-right {
     width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
   }
+  .btn-add-user,
   .btn-import-header {
     width: 100%;
     justify-content: center;
@@ -2175,5 +2595,153 @@ async function deleteUser(user) {
   background: #eff6ff;
   border-color: #93c5fd;
   color: #1d4ed8;
+}
+
+.btn-table-edit {
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid #bfdbfe;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.btn-table-edit:hover {
+  background: #dbeafe;
+  border-color: #93c5fd;
+}
+
+.mob-icon-edit {
+  padding: 5px 9px;
+  border-radius: 7px;
+  border: 1px solid #bfdbfe;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.support-acct-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 0.67rem;
+  font-weight: 700;
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fde68a;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+.layanan-badge.badge-support-empty {
+  background: #fffbeb;
+  color: #92400e;
+  border: 1px dashed #fcd34d;
+  font-weight: 600;
+}
+
+.um-modal-type-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  background: #f1f5f9;
+  padding: 4px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+}
+.um-type-btn {
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: #475569;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.um-type-btn.active {
+  background: #ffffff;
+  color: #1d4ed8;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
+}
+.um-type-btn.support-mode.active {
+  color: #b45309;
+}
+.um-support-hint {
+  font-size: 0.78rem;
+  color: #92400e;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  border-radius: 8px;
+  padding: 8px 11px;
+}
+.um-form-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.um-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.um-span-2 {
+  grid-column: span 2;
+}
+.um-label {
+  font-size: 0.77rem;
+  font-weight: 700;
+  color: #475569;
+}
+.um-input {
+  width: 100%;
+  height: 38px;
+  padding: 0 11px;
+  border: 1.5px solid #e2e8f0;
+  border-radius: 8px;
+  font-size: 0.85rem;
+  color: #0f172a;
+  background: #ffffff;
+  box-sizing: border-box;
+  outline: none;
+}
+.um-input:focus {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
+}
+.um-btn-cancel {
+  background: #f1f5f9;
+  color: #475569;
+  border: none;
+  border-radius: 8px;
+  padding: 8px 16px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.um-btn-save {
+  background: #2563eb;
+  color: #ffffff;
+  border: none;
+  border-radius: 8px;
+  padding: 8px 18px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.um-btn-save:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+@media (max-width: 640px) {
+  .um-form-grid {
+    grid-template-columns: 1fr;
+  }
+  .um-span-2 {
+    grid-column: span 1;
+  }
 }
 </style>

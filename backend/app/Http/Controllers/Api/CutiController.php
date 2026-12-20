@@ -413,9 +413,26 @@ class CutiController extends Controller
         }
 
         if ($targetLayanan === '') {
-            $selfKuota = $this->ensureKuotaForNaker($user->name, $user, null, $year);
-            $targetLayanan = trim((string)($selfKuota->layanan ?: $this->ruleService->resolveUserLayanan($user)));
+            if ($this->ruleService->isOperationalNakerUser($user)) {
+                $selfKuota = $this->ensureKuotaForNaker($user->name, $user, null, $year);
+                $targetLayanan = trim((string)($selfKuota->layanan ?: $this->ruleService->resolveUserLayanan($user)));
+            }
             $excludeNormNama = $excludeNormNama ?? $this->normalizeName($user->name);
+        }
+
+        if ($targetLayanan === '') {
+            return response()->json([
+                'layanan'        => '',
+                'total_naker'    => 0,
+                'max_daily_cuti' => 0,
+                'mode'           => 'UNLIMITED',
+                'is_unlimited'   => true,
+                'has_override'   => false,
+                'rule_label'     => 'Akun Support (Tanpa Layanan)',
+                'year'           => $year,
+                'month'          => $month,
+                'dates'          => [],
+            ]);
         }
 
         $daysInMonth = Carbon::createFromDate($year, $month, 1)->daysInMonth;
@@ -534,7 +551,8 @@ class CutiController extends Controller
         $rules = $this->ruleService->getRules();
         $nowWib = Carbon::now('Asia/Jakarta');
 
-        // Summary metrics & deteksi naker resign (tereliminasi) serta mutasi layanan
+        // Pastikan query utama hanya menyertakan kuota naker operasional (bukan dummy/support tanpa layanan)
+        $nonOperationalKuotaIds = [];
         $allRaw = $allQuery->with('user')->get();
         $eliminatedKuotaIds = [];
         $mutatedKuotaIds = [];
@@ -542,6 +560,10 @@ class CutiController extends Controller
         $resignedList = collect();
 
         foreach ($allRaw as $rowK) {
+            if (!$this->ruleService->isOperationalKuota($rowK, $rowK->user)) {
+                $nonOperationalKuotaIds[] = $rowK->id;
+                continue;
+            }
             $isElim = $this->ruleService->isKuotaEliminatedForMonitoringYear($rowK, $rowK->user, $tahun, $nowWib);
             $hist = is_array($rowK->user?->ploting_history) ? $rowK->user->ploting_history : [];
             $hasMutation = false;
@@ -562,6 +584,10 @@ class CutiController extends Controller
             } else {
                 $activeList->push($rowK);
             }
+        }
+
+        if (!empty($nonOperationalKuotaIds)) {
+            $query->whereNotIn('id', $nonOperationalKuotaIds);
         }
 
         $elig = $request->input('eligibility');
@@ -636,6 +662,9 @@ class CutiController extends Controller
             foreach ($resignedUsers as $ru) {
                 $normRu = $this->normalizeName($ru->name);
                 if ($normRu === '' || isset($seenActiveOrResignedNorms[$normRu])) {
+                    continue;
+                }
+                if (!$this->ruleService->isOperationalNakerUser($ru)) {
                     continue;
                 }
                 if (!$this->ruleService->isPeriodAfterResign($checkPeriodYear, $checkPeriodMonth, $ru->resigned_year, $ru->resigned_month)) {
@@ -1983,8 +2012,10 @@ class CutiController extends Controller
             $userMap[$norm] = $u;
         }
 
-        // Get all Kuotas aktif (keluarkan naker yang sudah resign/tereliminasi untuk (year, month) ini)
-        $allKuotasRaw = CutiKuota::where('tahun', $year)->get();
+        // Get all Kuotas aktif (keluarkan naker yang sudah resign/tereliminasi serta akun dummy tanpa layanan)
+        $allKuotasRaw = CutiKuota::with('user')->where('tahun', $year)->get()
+            ->filter(fn($k) => $this->ruleService->isOperationalKuota($k, $userMap[$this->normalizeName($k->nama)] ?? $k->user))
+            ->values();
         $allKuotas = $allKuotasRaw->filter(function ($k) use ($year, $month, $userMap) {
             $norm = $this->normalizeName($k->nama);
             $u = $userMap[$norm] ?? null;
@@ -2120,6 +2151,7 @@ class CutiController extends Controller
             }
 
             foreach ($users as $u) {
+                if (!$this->ruleService->isOperationalNakerUser($u)) continue;
                 $norm = $this->normalizeName($u->name);
                 if (isset($nakersMap[$norm])) continue;
                 if ($this->ruleService->isPeriodAfterResign($year, $month, $u->resigned_year, $u->resigned_month)) continue;
@@ -2716,7 +2748,9 @@ class CutiController extends Controller
         $tahun = $this->resolveRequestYear($request);
         $this->syncOperationalUsersKuota($tahun);
         $rules = $this->ruleService->getRules();
-        $all = CutiKuota::where('tahun', $tahun)->orderBy('nama', 'asc')->get();
+        $all = CutiKuota::with('user')->where('tahun', $tahun)->orderBy('nama', 'asc')->get()
+            ->filter(fn($c) => $this->ruleService->isOperationalKuota($c, $c->user))
+            ->values();
 
         $total = $all->count();
         $ineligibleRows = $all->filter(fn($c) => (int)$c->hak_cuti <= 0 || $c->is_below_min_tenure);
@@ -3389,6 +3423,9 @@ class CutiController extends Controller
 
         $allKuotasYear = CutiKuota::with('user')->where('tahun', $year)->get()
             ->filter(function ($k) use ($year, $month) {
+                if (!$this->ruleService->isOperationalKuota($k, $k->user)) {
+                    return false;
+                }
                 $resY = $k->resigned_year ?: $k->user?->resigned_year;
                 $resM = $k->resigned_month ?: $k->user?->resigned_month;
                 return !$this->ruleService->isPeriodAfterResign($year, $month, $resY, $resM);
@@ -3629,11 +3666,13 @@ class CutiController extends Controller
         ];
 
         // Trend pengambilan CUTI bulanan JAN - DES untuk $trendYear (bagian d)
-        $trendKuotasQuery = CutiKuota::where('tahun', $trendYear);
+        $trendKuotasQuery = CutiKuota::with('user')->where('tahun', $trendYear);
         if ($layananFilter !== '') {
             $trendKuotasQuery->where('layanan', $layananFilter);
         }
-        $trendKuotas = $trendKuotasQuery->get();
+        $trendKuotas = $trendKuotasQuery->get()
+            ->filter(fn($tk) => $this->ruleService->isOperationalKuota($tk, $tk->user))
+            ->values();
 
         $trendStart = Carbon::createFromDate($trendYear, 1, 1)->startOfYear();
         $trendEnd = Carbon::createFromDate($trendYear, 12, 31)->endOfYear();

@@ -9,6 +9,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Validation\Rule;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use Spatie\Permission\Models\Role;
 
@@ -46,43 +47,131 @@ class UserController extends Controller
     public function store(Request $request): JsonResponse
     {
         $validated = $request->validate([
-            'name' => 'required|string|max:255',
-            'email' => 'required|string|email|max:255|unique:users',
-            'password' => 'required|string|min:5',
-            'gender' => 'nullable|string|in:PRIA,WANITA,LAKI-LAKI,PEREMPUAN',
-            'jabatan' => 'nullable|string|max:255',
-            'join_date' => 'nullable|date',
-            'finger_id' => 'nullable|string|max:50',
+            'name'        => 'required|string|max:255',
+            'email'       => 'required|string|email|max:255|unique:users',
+            'password'    => 'required|string|min:5',
+            'gender'      => 'nullable|string|in:PRIA,WANITA,LAKI-LAKI,PEREMPUAN,',
+            'jabatan'     => 'nullable|string|max:255',
+            'join_date'   => 'nullable|date',
+            'finger_id'   => 'nullable|string|max:50',
             'team_leader' => 'nullable|string|max:255',
-            'role' => 'required|string|in:Admin,SPV,DC,TS,Agent'
+            'role'        => 'required|string|in:Admin,SPV,DC,TS,Agent'
         ]);
 
+        $cleanGender = isset($validated['gender']) && trim((string)$validated['gender']) !== ''
+            ? strtoupper(trim((string)$validated['gender']))
+            : null;
+        $cleanJabatan = isset($validated['jabatan']) && $this->ruleService->hasOperationalLayanan($validated['jabatan'])
+            ? trim((string)$validated['jabatan'])
+            : null;
+
         $user = User::create([
-            'name' => $validated['name'],
-            'email' => $validated['email'],
-            'password' => Hash::make($validated['password']),
-            'gender' => $validated['gender'] ?? null,
-            'jabatan' => $validated['jabatan'] ?? null,
-            'join_date' => $this->ruleService->parseJoinDate($validated['join_date'] ?? null),
-            'finger_id' => isset($validated['finger_id']) ? trim((string)$validated['finger_id']) ?: null : null,
-            'team_leader' => isset($validated['team_leader']) ? trim((string)$validated['team_leader']) ?: null : null,
+            'name'        => trim($validated['name']),
+            'email'       => strtolower(trim($validated['email'])),
+            'password'    => Hash::make($validated['password']),
+            'gender'      => $cleanGender,
+            'jabatan'     => $cleanJabatan,
+            'join_date'   => $this->ruleService->parseJoinDate($validated['join_date'] ?? null),
+            'finger_id'   => isset($validated['finger_id']) ? (trim((string)$validated['finger_id']) ?: null) : null,
+            'team_leader' => isset($validated['team_leader']) ? (trim((string)$validated['team_leader']) ?: null) : null,
         ]);
 
         $user->assignRole($validated['role']);
         $this->syncUserCutiKuota($user);
 
         return response()->json([
-            'message' => "Akun {$user->name} berhasil ditambahkan."
+            'message' => "Akun {$user->name} berhasil ditambahkan.",
+            'user'    => $user->fresh('roles'),
         ], 201);
+    }
+
+    public function update(Request $request, User $user): JsonResponse
+    {
+        $validated = $request->validate([
+            'name'        => ['required', 'string', 'max:255'],
+            'email'       => ['required', 'string', 'email', 'max:255', Rule::unique('users', 'email')->ignore($user->id)],
+            'password'    => ['nullable', 'string', 'min:5'],
+            'gender'      => ['nullable', 'string', 'in:PRIA,WANITA,LAKI-LAKI,PEREMPUAN,'],
+            'jabatan'     => ['nullable', 'string', 'max:255'],
+            'join_date'   => ['nullable', 'date'],
+            'finger_id'   => ['nullable', 'string', 'max:50'],
+            'team_leader' => ['nullable', 'string', 'max:255'],
+            'role'        => ['required', 'string', 'in:Admin,SPV,DC,TS,Agent'],
+        ]);
+
+        $user->load('roles');
+        $oldRole = $user->roles->first()?->name ?: 'Agent';
+        $newRole = $validated['role'];
+
+        if ($request->user()?->id === $user->id && $oldRole === 'Admin' && $newRole !== 'Admin') {
+            return response()->json(['message' => 'Tidak dapat menurunkan role Admin milik akun sendiri.'], 422);
+        }
+
+        $oldJabatan = trim((string)($user->jabatan ?? ''));
+        $newJabatan = isset($validated['jabatan']) && $this->ruleService->hasOperationalLayanan($validated['jabatan'])
+            ? trim((string)$validated['jabatan'])
+            : null;
+        $cleanGender = isset($validated['gender']) && trim((string)$validated['gender']) !== ''
+            ? strtoupper(trim((string)$validated['gender']))
+            : null;
+
+        $user->name = trim($validated['name']);
+        $user->email = strtolower(trim($validated['email']));
+        $user->gender = $cleanGender;
+        $user->jabatan = $newJabatan;
+        if (array_key_exists('join_date', $validated)) {
+            $user->join_date = $this->ruleService->parseJoinDate($validated['join_date']);
+        }
+        if (array_key_exists('finger_id', $validated)) {
+            $user->finger_id = trim((string)($validated['finger_id'] ?? '')) ?: null;
+        }
+        if (array_key_exists('team_leader', $validated)) {
+            $user->team_leader = trim((string)($validated['team_leader'] ?? '')) ?: null;
+        }
+        if (!empty($validated['password'])) {
+            $user->password = Hash::make($validated['password']);
+        }
+
+        $layananChanged = $oldJabatan !== '' && $newJabatan !== null && strcasecmp($oldJabatan, $newJabatan) !== 0;
+        $roleChanged = $oldRole !== $newRole;
+        if ($layananChanged || ($roleChanged && ($oldJabatan !== '' || $newJabatan !== null))) {
+            $actorName = $request->user()?->name ?: 'User Management';
+            $nowWib = \Carbon\Carbon::now('Asia/Jakarta');
+            $evType = ($layananChanged && $roleChanged)
+                ? 'role_and_layanan_changed'
+                : ($layananChanged ? 'layanan_changed' : 'role_changed');
+
+            $this->ruleService->appendPlotingHistory($user, [
+                'event_type'   => $evType,
+                'source'       => 'user_management',
+                'period_label' => $this->ruleService->formatMonthYearLabel((int)$nowWib->year, (int)$nowWib->month),
+                'from_jabatan' => $oldJabatan !== '' ? $oldJabatan : null,
+                'to_jabatan'   => $newJabatan,
+                'from_role'    => $oldRole,
+                'to_role'      => $newRole,
+                'changed_by'   => $actorName,
+                'notes'        => 'Diperbarui via User Management',
+            ]);
+        }
+
+        $user->save();
+        $user->syncRoles([$newRole]);
+        $this->syncUserCutiKuota($user->fresh('roles'));
+
+        return response()->json([
+            'message' => "Akun {$user->name} berhasil diperbarui.",
+            'user'    => $user->fresh('roles'),
+        ]);
     }
 
     /**
      * Sinkronkan data kuota cuti tahunan naker berdasarkan rules & TMT masa kerja aktif.
+     * User tanpa layanan (akun dummy / support) dikecualikan dari kuota & headcount naker.
      */
     private function syncUserCutiKuota(User $user): void
     {
-        $isNaker = $user->hasAnyRole(['DC', 'TS', 'Agent', 'SPV']) || !empty(trim((string)$user->jabatan));
-        if (!$isNaker) {
+        if (!$this->ruleService->isOperationalNakerUser($user)) {
+            $this->ruleService->purgeUnusedKuotasForSupportUser($user);
             return;
         }
 
@@ -1053,6 +1142,9 @@ class UserController extends Controller
         if ($user->id === $request->user()->id) {
             return response()->json(['message' => 'Tidak dapat menghapus akun sendiri.'], 422);
         }
+
+        // Bersihkan kuota kosong milik akun dummy/support sebelum akun dihapus
+        $this->ruleService->purgeUnusedKuotasForSupportUser($user);
 
         // Remove tokens before deleting
         $user->tokens()->delete();

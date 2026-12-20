@@ -213,4 +213,102 @@ class DeskControlTest extends TestCase
             ->assertJsonPath('data.0.finger_id', '7788')
             ->assertJsonPath('data.0.team_leader', 'TL BETA');
     }
+
+    public function test_users_without_layanan_are_excluded_from_naker_counts_and_kuotas(): void
+    {
+        $adminSupport = User::factory()->create(['name' => 'Admin', 'email' => 'admin@example.com', 'jabatan' => null]);
+        $adminSupport->assignRole('Admin');
+
+        $tsSupport = User::factory()->create(['name' => 'Technical Support', 'email' => 'ts@example.com', 'jabatan' => null]);
+        $tsSupport->assignRole('TS');
+
+        $agentDummy = User::factory()->create(['name' => 'Agent Dummy', 'email' => 'agent@ts.internal', 'jabatan' => '']);
+        $agentDummy->assignRole('Agent');
+
+        // Membuat user support baru tanpa layanan via POST /api/users tidak boleh membuat baris CutiKuota
+        $createSupportRes = $this->actingAs($adminSupport, 'sanctum')->postJson('/api/users', [
+            'name'     => 'Support NOC',
+            'email'    => 'support.noc@ts.internal',
+            'role'     => 'TS',
+            'jabatan'  => null,
+            'password' => 'secret123',
+        ]);
+        $createSupportRes->assertStatus(201);
+        $createdSupport = User::where('email', 'support.noc@ts.internal')->firstOrFail();
+        $this->assertDatabaseMissing('cuti_kuotas', ['user_id' => $createdSupport->id]);
+
+        // Membuat 2 Naker Site asli dengan layanan
+        $realDc = User::factory()->create([
+            'name'    => 'IMAM SYAFII',
+            'email'   => 'imam.syafii@ts.internal',
+            'jabatan' => 'NON CSO - MIDDLE MANAGEMENT DESK CONTROL',
+        ]);
+        $realDc->assignRole('DC');
+
+        $realAgent = User::factory()->create([
+            'name'    => 'RIJAL AMIRUDIN',
+            'email'   => 'rijal.amirudin@ts.internal',
+            'jabatan' => 'CSO DIGILIVE CHAT - MY ICON+',
+        ]);
+        $realAgent->assignRole('Agent');
+
+        // Panggil dailyQuota sebagai akun support tanpa layanan -> tidak boleh memicu kuota palsu
+        $this->actingAs($adminSupport, 'sanctum')->getJson('/api/cuti/daily-quota')->assertStatus(200);
+        $this->assertDatabaseMissing('cuti_kuotas', ['user_id' => $adminSupport->id]);
+        $this->assertDatabaseMissing('cuti_kuotas', ['user_id' => $tsSupport->id]);
+        $this->assertDatabaseMissing('cuti_kuotas', ['user_id' => $agentDummy->id]);
+
+        // DeskControl overview hanya menghitung 2 naker operasional, bukan 6 total akun
+        $overviewRes = $this->actingAs($realDc, 'sanctum')->getJson('/api/dc/overview');
+        $overviewRes->assertStatus(200)
+            ->assertJsonPath('summary.total_naker', 2)
+            ->assertJsonPath('summary.total_support_accounts', 4)
+            ->assertJsonPath('summary.total_dc', 1)
+            ->assertJsonPath('summary.total_agent', 1)
+            ->assertJsonPath('summary.total_ts', 0);
+
+        $layananNames = collect($overviewRes->json('layanan_breakdown'))->pluck('name')->all();
+        $this->assertNotContains('Tanpa Layanan', $layananNames);
+
+        // Rekap cuti & DC dashboard hanya menghitung 2 naker operasional site
+        $rekapRes = $this->actingAs($realDc, 'sanctum')->getJson('/api/cuti/rekap');
+        $rekapRes->assertStatus(200)->assertJsonPath('summary.total_naker', 2);
+
+        $dcDashRes = $this->actingAs($realDc, 'sanctum')->getJson('/api/cuti/dc-dashboard');
+        $dcDashRes->assertStatus(200)
+            ->assertJsonPath('summary.all.total_naker', 2)
+            ->assertJsonPath('pie_stats.total_naker', 2);
+
+        $settingsRes = $this->actingAs($realDc, 'sanctum')->getJson('/api/cuti/settings');
+        $settingsRes->assertStatus(200)->assertJsonPath('summary.total_naker', 2);
+
+        // PUT /api/users/{user}: mengubah Support NOC menjadi Naker Site -> masuk kuota & hitungan (3)
+        $this->actingAs($adminSupport, 'sanctum')->putJson("/api/users/{$createdSupport->id}", [
+            'name'    => 'Support NOC',
+            'email'   => 'support.noc@ts.internal',
+            'role'    => 'TS',
+            'jabatan' => 'NON CSO - TECHNICAL SUPPORT',
+        ])->assertStatus(200);
+
+        $this->assertDatabaseHas('cuti_kuotas', [
+            'user_id' => $createdSupport->id,
+            'layanan' => 'NON CSO - TECHNICAL SUPPORT',
+        ]);
+        $this->actingAs($realDc, 'sanctum')->getJson('/api/cuti/rekap')
+            ->assertStatus(200)
+            ->assertJsonPath('summary.total_naker', 3);
+
+        // Mengosongkan kembali layanan -> otomatis kembali jadi akun support dan kuota kosong dihapus
+        $this->actingAs($adminSupport, 'sanctum')->putJson("/api/users/{$createdSupport->id}", [
+            'name'    => 'Support NOC',
+            'email'   => 'support.noc@ts.internal',
+            'role'    => 'TS',
+            'jabatan' => '',
+        ])->assertStatus(200);
+
+        $this->assertDatabaseMissing('cuti_kuotas', ['user_id' => $createdSupport->id]);
+        $this->actingAs($realDc, 'sanctum')->getJson('/api/cuti/rekap')
+            ->assertStatus(200)
+            ->assertJsonPath('summary.total_naker', 2);
+    }
 }

@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\CutiKuota;
 use App\Models\CutiLabulEntry;
+use App\Models\CutiRequest;
 use App\Models\Setting;
 use App\Models\User;
 use Carbon\Carbon;
@@ -355,26 +356,94 @@ class CutiRuleService
         return trim((string)($user?->team_leader ?? ''));
     }
 
+    /**
+     * Pastikan nilai layanan/jabatan valid sebagai layanan operasional naker
+     * (bukan kosong, tanda '-', rumus Excel, atau 'Tanpa Layanan').
+     */
+    public function hasOperationalLayanan(?string $layanan): bool
+    {
+        $clean = trim((string)$layanan);
+        if ($clean === '' || $clean === '-' || str_starts_with($clean, '=')) {
+            return false;
+        }
+        if (strcasecmp($clean, 'Tanpa Layanan') === 0) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * User dianggap naker operasional site HANYA jika memiliki layanan (jabatan) aktif.
+     * User tanpa layanan (Admin/TS/Agent dummy atau akun support aplikasi) tidak dihitung ke headcount naker.
+     */
+    public function isOperationalNakerUser(?User $user): bool
+    {
+        return $user !== null && $this->hasOperationalLayanan($user->jabatan);
+    }
+
+    /**
+     * Pastikan baris kuota cuti milik naker operasional, bukan akun support/dummy tanpa layanan.
+     */
+    public function isOperationalKuota(?CutiKuota $kuota, ?User $matchedUser = null): bool
+    {
+        if (!$kuota || !$this->hasOperationalLayanan($kuota->layanan)) {
+            return false;
+        }
+
+        $user = $matchedUser ?? ($kuota->relationLoaded('user')
+            ? $kuota->user
+            : ($kuota->user_id ? User::find($kuota->user_id) : null));
+
+        // Jika kuota tertaut ke user support/dummy (jabatan kosong) dan tidak punya pemakaian cuti riil -> bukan naker site
+        if ($user && !$this->isOperationalNakerUser($user) && (int)$kuota->cuti_diambil === 0 && (int)$kuota->total_ctd === 0) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Hapus baris kuota yang tidak terpakai milik akun dummy/support (user tanpa layanan) atau kuota tanpa layanan.
+     */
+    public function deleteKuotaIfUnusedDummy(CutiKuota $kuota): bool
+    {
+        $norm = $this->normalizeName($kuota->nama);
+        $isUnused = (int)$kuota->cuti_diambil === 0
+            && (int)$kuota->total_ctd === 0
+            && ($norm === '' || CutiRequest::whereRaw('LOWER(TRIM(nama)) = ?', [$norm])->doesntExist())
+            && CutiLabulEntry::where('kuota_id', $kuota->id)->doesntExist();
+
+        if (!$isUnused) {
+            return false;
+        }
+
+        $kuota->delete();
+        return true;
+    }
+
+    public function purgeUnusedKuotasForSupportUser(User $user): void
+    {
+        if ($this->isOperationalNakerUser($user)) {
+            return;
+        }
+
+        $kuotas = CutiKuota::where('user_id', $user->id)->get();
+        foreach ($kuotas as $k) {
+            $this->deleteKuotaIfUnusedDummy($k);
+        }
+    }
+
     public function resolveUserLayanan(?User $user, ?string $fallback = null): string
     {
         $fb = trim((string)$fallback);
-        if ($fb !== '') {
+        if ($this->hasOperationalLayanan($fb)) {
             return $fb;
         }
         $jab = trim((string)($user?->jabatan ?? ''));
-        if ($jab !== '') {
+        if ($this->hasOperationalLayanan($jab)) {
             return $jab;
         }
-        if ($user?->hasRole('DC')) {
-            return 'NON CSO - MIDDLE MANAGEMENT DESK CONTROL';
-        }
-        if ($user?->hasRole('TS')) {
-            return 'NON CSO - TECHNICAL SUPPORT';
-        }
-        if ($user?->hasRole('SPV')) {
-            return 'NON CSO - SUPERVISOR';
-        }
-        return 'CSO INBOUND';
+        return '';
     }
 
     public function resolveMatchedUser(string $nama, ?User $hintUser = null): ?User
@@ -587,6 +656,9 @@ class CutiRuleService
             : null;
 
         $resolvedLayanan = $this->resolveUserLayanan($matchedUser, $layanan ?: ($kuota?->layanan ?: $priorKuota?->layanan));
+        if ($resolvedLayanan === '') {
+            $resolvedLayanan = trim((string)($layanan ?: ($kuota?->layanan ?: $priorKuota?->layanan ?: '')));
+        }
         $resolvedJoinDate = $this->parseJoinDate($matchedUser?->join_date ?? $kuota?->join_date ?? $priorKuota?->join_date);
         $resolvedFinger = trim((string)($kuota?->finger_id ?: $matchedUser?->finger_id ?: $priorKuota?->finger_id ?: '')) ?: null;
         $resolvedTl = trim((string)($kuota?->team_leader ?: $matchedUser?->team_leader ?: $priorKuota?->team_leader ?: '')) ?: null;
@@ -714,6 +786,13 @@ class CutiRuleService
                 $matchedUser = $userByNormName[$norm] ?? null;
             }
 
+            // Bersihkan baris kuota yang ternyata milik akun support/dummy (user tanpa layanan) atau tanpa layanan valid bila belum terpakai
+            if (!$this->hasOperationalLayanan($k->layanan) || ($matchedUser && !$this->isOperationalNakerUser($matchedUser))) {
+                if ($this->deleteKuotaIfUnusedDummy($k)) {
+                    continue;
+                }
+            }
+
             $joinDate = $this->parseJoinDate($matchedUser?->join_date ?? $k->join_date);
             $customHak = $k->custom_hak_cuti !== null ? (int)$k->custom_hak_cuti : null;
             $eval = $this->evaluateEligibility($joinDate, $rules, null, (bool)$k->is_below_min_tenure, $customHak);
@@ -771,10 +850,9 @@ class CutiRuleService
             if ($norm !== '') $seenNormNames[$norm] = true;
         }
 
-        // 2. Pastikan seluruh user naker terdaftar (yang belum tereliminasi di awal tahun target) juga memiliki baris kuota
+        // 2. Pastikan seluruh user naker operasional (punya layanan & belum tereliminasi di awal tahun target) juga memiliki baris kuota
         foreach ($users as $u) {
-            $isNaker = $u->hasAnyRole(['DC', 'TS', 'Agent', 'SPV']) || !empty(trim((string)$u->jabatan));
-            if (!$isNaker) {
+            if (!$this->isOperationalNakerUser($u)) {
                 continue;
             }
             if ($this->isPeriodAfterResign($tahun, 1, $u->resigned_year, $u->resigned_month)) {
@@ -793,6 +871,9 @@ class CutiRuleService
         // 3. Wariskan naker non-user aktif (belum tereliminasi sebelum tahun target) dari import historis
         $priorRows = CutiKuota::where('tahun', '<', $tahun)->orderByDesc('tahun')->get();
         foreach ($priorRows as $pr) {
+            if (!$this->hasOperationalLayanan($pr->layanan)) {
+                continue;
+            }
             if ($this->isPeriodAfterResign($tahun, 1, $pr->resigned_year, $pr->resigned_month)) {
                 continue;
             }
@@ -801,6 +882,9 @@ class CutiRuleService
                 continue;
             }
             $matchedUser = $pr->user_id ? ($userById[$pr->user_id] ?? null) : ($norm !== '' ? ($userByNormName[$norm] ?? null) : null);
+            if ($matchedUser && !$this->isOperationalNakerUser($matchedUser)) {
+                continue;
+            }
             if ($matchedUser && $this->isPeriodAfterResign($tahun, 1, $matchedUser->resigned_year, $matchedUser->resigned_month)) {
                 continue;
             }

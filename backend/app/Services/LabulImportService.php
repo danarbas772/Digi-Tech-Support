@@ -1263,6 +1263,9 @@ class LabulImportService
         $byFirstToken = [];
 
         foreach ($users as $u) {
+            if (!$this->ruleService->isOperationalNakerUser($u)) {
+                continue;
+            }
             $norm = $this->ruleService->normalizeName($u->name);
             if ($norm !== '') {
                 $byNorm[$norm] = $u;
@@ -1332,6 +1335,10 @@ class LabulImportService
 
         if ($kuota) {
             return $kuota;
+        }
+
+        if (!$this->ruleService->hasOperationalLayanan($layanan) && !$this->ruleService->isOperationalNakerUser($user)) {
+            return null;
         }
 
         return $this->ruleService->ensureKuotaForNaker($nama, $user, $layanan, $tahun);

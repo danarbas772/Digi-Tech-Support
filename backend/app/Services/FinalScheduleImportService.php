@@ -627,7 +627,7 @@ class FinalScheduleImportService
         $missingActiveFromSchedule = [];
         if (!empty($parsed['is_combined'])) {
             foreach ($users as $u) {
-                $isNaker = $u->hasAnyRole(['DC', 'TS', 'Agent']) || !empty(trim((string)$u->jabatan));
+                $isNaker = $this->ruleService->isOperationalNakerUser($u);
                 if (!$isNaker) {
                     continue;
                 }
