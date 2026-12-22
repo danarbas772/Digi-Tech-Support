@@ -51,6 +51,7 @@ function formatDateTimeId(iso) {
 function getSourceLabel(src) {
   switch (String(src || '').toLowerCase()) {
     case 'import_naker': return 'Upload Data Naker';
+    case 'import_rollback': return 'Tarik Data / Rollback Upload';
     case 'jadwal_final': return 'Upload Jadwal Final';
     case 'manual_dc': return 'Update Manual DC';
     default: return 'Sistem';
@@ -72,6 +73,8 @@ function getEventBadgeMeta(evType) {
       return { label: 'Pindah Layanan', cls: 'ev-layanan' };
     case 'tl_changed':
       return { label: 'Ganti Team Leader', cls: 'ev-tl' };
+    case 'import_rollback':
+      return { label: 'Tarik Data / Rollback', cls: 'ev-rollback' };
     case 'reactivated':
       return { label: 'Aktifkan Kembali', cls: 'ev-ok' };
     case 'baru':
@@ -336,6 +339,7 @@ const scheduleCount = computed(() => props.scheduleHistory?.length || 0);
 .nht-tl-dot.ev-resign { background: #dc2626; }
 .nht-tl-dot.ev-layanan { background: #0284c7; }
 .nht-tl-dot.ev-role { background: #d97706; }
+.nht-tl-dot.ev-rollback { background: #e11d48; }
 .nht-tl-dot.ev-ok { background: #16a34a; }
 
 .nht-tl-card {
@@ -374,6 +378,7 @@ const scheduleCount = computed(() => props.scheduleHistory?.length || 0);
 .nht-ev-badge.ev-layanan { background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; }
 .nht-ev-badge.ev-role { background: #fef3c7; color: #92400e; border: 1px solid #fde68a; }
 .nht-ev-badge.ev-tl { background: #f3e8ff; color: #6b21a8; border: 1px solid #e9d5ff; }
+.nht-ev-badge.ev-rollback { background: #fff1f2; color: #be123c; border: 1px solid #fecdd3; }
 .nht-ev-badge.ev-ok { background: #dcfce7; color: #166534; border: 1px solid #bbf7d0; }
 .nht-ev-badge.ev-default { background: #f1f5f9; color: #475569; border: 1px solid #e2e8f0; }
 

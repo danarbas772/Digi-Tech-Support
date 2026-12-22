@@ -15,6 +15,26 @@ const users      = ref([]);
 const loadingUsers = ref(false);
 let toastTimer   = null;
 
+const MONTH_OPTIONS = [
+  { value: 1, label: 'Januari' },
+  { value: 2, label: 'Februari' },
+  { value: 3, label: 'Maret' },
+  { value: 4, label: 'April' },
+  { value: 5, label: 'Mei' },
+  { value: 6, label: 'Juni' },
+  { value: 7, label: 'Juli' },
+  { value: 8, label: 'Agustus' },
+  { value: 9, label: 'September' },
+  { value: 10, label: 'Oktober' },
+  { value: 11, label: 'November' },
+  { value: 12, label: 'Desember' },
+];
+const nowDate = new Date();
+const YEAR_OPTIONS = Array.from({ length: 5 }, (_, i) => nowDate.getFullYear() - 1 + i);
+
+// View Switch: 'users' (Daftar User) vs 'history' (Riwayat Upload & Tarik Data Plotingan)
+const activeView = ref('users');
+
 // ─── Preview Modal State ───────────────────────────────
 const showPreviewModal           = ref(false);
 const previewData                = ref([]);   // parsed rows from backend
@@ -25,6 +45,37 @@ const previewLayananChangedCount = ref(0);
 const previewRoleChangedCount    = ref(0);
 const previewResignCount         = ref(0);
 const previewTsCount             = ref(0);
+const previewTahun               = ref(nowDate.getFullYear());
+const previewBulan               = ref(nowDate.getMonth() + 1);
+const previewNotes               = ref('');
+const pendingImportFile          = ref(null);
+
+// ─── Riwayat Upload Plotingan & Tarik Data (Rollback) State ──────────────────
+const importBatches         = ref([]);
+const availableImportPeriods = ref([]);
+const loadingBatches        = ref(false);
+const historyFilterPeriod   = ref(''); // '' or 'YYYY-M'
+const historyFilterStatus   = ref(''); // '' | 'active' | 'rolled_back'
+const historySearch         = ref('');
+const downloadingBatchId    = ref(null);
+
+// Modal Detail Perubahan per Upload Batch
+const showBatchDetailModal  = ref(false);
+const batchDetailLoading    = ref(false);
+const selectedBatchDetail   = ref(null);
+const selectedBatchItems    = ref([]);
+const batchDetailFilter     = ref('');
+const batchDetailSearch     = ref('');
+
+// Modal Simulasi & Eksekusi Tarik Data (Rollback)
+const showRollbackModal     = ref(false);
+const rollbackPreviewLoading = ref(false);
+const rollbackExecuting     = ref(false);
+const rollbackMode          = ref('single_batch'); // 'single_batch' | 'period'
+const rollbackTargetBatch   = ref(null);
+const rollbackTargetPeriod  = ref(null); // { tahun, bulan, period_label }
+const rollbackPreviewData   = ref(null);
+const rollbackReason        = ref('');
 
 // Modal History Layanan & Jadwal per User
 const showHistoryModal    = ref(false);
@@ -538,13 +589,208 @@ async function fetchUsers() {
   }
 }
 
-onMounted(() => { fetchUsers(); });
+const activeImportBatchesCount = computed(() => importBatches.value.filter(b => b.status === 'active').length);
+
+const filteredImportBatches = computed(() => {
+  const q = historySearch.value.toLowerCase().trim();
+  return importBatches.value.filter((b) => {
+    if (historyFilterPeriod.value) {
+      const [y, m] = historyFilterPeriod.value.split('-').map(Number);
+      if (Number(b.tahun) !== y || Number(b.bulan) !== m) return false;
+    }
+    if (historyFilterStatus.value && b.status !== historyFilterStatus.value) return false;
+    if (q) {
+      const hay = `${b.period_label || ''} ${b.title || ''} ${b.original_filename || ''} ${b.uploader_name || ''} ${b.notes || ''} ${b.rollback_reason || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+});
+
+const selectedPeriodInfo = computed(() => {
+  if (!historyFilterPeriod.value) return null;
+  const [y, m] = historyFilterPeriod.value.split('-').map(Number);
+  const found = availableImportPeriods.value.find(p => Number(p.tahun) === y && Number(p.bulan) === m);
+  if (found) return found;
+  const mLabel = MONTH_OPTIONS.find(opt => opt.value === m)?.label || m;
+  return { tahun: y, bulan: m, period_label: `${mLabel} ${y}`, active_batches: 0, total_batches: 0 };
+});
+
+const filteredBatchDetailItems = computed(() => {
+  const q = batchDetailSearch.value.toLowerCase().trim();
+  const act = batchDetailFilter.value;
+  return selectedBatchItems.value.filter((it) => {
+    if (act && it.action_type !== act) return false;
+    if (q) {
+      const hay = `${it.user_name || ''} ${it.user_email || ''} ${it.rollback_note || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+});
+
+async function fetchImportBatches() {
+  loadingBatches.value = true;
+  try {
+    const { data } = await api.get('/users/import/batches');
+    importBatches.value = Array.isArray(data?.data) ? data.data : [];
+    availableImportPeriods.value = Array.isArray(data?.available_periods) ? data.available_periods : [];
+  } catch (err) {
+    console.error('Failed to load import batches:', err);
+  } finally {
+    loadingBatches.value = false;
+  }
+}
+
+async function openBatchDetailModal(batch) {
+  selectedBatchDetail.value = batch;
+  selectedBatchItems.value = [];
+  batchDetailFilter.value = '';
+  batchDetailSearch.value = '';
+  showBatchDetailModal.value = true;
+  batchDetailLoading.value = true;
+  try {
+    const { data } = await api.get(`/users/import/batches/${batch.id}`);
+    selectedBatchDetail.value = data.batch || batch;
+    selectedBatchItems.value = Array.isArray(data.items) ? data.items : [];
+  } catch (err) {
+    showToast('error', err.response?.data?.message || 'Gagal memuat detail perubahan upload.');
+  } finally {
+    batchDetailLoading.value = false;
+  }
+}
+
+async function downloadBatchFile(batch) {
+  if (!batch?.has_file) return;
+  downloadingBatchId.value = batch.id;
+  try {
+    const response = await api.get(`/users/import/batches/${batch.id}/file`, {
+      responseType: 'blob',
+    });
+    const url = window.URL.createObjectURL(new Blob([response.data]));
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', batch.original_filename || `plotingan-${batch.tahun}-${batch.bulan}.xlsx`);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => window.URL.revokeObjectURL(url), 10000);
+  } catch (err) {
+    showToast('error', err.response?.data?.message || 'Gagal mengunduh file arsip upload.');
+  } finally {
+    downloadingBatchId.value = null;
+  }
+}
+
+async function openRollbackBatchModal(batch) {
+  rollbackMode.value = 'single_batch';
+  rollbackTargetBatch.value = batch;
+  rollbackTargetPeriod.value = null;
+  rollbackPreviewData.value = null;
+  rollbackReason.value = '';
+  showRollbackModal.value = true;
+  rollbackPreviewLoading.value = true;
+  try {
+    const { data } = await api.get(`/users/import/batches/${batch.id}/rollback-preview`);
+    rollbackPreviewData.value = data;
+  } catch (err) {
+    showRollbackModal.value = false;
+    showToast('error', err.response?.data?.message || 'Gagal memuat simulasi penarikan data.');
+  } finally {
+    rollbackPreviewLoading.value = false;
+  }
+}
+
+async function openRollbackPeriodModal(tahun, bulan, periodLabel) {
+  rollbackMode.value = 'period';
+  rollbackTargetBatch.value = null;
+  rollbackTargetPeriod.value = { tahun, bulan, period_label: periodLabel };
+  rollbackPreviewData.value = null;
+  rollbackReason.value = '';
+  showRollbackModal.value = true;
+  rollbackPreviewLoading.value = true;
+  try {
+    const { data } = await api.post('/users/import/batches/rollback-period-preview', { tahun, bulan });
+    rollbackPreviewData.value = data;
+  } catch (err) {
+    showRollbackModal.value = false;
+    showToast('error', err.response?.data?.message || 'Gagal memuat simulasi penarikan periode.');
+  } finally {
+    rollbackPreviewLoading.value = false;
+  }
+}
+
+async function executeRollback() {
+  rollbackExecuting.value = true;
+  try {
+    let data;
+    if (rollbackMode.value === 'period' && rollbackTargetPeriod.value) {
+      const res = await api.post('/users/import/batches/rollback-period', {
+        tahun: rollbackTargetPeriod.value.tahun,
+        bulan: rollbackTargetPeriod.value.bulan,
+        reason: rollbackReason.value.trim() || null,
+      });
+      data = res.data;
+    } else if (rollbackTargetBatch.value) {
+      const res = await api.post(`/users/import/batches/${rollbackTargetBatch.value.id}/rollback`, {
+        reason: rollbackReason.value.trim() || null,
+      });
+      data = res.data;
+    }
+    showRollbackModal.value = false;
+    showToast('success', data?.message || 'Penarikan data & mitigasi rollback berhasil dijalankan.');
+    await Promise.all([fetchUsers(), fetchImportBatches()]);
+  } catch (err) {
+    showToast('error', err.response?.data?.message || 'Gagal mengeksekusi penarikan data.');
+  } finally {
+    rollbackExecuting.value = false;
+  }
+}
+
+function formatDateTimeId(iso) {
+  if (!iso) return '-';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function getBatchActionLabel(act) {
+  switch (act) {
+    case 'inserted': return 'Baru';
+    case 'mutated': return 'Mutasi Layanan/Role';
+    case 'updated': return 'Diperbarui';
+    case 'resigned': return 'Resign';
+    default: return 'Tetap';
+  }
+}
+
+function getRollbackOutcomeLabel(status) {
+  switch (status) {
+    case 'restored': return 'Dipulihkan ke Sebelumnya';
+    case 'deleted_safe': return 'User Baru Dihapus Bersih';
+    case 'deactivated_preserve_relations': return 'Dinonaktifkan (Relasi Aman)';
+    case 'skip_superseded': return 'Dilewati (Ada Upload Baru)';
+    case 'skipped_superseded': return 'Dilewati (Ada Upload Baru)';
+    default: return status || '-';
+  }
+}
+
+onMounted(() => {
+  fetchUsers();
+  fetchImportBatches();
+});
 
 function triggerFileInput() {
   fileInput.value.click();
 }
 
-function applyPreviewResponse(data) {
+function applyPreviewResponse(data, originalFile = null) {
   previewData.value                = data.data;
   previewTotal.value               = data.total;
   previewExisting.value            = data.existing_count;
@@ -558,6 +804,10 @@ function applyPreviewResponse(data) {
   previewSpvCount.value            = data.spv_count || 0;
   previewManagementCount.value     = data.management_count || 0;
   previewNonCsoCount.value         = data.non_cso_count || 0;
+  if (data.detected_tahun) previewTahun.value = Number(data.detected_tahun);
+  if (data.detected_bulan) previewBulan.value = Number(data.detected_bulan);
+  previewNotes.value         = '';
+  pendingImportFile.value    = originalFile;
   previewPage.value          = 1;
   previewSearch.value        = '';
   previewFilterLayanan.value = '';
@@ -692,7 +942,7 @@ async function onFileChange(event) {
     const fd = new FormData();
     fd.append('file', file);
     const { data } = await api.post('/users/import/preview', fd);
-    applyPreviewResponse(data);
+    applyPreviewResponse(data, file);
   } catch (err) {
     if (shouldFallbackToClientExcelParser(file, err)) {
       try {
@@ -700,7 +950,7 @@ async function onFileChange(event) {
         const fallbackFd = new FormData();
         fallbackFd.append('file', csvFile);
         const { data } = await api.post('/users/import/preview', fallbackFd);
-        applyPreviewResponse(data);
+        applyPreviewResponse(data, file);
         return;
       } catch (fallbackErr) {
         const fbMsg = fallbackErr.response?.data?.message || fallbackErr.message || 'Gagal membaca file Excel/CSV.';
@@ -715,7 +965,7 @@ async function onFileChange(event) {
   }
 }
 
-// Step 2: user confirms in modal → send parsed JSON in BATCHES to avoid server timeout
+// Step 2: user confirms in modal → buat batch upload (arsip file & periode plotingan), lalu kirim JSON per 15 user
 const BATCH_SIZE = 15;  // kirim 15 user per request agar tidak timeout
 const importStatus = ref(null); // { done, total, failed }
 
@@ -724,6 +974,29 @@ async function confirmImport() {
   progress.value  = 0;
   importStatus.value = null;
   showPreviewModal.value = false;
+
+  const targetTahun = Number(previewTahun.value);
+  const targetBulan = Number(previewBulan.value);
+  const targetNotes = previewNotes.value.trim();
+  const origFile = pendingImportFile.value;
+
+  let createdBatchId = null;
+  try {
+    const batchFd = new FormData();
+    batchFd.append('tahun', String(targetTahun));
+    batchFd.append('bulan', String(targetBulan));
+    if (targetNotes) batchFd.append('notes', targetNotes);
+    if (origFile) {
+      batchFd.append('original_filename', origFile.name);
+      batchFd.append('file', origFile);
+    }
+    const { data: batchRes } = await api.post('/users/import/batches', batchFd);
+    createdBatchId = batchRes?.batch?.id || null;
+  } catch (batchErr) {
+    uploading.value = false;
+    showToast('error', batchErr.response?.data?.message || 'Gagal menginisialisasi sesi riwayat upload.');
+    return;
+  }
 
   const allUsers  = previewData.value;
   const total     = allUsers.length;
@@ -738,7 +1011,12 @@ async function confirmImport() {
 
   for (let bIdx = 0; bIdx < batches.length; bIdx++) {
     try {
-      await api.post('/users/import', { users: batches[bIdx] });
+      await api.post('/users/import', {
+        import_batch_id: createdBatchId,
+        tahun: targetTahun,
+        bulan: targetBulan,
+        users: batches[bIdx],
+      });
       done += batches[bIdx].length;
     } catch (err) {
       failed += batches[bIdx].length;
@@ -751,9 +1029,10 @@ async function confirmImport() {
   }
 
   uploading.value = false;
+  pendingImportFile.value = null;
 
   if (failed === 0) {
-    showToast('success', `Berhasil mengimport ${done} dari ${total} data naker (DC, TS, & Agent) beserta sinkronisasi kuota cuti sesuai rules aktif.`);
+    showToast('success', `Berhasil mengimport ${done} dari ${total} data naker untuk Plotingan ${MONTH_OPTIONS.find(m => m.value === targetBulan)?.label || targetBulan} ${targetTahun}.`);
   } else if (done > 0) {
     showToast('error', `${done} berhasil, ${failed} gagal. ${errors[0] || ''}`);
   } else {
@@ -761,7 +1040,7 @@ async function confirmImport() {
   }
 
   setTimeout(() => { progress.value = 0; }, 1000);
-  fetchUsers();
+  await Promise.all([fetchUsers(), fetchImportBatches()]);
 }
 
 function displayAccount(email) {
@@ -838,6 +1117,27 @@ async function deleteUser(user) {
               </div>
             </div>
             <button @click="showPreviewModal = false" style="background:none; border:none; cursor:pointer; font-size:1.4rem; color:#94a3b8; line-height:1;">&times;</button>
+          </div>
+
+          <!-- Periode Plotingan Bulan & Catatan -->
+          <div class="um-preview-period-bar">
+            <div class="um-preview-period-group">
+              <label class="um-period-lbl">Plotingan Bulan *</label>
+              <select v-model="previewBulan" class="um-period-select">
+                <option v-for="m in MONTH_OPTIONS" :key="m.value" :value="m.value">{{ m.label }}</option>
+              </select>
+              <select v-model="previewTahun" class="um-period-select">
+                <option v-for="y in YEAR_OPTIONS" :key="y" :value="y">{{ y }}</option>
+              </select>
+            </div>
+            <div class="um-preview-notes-group">
+              <input
+                v-model="previewNotes"
+                type="text"
+                placeholder="Catatan upload (opsional, mis. Plotingan awal Februari)"
+                class="um-period-notes-input"
+              />
+            </div>
           </div>
 
           <!-- Data Integrity Banner -->
@@ -1126,6 +1426,223 @@ async function deleteUser(user) {
     </Transition>
   </Teleport>
 
+  <!-- Modal Detail Perubahan Upload Batch -->
+  <Teleport to="body">
+    <Transition name="modal-fade">
+      <div v-if="showBatchDetailModal" class="modal-overlay" @click.self="showBatchDetailModal = false">
+        <div class="modal-box" style="max-width: 880px;">
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; padding: 18px 22px; border-bottom: 1px solid #e2e8f0;">
+            <div>
+              <h3 style="margin:0; font-size:1.1rem; font-weight:800; color:#0f172a;">
+                Detail Perubahan Upload Plotingan {{ selectedBatchDetail?.period_label }}
+              </h3>
+              <p style="margin:4px 0 0; font-size:0.8rem; color:#64748b;">
+                {{ selectedBatchDetail?.original_filename || selectedBatchDetail?.title }}
+                &bull; Diupload oleh {{ selectedBatchDetail?.uploader_name || '-' }} ({{ formatDateTimeId(selectedBatchDetail?.created_at) }})
+              </p>
+            </div>
+            <button @click="showBatchDetailModal = false" style="background:none; border:none; cursor:pointer; font-size:1.4rem; color:#94a3b8; line-height:1;">&times;</button>
+          </div>
+
+          <div class="modal-filter-bar" style="padding-top: 12px;">
+            <div class="modal-search-wrap">
+              <svg class="modal-search-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input v-model="batchDetailSearch" type="text" placeholder="Cari nama atau account naker..." class="modal-search-input" />
+            </div>
+            <div class="modal-filter-controls">
+              <select v-model="batchDetailFilter" class="user-perpage-select">
+                <option value="">Semua Aksi ({{ selectedBatchItems.length }})</option>
+                <option value="inserted">Baru</option>
+                <option value="mutated">Mutasi Layanan / Role</option>
+                <option value="updated">Diperbarui</option>
+                <option value="resigned">Resign</option>
+                <option value="unchanged">Tetap</option>
+              </select>
+            </div>
+          </div>
+
+          <div style="overflow:auto; max-height: 55vh; padding: 0 22px 16px;">
+            <div v-if="batchDetailLoading" style="padding: 30px; text-align:center; color:#64748b;">Memuat daftar perubahan...</div>
+            <div v-else-if="filteredBatchDetailItems.length === 0" style="padding: 30px; text-align:center; color:#94a3b8;">Tidak ada rincian item yang cocok.</div>
+            <table v-else style="width:100%; border-collapse:collapse; font-size:0.84rem;">
+              <thead style="position:sticky; top:0; background:#f8fafc; z-index:1;">
+                <tr>
+                  <th class="pth">#</th>
+                  <th class="pth">Nama &amp; Account</th>
+                  <th class="pth">Jenis</th>
+                  <th class="pth">Perubahan Data</th>
+                  <th v-if="selectedBatchDetail?.status === 'rolled_back'" class="pth">Hasil Penarikan</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="(it, idx) in filteredBatchDetailItems" :key="it.id" style="border-bottom:1px solid #f1f5f9;">
+                  <td style="padding:9px 10px; color:#94a3b8;">{{ idx + 1 }}</td>
+                  <td style="padding:9px 10px;">
+                    <div style="font-weight:700; color:#0f172a;">{{ it.user_name }}</div>
+                    <code style="font-size:0.74rem; color:#2563eb; background:#f1f5f9; padding:1px 6px; border-radius:4px;">{{ displayAccount(it.user_email) }}</code>
+                  </td>
+                  <td style="padding:9px 10px;">
+                    <span class="um-act-badge" :class="'act-' + it.action_type">{{ getBatchActionLabel(it.action_type) }}</span>
+                  </td>
+                  <td style="padding:9px 10px;">
+                    <div v-if="it.changes && it.changes.length" class="um-diff-list">
+                      <div v-for="(chg, cIdx) in it.changes" :key="cIdx" class="um-diff-item">
+                        <span class="um-diff-field">{{ chg.label }}:</span>
+                        <span v-if="chg.from !== null" class="um-diff-from">{{ chg.from }}</span>
+                        <span v-if="chg.from !== null" class="um-diff-arrow">&rarr;</span>
+                        <span class="um-diff-to">{{ chg.to }}</span>
+                      </div>
+                    </div>
+                    <span v-else style="color:#94a3b8; font-size:0.78rem;">Tidak ada perubahan field (data tetap)</span>
+                  </td>
+                  <td v-if="selectedBatchDetail?.status === 'rolled_back'" style="padding:9px 10px;">
+                    <span v-if="it.rollback_status" class="um-rb-status" :class="'rb-' + it.rollback_status">
+                      {{ getRollbackOutcomeLabel(it.rollback_status) }}
+                    </span>
+                    <div v-if="it.rollback_note" style="font-size:0.73rem; color:#64748b; margin-top:3px;">{{ it.rollback_note }}</div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; padding:14px 22px; border-top:1px solid #e2e8f0;">
+            <button
+              v-if="selectedBatchDetail?.has_file"
+              type="button"
+              @click="downloadBatchFile(selectedBatchDetail)"
+              class="um-btn-outline"
+            >
+              Unduh File Asli
+            </button>
+            <div style="margin-left:auto; display:flex; gap:8px;">
+              <button
+                v-if="selectedBatchDetail?.status === 'active'"
+                type="button"
+                @click="showBatchDetailModal = false; openRollbackBatchModal(selectedBatchDetail)"
+                class="um-btn-danger"
+              >
+                Tarik Data Upload Ini
+              </button>
+              <button @click="showBatchDetailModal = false" class="um-btn-cancel">Tutup</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </Transition>
+  </Teleport>
+
+  <!-- Modal Simulasi Mitigasi & Eksekusi Tarik Data (Rollback) -->
+  <Teleport to="body">
+    <Transition name="modal-fade">
+      <div v-if="showRollbackModal" class="modal-overlay" @click.self="showRollbackModal = false">
+        <div class="modal-box" style="max-width: 820px;">
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; padding: 18px 22px; border-bottom: 1px solid #e2e8f0;">
+            <div>
+              <h3 style="margin:0; font-size:1.1rem; font-weight:800; color:#991b1b;">
+                {{ rollbackMode === 'period'
+                  ? `Tarik Seluruh Upload Plotingan ${rollbackTargetPeriod?.period_label}`
+                  : `Tarik Data Upload #${rollbackTargetBatch?.id} (${rollbackTargetBatch?.period_label})` }}
+              </h3>
+              <p style="margin:4px 0 0; font-size:0.8rem; color:#64748b;">
+                Simulasi mitigasi rollback ke data sebelum upload agar data terkait tetap aman (low-impact).
+              </p>
+            </div>
+            <button @click="showRollbackModal = false" style="background:none; border:none; cursor:pointer; font-size:1.4rem; color:#94a3b8; line-height:1;">&times;</button>
+          </div>
+
+          <div v-if="rollbackPreviewLoading" style="padding: 36px; text-align:center; color:#64748b;">
+            Menghitung simulasi dampak penarikan data...
+          </div>
+
+          <div v-else-if="rollbackPreviewData" style="padding: 16px 22px; overflow-y:auto; max-height: 62vh; display:flex; flex-direction:column; gap:14px;">
+            <!-- Summary Impact KPIs -->
+            <div class="um-rb-kpi-grid">
+              <div class="um-rb-kpi is-restore">
+                <div class="um-rb-kpi-num">{{ rollbackPreviewData.summary?.will_restore || 0 }}</div>
+                <div class="um-rb-kpi-lbl">Dipulihkan ke Data Sebelumnya</div>
+              </div>
+              <div class="um-rb-kpi is-delete">
+                <div class="um-rb-kpi-num">{{ rollbackPreviewData.summary?.will_delete_safe || 0 }}</div>
+                <div class="um-rb-kpi-lbl">User Baru Dihapus Bersih</div>
+              </div>
+              <div class="um-rb-kpi is-lowimpact">
+                <div class="um-rb-kpi-num">{{ rollbackPreviewData.summary?.will_deactivate_preserve || 0 }}</div>
+                <div class="um-rb-kpi-lbl">Dinonaktifkan (Relasi Aman)</div>
+              </div>
+              <div class="um-rb-kpi is-skip">
+                <div class="um-rb-kpi-num">{{ rollbackPreviewData.summary?.will_skip_superseded || 0 }}</div>
+                <div class="um-rb-kpi-lbl">Dilewati (Ada Upload Baru)</div>
+              </div>
+            </div>
+
+            <!-- Low Impact Notice -->
+            <div class="um-rb-safe-banner">
+              <strong>Mitigasi Low-Impact Aktif:</strong>
+              <span>{{ rollbackPreviewData.period_impact?.notes }}</span>
+              <div v-if="rollbackPreviewData.period_impact" style="margin-top:4px; font-size:0.76rem; color:#92400e;">
+                Tercatat pada periode ini: {{ rollbackPreviewData.period_impact.cuti_requests_count }} pengajuan cuti/OFF,
+                {{ rollbackPreviewData.period_impact.final_schedules_count }} jadwal final,
+                {{ rollbackPreviewData.period_impact.labul_count }} labul (seluruhnya tetap utuh).
+              </div>
+            </div>
+
+            <!-- Reason input -->
+            <div class="um-field">
+              <label class="um-label">Alasan Penarikan Data (opsional)</label>
+              <input
+                v-model="rollbackReason"
+                type="text"
+                placeholder="Contoh: Kesalahan plottingan layanan bulan Februari, rollback ke data Januari"
+                class="um-input"
+              />
+            </div>
+
+            <!-- Preview Item Table -->
+            <div style="border:1px solid #e2e8f0; border-radius:10px; overflow:auto; max-height: 240px;">
+              <table style="width:100%; border-collapse:collapse; font-size:0.8rem;">
+                <thead style="position:sticky; top:0; background:#f8fafc;">
+                  <tr>
+                    <th class="pth">Naker</th>
+                    <th class="pth">Sebelum Upload Ini</th>
+                    <th class="pth">Kondisi Saat Ini</th>
+                    <th class="pth">Aksi Mitigasi</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="(it, i) in rollbackPreviewData.items" :key="i" style="border-bottom:1px solid #f1f5f9;">
+                    <td style="padding:8px 10px;">
+                      <div style="font-weight:700; color:#0f172a;">{{ it.user_name }}</div>
+                      <div style="font-size:0.72rem; color:#64748b;">{{ it.period_label }}</div>
+                    </td>
+                    <td style="padding:8px 10px; color:#0369a1; font-weight:600;">{{ it.before_summary }}</td>
+                    <td style="padding:8px 10px; color:#475569;">{{ it.current_summary }}</td>
+                    <td style="padding:8px 10px;">
+                      <span class="um-rb-status" :class="'rb-' + it.outcome">{{ it.outcome_label }}</span>
+                      <div style="font-size:0.71rem; color:#64748b; margin-top:2px;">{{ it.reason }}</div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div style="display:flex; justify-content:flex-end; gap:10px; padding:14px 22px; border-top:1px solid #e2e8f0;">
+            <button type="button" @click="showRollbackModal = false" class="um-btn-cancel" :disabled="rollbackExecuting">Batal</button>
+            <button
+              type="button"
+              @click="executeRollback"
+              :disabled="rollbackPreviewLoading || rollbackExecuting || !rollbackPreviewData"
+              class="um-btn-danger"
+            >
+              {{ rollbackExecuting ? 'Memproses Rollback...' : 'Ya, Tarik Data & Jalankan Mitigasi' }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </Transition>
+  </Teleport>
+
   <section class="section-card card">
     <div class="section-header-wrap">
       <div class="header-left">
@@ -1162,6 +1679,16 @@ async function deleteUser(user) {
       </div>
       <div class="header-right">
         <input type="file" ref="fileInput" @change="onFileChange" accept=".xlsx,.xls,.csv,.txt" style="display: none;" />
+        <button
+          type="button"
+          class="btn-history-toggle"
+          :class="{ active: activeView === 'history' }"
+          @click="activeView = activeView === 'history' ? 'users' : 'history'; if (activeView === 'history') fetchImportBatches();"
+        >
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+          <span>{{ activeView === 'history' ? 'Daftar User' : 'Riwayat Upload' }}</span>
+          <span v-if="importBatches.length" class="um-hist-badge">{{ activeImportBatchesCount }}</span>
+        </button>
         <button type="button" class="btn-add-user" @click="openCreateUserModal">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
           <span>Tambah User</span>
@@ -1173,6 +1700,7 @@ async function deleteUser(user) {
       </div>
     </div>
 
+    <template v-if="activeView === 'users'">
     <div v-if="accountScope === 'support'" class="um-support-notice">
       Akun tanpa layanan (support akses / dummy) otomatis dikecualikan dari perhitungan Naker bulanan site &amp; kuota cuti.
     </div>
@@ -1517,6 +2045,121 @@ async function deleteUser(user) {
         </button>
       </div>
     </div>
+    </template>
+
+    <!-- Panel Riwayat Upload Plotingan & Tarik Data -->
+    <template v-else>
+      <div class="um-hist-toolbar">
+        <div class="um-hist-toolbar-row">
+          <div class="user-search-box">
+            <svg class="user-search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input v-model="historySearch" type="text" placeholder="Cari periode, nama file, pengunggah, atau catatan..." class="user-search-input" />
+          </div>
+
+          <div class="filter-pill-wrap">
+            <span class="filter-pill-label">Plotingan</span>
+            <select v-model="historyFilterPeriod" class="filter-pill-select">
+              <option value="">Semua Periode ({{ importBatches.length }})</option>
+              <option v-for="p in availableImportPeriods" :key="`${p.tahun}-${p.bulan}`" :value="`${p.tahun}-${p.bulan}`">
+                {{ p.period_label }} ({{ p.active_batches }} aktif / {{ p.total_batches }} total)
+              </option>
+            </select>
+          </div>
+
+          <select v-model="historyFilterStatus" class="user-perpage-select">
+            <option value="">Semua Status</option>
+            <option value="active">Aktif</option>
+            <option value="rolled_back">Ditarik / Rollback</option>
+          </select>
+
+          <button
+            v-if="selectedPeriodInfo && Number(selectedPeriodInfo.active_batches) > 0"
+            type="button"
+            class="um-btn-danger"
+            @click="openRollbackPeriodModal(selectedPeriodInfo.tahun, selectedPeriodInfo.bulan, selectedPeriodInfo.period_label)"
+          >
+            Tarik Plotingan {{ selectedPeriodInfo.period_label }} ({{ selectedPeriodInfo.active_batches }})
+          </button>
+        </div>
+      </div>
+
+      <div class="table-frame">
+        <div class="table-scroll-container elegant-scroll">
+          <table class="user-table">
+            <thead>
+              <tr>
+                <th class="uth">Periode Plotingan</th>
+                <th class="uth">File &amp; Pengunggah</th>
+                <th class="uth">Ringkasan Dampak</th>
+                <th class="uth uth-center">Status</th>
+                <th class="uth uth-right">Aksi</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-if="loadingBatches">
+                <td colspan="5" class="utd-empty">Memuat riwayat upload...</td>
+              </tr>
+              <tr v-else-if="filteredImportBatches.length === 0">
+                <td colspan="5" class="utd-empty">Belum ada riwayat upload data naker yang tercatat.</td>
+              </tr>
+              <tr v-for="batch in filteredImportBatches" :key="batch.id" class="user-row">
+                <td class="utd">
+                  <div style="font-weight:800; color:#0f172a;">{{ batch.period_label }}</div>
+                  <div style="font-size:0.74rem; color:#64748b;">Upload #{{ batch.id }}</div>
+                </td>
+                <td class="utd" style="white-space:normal; max-width:290px;">
+                  <div style="font-weight:600; color:#1e293b;">{{ batch.original_filename || batch.title }}</div>
+                  <div style="font-size:0.74rem; color:#64748b;">
+                    {{ batch.uploader_name || 'Admin' }} &bull; {{ formatDateTimeId(batch.created_at) }}
+                  </div>
+                  <div v-if="batch.notes" style="font-size:0.74rem; color:#475569; margin-top:2px;">{{ batch.notes }}</div>
+                </td>
+                <td class="utd">
+                  <div style="display:flex; flex-wrap:wrap; gap:4px;">
+                    <span class="um-stat-pill">Total {{ batch.total_count }}</span>
+                    <span v-if="batch.inserted_count > 0" class="um-stat-pill is-green">+{{ batch.inserted_count }} Baru</span>
+                    <span v-if="batch.mutated_count > 0" class="um-stat-pill is-blue">{{ batch.mutated_count }} Mutasi</span>
+                    <span v-if="batch.resigned_count > 0" class="um-stat-pill is-red">{{ batch.resigned_count }} Resign</span>
+                  </div>
+                  <div v-if="batch.status === 'rolled_back' && batch.rollback_summary" style="font-size:0.72rem; color:#b91c1c; margin-top:4px;">
+                    Rollback: {{ batch.rollback_summary.restored || 0 }} pulih &bull; {{ batch.rollback_summary.deleted_safe || 0 }} hapus &bull; {{ batch.rollback_summary.deactivated_preserve || 0 }} low-impact
+                  </div>
+                </td>
+                <td class="utd utd-center">
+                  <span v-if="batch.status === 'active'" class="um-status-pill is-active">Aktif</span>
+                  <div v-else>
+                    <span class="um-status-pill is-rolledback">Ditarik</span>
+                    <div style="font-size:0.7rem; color:#64748b; margin-top:2px;">{{ formatDateTimeId(batch.rolled_back_at) }}</div>
+                  </div>
+                </td>
+                <td class="utd utd-right">
+                  <div class="um-table-actions">
+                    <button type="button" class="btn-table-hist" @click="openBatchDetailModal(batch)">Perubahan</button>
+                    <button
+                      v-if="batch.has_file"
+                      type="button"
+                      class="btn-table-edit"
+                      :disabled="downloadingBatchId === batch.id"
+                      @click="downloadBatchFile(batch)"
+                    >
+                      {{ downloadingBatchId === batch.id ? '...' : 'Unduh' }}
+                    </button>
+                    <button
+                      v-if="batch.status === 'active'"
+                      type="button"
+                      class="btn-table-del"
+                      @click="openRollbackBatchModal(batch)"
+                    >
+                      Tarik Data
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </template>
   </section>
 </template>
 
@@ -2821,6 +3464,231 @@ async function deleteUser(user) {
   }
   .um-span-2 {
     grid-column: span 1;
+  }
+}
+
+.btn-history-toggle {
+  background: #f8fafc;
+  color: #334155;
+  border: 1.5px solid #cbd5e1;
+  border-radius: 10px;
+  padding: 9px 14px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+}
+.btn-history-toggle:hover,
+.btn-history-toggle.active {
+  background: #eff6ff;
+  border-color: #3b82f6;
+  color: #1d4ed8;
+}
+.um-hist-badge {
+  background: #e2e8f0;
+  color: #334155;
+  font-size: 0.72rem;
+  font-weight: 800;
+  padding: 1px 7px;
+  border-radius: 99px;
+}
+.btn-history-toggle.active .um-hist-badge {
+  background: #2563eb;
+  color: #ffffff;
+}
+
+.um-preview-period-bar {
+  margin: 12px 24px 0;
+  padding: 10px 14px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.um-preview-period-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.um-period-lbl {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #334155;
+}
+.um-period-select {
+  height: 34px;
+  padding: 0 10px;
+  border: 1.5px solid #cbd5e1;
+  border-radius: 8px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #0f172a;
+  background: #ffffff;
+}
+.um-preview-notes-group {
+  flex: 1 1 220px;
+}
+.um-period-notes-input {
+  width: 100%;
+  height: 34px;
+  padding: 0 11px;
+  border: 1.5px solid #e2e8f0;
+  border-radius: 8px;
+  font-size: 0.82rem;
+  background: #ffffff;
+  box-sizing: border-box;
+}
+
+.um-hist-toolbar {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+}
+.um-hist-toolbar-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.um-stat-pill {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #f1f5f9;
+  color: #334155;
+}
+.um-stat-pill.is-green { background: #dcfce7; color: #166534; }
+.um-stat-pill.is-blue { background: #e0f2fe; color: #0369a1; }
+.um-stat-pill.is-red { background: #fef2f2; color: #b91c1c; }
+
+.um-status-pill {
+  display: inline-block;
+  font-size: 0.72rem;
+  font-weight: 800;
+  padding: 3px 9px;
+  border-radius: 99px;
+}
+.um-status-pill.is-active { background: #dcfce7; color: #166534; border: 1px solid #bbf7d0; }
+.um-status-pill.is-rolledback { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
+
+.um-act-badge {
+  display: inline-block;
+  font-size: 0.71rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 99px;
+  white-space: nowrap;
+}
+.um-act-badge.act-inserted { background: #dcfce7; color: #166534; }
+.um-act-badge.act-mutated { background: #e0f2fe; color: #0369a1; }
+.um-act-badge.act-updated { background: #fef3c7; color: #92400e; }
+.um-act-badge.act-resigned { background: #fef2f2; color: #b91c1c; }
+.um-act-badge.act-unchanged { background: #f1f5f9; color: #475569; }
+
+.um-diff-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.um-diff-item {
+  font-size: 0.78rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+.um-diff-field { font-weight: 700; color: #334155; }
+.um-diff-from { color: #64748b; text-decoration: line-through; }
+.um-diff-arrow { color: #94a3b8; font-weight: 700; }
+.um-diff-to { color: #0f172a; font-weight: 700; }
+
+.um-rb-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.um-rb-kpi {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+.um-rb-kpi.is-restore { background: #eff6ff; border-color: #bfdbfe; color: #1e40af; }
+.um-rb-kpi.is-delete { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
+.um-rb-kpi.is-lowimpact { background: #fffbeb; border-color: #fde68a; color: #92400e; }
+.um-rb-kpi.is-skip { background: #f1f5f9; border-color: #cbd5e1; color: #475569; }
+.um-rb-kpi-num { font-size: 1.25rem; font-weight: 800; line-height: 1.1; }
+.um-rb-kpi-lbl { font-size: 0.72rem; font-weight: 600; margin-top: 3px; }
+
+.um-rb-safe-banner {
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #78350f;
+  padding: 10px 13px;
+  border-radius: 9px;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.um-rb-status {
+  display: inline-block;
+  font-size: 0.71rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+}
+.um-rb-status.rb-restore,
+.um-rb-status.rb-restored { background: #dbeafe; color: #1e40af; }
+.um-rb-status.rb-delete_safe,
+.um-rb-status.rb-deleted_safe { background: #fee2e2; color: #b91c1c; }
+.um-rb-status.rb-deactivate_preserve_relations,
+.um-rb-status.rb-deactivated_preserve_relations { background: #fef3c7; color: #92400e; }
+.um-rb-status.rb-skip_superseded,
+.um-rb-status.rb-skipped_superseded { background: #f1f5f9; color: #475569; }
+
+.um-btn-outline {
+  background: #ffffff;
+  color: #1d4ed8;
+  border: 1.5px solid #bfdbfe;
+  border-radius: 8px;
+  padding: 8px 14px;
+  font-size: 0.83rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.um-btn-danger {
+  background: #dc2626;
+  color: #ffffff;
+  border: none;
+  border-radius: 8px;
+  padding: 8px 16px;
+  font-size: 0.83rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.um-btn-danger:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+@media (max-width: 768px) {
+  .um-rb-kpi-grid {
+    grid-template-columns: 1fr 1fr;
   }
 }
 </style>

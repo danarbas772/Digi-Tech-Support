@@ -11,6 +11,7 @@ Route::post('/login', [AuthController::class, 'login']);
 Route::get('/evidence/{evidence}/view', [EvidenceController::class, 'view']);
 Route::get('/operational-templates/{operationalTemplate}/file', [\App\Http\Controllers\Api\OperationalTemplateController::class, 'file']);
 Route::get('/cuti/final-schedules/{finalSchedule}/file', [\App\Http\Controllers\Api\CutiFinalScheduleController::class, 'file']);
+Route::get('/users/import/batches/{batch}/file', [\App\Http\Controllers\Api\UserController::class, 'downloadImportBatchFile']);
 Route::get('/bmkg-time', [AuthController::class, 'getBmkgTime']);
 
 Route::middleware('auth:sanctum')->group(function () {
@@ -113,6 +114,13 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::put('/users/{user}', [\App\Http\Controllers\Api\UserController::class, 'update']);
         Route::patch('/users/{user}', [\App\Http\Controllers\Api\UserController::class, 'update']);
         Route::post('/users/import/preview', [\App\Http\Controllers\Api\UserController::class, 'previewImport']);
+        Route::get('/users/import/batches', [\App\Http\Controllers\Api\UserController::class, 'listImportBatches']);
+        Route::post('/users/import/batches', [\App\Http\Controllers\Api\UserController::class, 'startImportBatch']);
+        Route::post('/users/import/batches/rollback-period-preview', [\App\Http\Controllers\Api\UserController::class, 'previewRollbackPeriod']);
+        Route::post('/users/import/batches/rollback-period', [\App\Http\Controllers\Api\UserController::class, 'rollbackPeriod']);
+        Route::get('/users/import/batches/{batch}', [\App\Http\Controllers\Api\UserController::class, 'showImportBatch']);
+        Route::get('/users/import/batches/{batch}/rollback-preview', [\App\Http\Controllers\Api\UserController::class, 'previewRollbackBatch']);
+        Route::post('/users/import/batches/{batch}/rollback', [\App\Http\Controllers\Api\UserController::class, 'rollbackBatch']);
         Route::post('/users/import', [\App\Http\Controllers\Api\UserController::class, 'importAgents']);
         Route::delete('/users/{user}', [\App\Http\Controllers\Api\UserController::class, 'destroy']);
     });

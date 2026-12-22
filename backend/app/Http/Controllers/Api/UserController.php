@@ -4,19 +4,28 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
+use App\Models\UserImportBatch;
+use App\Models\UserImportItem;
 use App\Services\CutiRuleService;
+use App\Services\UserImportService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
+use Laravel\Sanctum\PersonalAccessToken;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use Spatie\Permission\Models\Role;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 class UserController extends Controller
 {
-    public function __construct(private CutiRuleService $ruleService)
-    {
+    public function __construct(
+        private CutiRuleService $ruleService,
+        private UserImportService $importService
+    ) {
     }
     public function index(Request $request): JsonResponse
     {
@@ -140,7 +149,7 @@ class UserController extends Controller
                 ? 'role_and_layanan_changed'
                 : ($layananChanged ? 'layanan_changed' : 'role_changed');
 
-            $this->ruleService->appendPlotingHistory($user, [
+            $this->ruleService->appendUserPlotingHistory($user, [
                 'event_type'   => $evType,
                 'source'       => 'user_management',
                 'period_label' => $this->ruleService->formatMonthYearLabel((int)$nowWib->year, (int)$nowWib->month),
@@ -868,6 +877,8 @@ class UserController extends Controller
             elseif ($row['role'] === 'Agent') $agentCount++;
         }
 
+        $detectedPeriod = $this->importService->detectPeriodFromFilename((string)$file->getClientOriginalName());
+
         return response()->json([
             'data'                  => $result,
             'total'                 => count($result),
@@ -882,6 +893,314 @@ class UserController extends Controller
             'ts_count'              => $tsCount,
             'dc_count'              => $dcCount,
             'agent_count'           => $agentCount,
+            'detected_tahun'        => $detectedPeriod['tahun'],
+            'detected_bulan'        => $detectedPeriod['bulan'],
+            'detected_period_label' => $detectedPeriod['period_label'],
+            'original_filename'     => $file->getClientOriginalName(),
+        ]);
+    }
+
+    /**
+     * Daftar riwayat batch upload data naker (per upload & per plotingan bulan).
+     */
+    public function listImportBatches(Request $request): JsonResponse
+    {
+        $query = UserImportBatch::query();
+
+        if ($request->filled('tahun')) {
+            $query->where('tahun', (int)$request->input('tahun'));
+        }
+        if ($request->filled('bulan')) {
+            $query->where('bulan', (int)$request->input('bulan'));
+        }
+        if ($request->filled('status') && in_array($request->input('status'), ['active', 'rolled_back'], true)) {
+            $query->where('status', $request->input('status'));
+        }
+        if ($request->filled('search')) {
+            $q = trim((string)$request->input('search'));
+            $query->where(function ($sub) use ($q) {
+                $sub->where('title', 'LIKE', "%{$q}%")
+                    ->orWhere('period_label', 'LIKE', "%{$q}%")
+                    ->orWhere('original_filename', 'LIKE', "%{$q}%")
+                    ->orWhere('uploader_name', 'LIKE', "%{$q}%")
+                    ->orWhere('notes', 'LIKE', "%{$q}%");
+            });
+        }
+
+        $items = $query
+            ->orderByDesc('tahun')
+            ->orderByDesc('bulan')
+            ->orderByDesc('id')
+            ->get()
+            ->map(function (UserImportBatch $b) {
+                $b->has_file = (bool)($b->file_path && Storage::disk('public')->exists($b->file_path));
+                return $b;
+            });
+
+        $periods = UserImportBatch::select('tahun', 'bulan', 'period_label')
+            ->selectRaw("COUNT(*) as total_batches")
+            ->selectRaw("SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) as active_batches")
+            ->groupBy('tahun', 'bulan', 'period_label')
+            ->orderByDesc('tahun')
+            ->orderByDesc('bulan')
+            ->get();
+
+        return response()->json([
+            'success'           => true,
+            'data'              => $items,
+            'available_periods' => $periods,
+        ]);
+    }
+
+    /**
+     * Detail riwayat perubahan per-naker di dalam 1 batch upload.
+     */
+    public function showImportBatch(UserImportBatch $batch, Request $request): JsonResponse
+    {
+        $itemsQuery = UserImportItem::where('batch_id', $batch->id);
+
+        if ($request->filled('action_type')) {
+            $itemsQuery->where('action_type', $request->input('action_type'));
+        }
+        if ($request->filled('search')) {
+            $q = trim((string)$request->input('search'));
+            $itemsQuery->where(function ($sub) use ($q) {
+                $sub->where('user_name', 'LIKE', "%{$q}%")
+                    ->orWhere('user_email', 'LIKE', "%{$q}%");
+            });
+        }
+
+        $items = $itemsQuery->orderBy('id')->get();
+        $batch->has_file = (bool)($batch->file_path && Storage::disk('public')->exists($batch->file_path));
+
+        return response()->json([
+            'success' => true,
+            'batch'   => $batch,
+            'items'   => $items,
+        ]);
+    }
+
+    /**
+     * Unduh file Excel/CSV asli yang diarsipkan pada upload batch.
+     */
+    public function downloadImportBatchFile(Request $request, UserImportBatch $batch): BinaryFileResponse|JsonResponse
+    {
+        $user = $request->user() ?: auth('sanctum')->user();
+        if (!$user && $request->filled('token')) {
+            $token = PersonalAccessToken::findToken((string)$request->query('token'));
+            if ($token) {
+                $user = $token->tokenable;
+            }
+        }
+
+        if (!$user) {
+            return response()->json(['message' => 'Unauthenticated.'], 401);
+        }
+
+        if (!$user->hasAnyRole(['Admin', 'SPV', 'TS', 'DC'])) {
+            return response()->json(['message' => 'Anda tidak memiliki izin mengunduh arsip upload user.'], 403);
+        }
+
+        if (!$batch->file_path || !Storage::disk('public')->exists($batch->file_path)) {
+            return response()->json(['message' => 'File arsip upload tidak ditemukan di server.'], 404);
+        }
+
+        $fullPath = Storage::disk('public')->path($batch->file_path);
+        $filename = str_replace('"', '', $batch->original_filename ?: 'import-naker.xlsx');
+        $mimeType = $batch->mime_type ?: (@mime_content_type($fullPath) ?: 'application/octet-stream');
+
+        return response()->file($fullPath, [
+            'Content-Type'        => $mimeType,
+            'Content-Disposition' => 'attachment; filename="' . $filename . '"',
+        ]);
+    }
+
+    /**
+     * Mulai sesi batch upload data naker (menyimpan file asli & periode plotingan bulan).
+     */
+    public function startImportBatch(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'tahun'             => ['required', 'integer', 'min:2020', 'max:2050'],
+            'bulan'             => ['required', 'integer', 'min:1', 'max:12'],
+            'title'             => ['nullable', 'string', 'max:255'],
+            'notes'             => ['nullable', 'string', 'max:1000'],
+            'original_filename' => ['nullable', 'string', 'max:255'],
+            'file'              => ['nullable', 'file', 'max:20480'],
+        ]);
+
+        $tahun = (int)$validated['tahun'];
+        $bulan = (int)$validated['bulan'];
+        $periodLabel = $this->ruleService->formatMonthYearLabel($tahun, $bulan);
+        $title = trim((string)($validated['title'] ?? '')) ?: "Plotingan Naker {$periodLabel}";
+
+        $filePath = null;
+        $origName = trim((string)($validated['original_filename'] ?? '')) ?: null;
+        $mimeType = null;
+        $fileSize = 0;
+
+        if ($request->hasFile('file')) {
+            $file = $request->file('file');
+            $origName = $file->getClientOriginalName() ?: $origName;
+            $ext = strtolower($file->getClientOriginalExtension() ?: 'xlsx');
+            $mimeType = $file->getClientMimeType();
+            $fileSize = (int)$file->getSize();
+            $slug = Str::slug(pathinfo((string)$origName, PATHINFO_FILENAME)) ?: 'import-naker';
+            $storedName = sprintf('%s_%s.%s', now()->format('YmdHis'), substr($slug, 0, 60), $ext);
+            $dir = sprintf('user-imports/%04d-%02d', $tahun, $bulan);
+            $filePath = $file->storeAs($dir, $storedName, 'public');
+        }
+
+        $actor = $request->user();
+        $batch = UserImportBatch::create([
+            'tahun'             => $tahun,
+            'bulan'             => $bulan,
+            'period_label'      => $periodLabel,
+            'title'             => $title,
+            'original_filename' => $origName,
+            'file_path'         => $filePath,
+            'mime_type'         => $mimeType,
+            'file_size'         => $fileSize,
+            'status'            => 'active',
+            'notes'             => isset($validated['notes']) ? (trim((string)$validated['notes']) ?: null) : null,
+            'uploaded_by'       => $actor?->id,
+            'uploader_name'     => $actor?->name ?: 'Import Data Naker',
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'batch'   => $batch,
+        ], 201);
+    }
+
+    /**
+     * Simulasi dampak tarik data (rollback) untuk 1 batch upload sebelum dieksekusi.
+     */
+    public function previewRollbackBatch(UserImportBatch $batch): JsonResponse
+    {
+        if ($batch->status !== 'active') {
+            return response()->json([
+                'message' => 'Upload ini sudah pernah ditarik / di-rollback.',
+            ], 422);
+        }
+
+        $preview = $this->importService->previewRollbackBatches(collect([$batch]));
+
+        return response()->json([
+            'success'       => true,
+            'mode'          => 'single_batch',
+            'batch'         => $batch,
+            'summary'       => $preview['summary'],
+            'period_impact' => $preview['period_impact'],
+            'items'         => $preview['items'],
+        ]);
+    }
+
+    /**
+     * Eksekusi tarik data (rollback) untuk 1 batch upload.
+     */
+    public function rollbackBatch(UserImportBatch $batch, Request $request): JsonResponse
+    {
+        if ($batch->status !== 'active') {
+            return response()->json([
+                'message' => 'Upload ini sudah pernah ditarik / di-rollback.',
+            ], 422);
+        }
+
+        $validated = $request->validate([
+            'reason' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        $result = $this->importService->executeRollbackBatches(
+            collect([$batch]),
+            $request->user(),
+            $validated['reason'] ?? null
+        );
+
+        $s = $result['summary'];
+
+        return response()->json([
+            'success'       => true,
+            'message'       => "Berhasil menarik upload {$batch->period_label}: {$s['restored']} dipulihkan, {$s['deleted_safe']} akun baru dihapus bersih, {$s['deactivated_preserve']} dinonaktifkan low-impact.",
+            'batch'         => $batch->fresh(),
+            'summary'       => $s,
+            'period_impact' => $result['period_impact'],
+        ]);
+    }
+
+    /**
+     * Simulasi dampak tarik data untuk seluruh upload aktif dalam 1 plotingan bulan (mis. Februari -> Januari).
+     */
+    public function previewRollbackPeriod(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'tahun' => ['required', 'integer', 'min:2020', 'max:2050'],
+            'bulan' => ['required', 'integer', 'min:1', 'max:12'],
+        ]);
+
+        $batches = UserImportBatch::where('tahun', (int)$validated['tahun'])
+            ->where('bulan', (int)$validated['bulan'])
+            ->where('status', 'active')
+            ->orderByDesc('id')
+            ->get();
+
+        if ($batches->isEmpty()) {
+            return response()->json([
+                'message' => 'Tidak ada upload aktif pada periode plotingan bulan yang dipilih.',
+            ], 422);
+        }
+
+        $preview = $this->importService->previewRollbackBatches($batches);
+        $periodLabel = $this->ruleService->formatMonthYearLabel((int)$validated['tahun'], (int)$validated['bulan']);
+
+        return response()->json([
+            'success'       => true,
+            'mode'          => 'period',
+            'period_label'  => $periodLabel,
+            'batches'       => $batches,
+            'summary'       => $preview['summary'],
+            'period_impact' => $preview['period_impact'],
+            'items'         => $preview['items'],
+        ]);
+    }
+
+    /**
+     * Eksekusi tarik data (rollback) seluruh upload aktif pada 1 periode plotingan bulan.
+     */
+    public function rollbackPeriod(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'tahun'  => ['required', 'integer', 'min:2020', 'max:2050'],
+            'bulan'  => ['required', 'integer', 'min:1', 'max:12'],
+            'reason' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        $batches = UserImportBatch::where('tahun', (int)$validated['tahun'])
+            ->where('bulan', (int)$validated['bulan'])
+            ->where('status', 'active')
+            ->orderByDesc('id')
+            ->get();
+
+        if ($batches->isEmpty()) {
+            return response()->json([
+                'message' => 'Tidak ada upload aktif pada periode plotingan bulan yang dipilih.',
+            ], 422);
+        }
+
+        $periodLabel = $this->ruleService->formatMonthYearLabel((int)$validated['tahun'], (int)$validated['bulan']);
+        $result = $this->importService->executeRollbackBatches(
+            $batches,
+            $request->user(),
+            $validated['reason'] ?? null
+        );
+        $s = $result['summary'];
+
+        return response()->json([
+            'success'       => true,
+            'message'       => "Berhasil menarik {$s['batches_rolled_back']} upload Plotingan {$periodLabel}: {$s['restored']} dipulihkan ke periode sebelumnya, {$s['deleted_safe']} akun baru dihapus bersih, {$s['deactivated_preserve']} dinonaktifkan low-impact.",
+            'period_label'  => $periodLabel,
+            'summary'       => $s,
+            'period_impact' => $result['period_impact'],
         ]);
     }
 
@@ -891,6 +1210,11 @@ class UserController extends Controller
     public function importAgents(Request $request): JsonResponse
     {
         $request->validate([
+            'import_batch_id'       => ['nullable', 'integer', 'exists:user_import_batches,id'],
+            'tahun'                 => ['nullable', 'integer', 'min:2020', 'max:2050'],
+            'bulan'                 => ['nullable', 'integer', 'min:1', 'max:12'],
+            'notes'                 => ['nullable', 'string', 'max:1000'],
+            'original_filename'     => ['nullable', 'string', 'max:255'],
             'users'                 => ['required', 'array', 'min:1'],
             'users.*.name'          => ['required', 'string'],
             'users.*.email'         => ['required', 'string', 'min:3'],  // tidak pakai rule 'email' agar @ts.internal lolos
@@ -904,11 +1228,40 @@ class UserController extends Controller
             'users.*.is_resign_row' => ['nullable', 'boolean'],
         ]);
 
-        $actorName = $request->user()?->name ?: 'Import Data Naker';
+        $actor = $request->user();
+        $actorName = $actor?->name ?: 'Import Data Naker';
         $nowWib = \Carbon\Carbon::now('Asia/Jakarta');
 
         DB::beginTransaction();
         try {
+            $batch = null;
+            if ($request->filled('import_batch_id')) {
+                $batch = UserImportBatch::lockForUpdate()->findOrFail((int)$request->input('import_batch_id'));
+                if ($batch->status !== 'active') {
+                    DB::rollBack();
+                    return response()->json(['message' => 'Sesi batch upload sudah tidak aktif (ditarik).'], 422);
+                }
+            } else {
+                $batchYear = $request->filled('tahun') ? (int)$request->input('tahun') : (int)$nowWib->year;
+                $batchMonth = $request->filled('bulan') ? (int)$request->input('bulan') : (int)$nowWib->month;
+                $pLabel = $this->ruleService->formatMonthYearLabel($batchYear, $batchMonth);
+                $batch = UserImportBatch::create([
+                    'tahun'             => $batchYear,
+                    'bulan'             => $batchMonth,
+                    'period_label'      => $pLabel,
+                    'title'             => "Plotingan Naker {$pLabel}",
+                    'original_filename' => $request->input('original_filename'),
+                    'status'            => 'active',
+                    'notes'             => $request->input('notes'),
+                    'uploaded_by'       => $actor?->id,
+                    'uploader_name'     => $actorName,
+                ]);
+            }
+
+            $batchYear = (int)$batch->tahun;
+            $batchMonth = (int)$batch->bulan;
+            $periodLabel = $batch->period_label;
+
             $count = 0;
             $updatedCount = 0;
             $insertedCount = 0;
@@ -929,12 +1282,14 @@ class UserController extends Controller
                     ->first();
 
                 $isNew = false;
+                $beforeSnapshot = null;
                 if (!$user) {
                     $user = new User();
                     $user->email = $email;
                     $isNew = true;
                     $insertedCount++;
                 } else {
+                    $beforeSnapshot = $this->importService->captureUserSnapshot($user);
                     $updatedCount++;
                 }
 
@@ -1020,7 +1375,7 @@ class UserController extends Controller
                         'to_role'      => $newRole,
                         'from_tl'      => $oldTl,
                         'to_tl'        => $user->team_leader,
-                        'period_label' => $this->ruleService->formatMonthYearLabel((int)$nowWib->year, (int)$nowWib->month),
+                        'period_label' => $periodLabel,
                         'notes'        => implode(' • ', $descParts) . ' (Upload Data Naker)',
                         'changed_by'   => $actorName,
                     ], false);
@@ -1037,7 +1392,7 @@ class UserController extends Controller
                         'from_role'    => null,
                         'to_role'      => $newRole,
                         'to_tl'        => $user->team_leader,
-                        'period_label' => $this->ruleService->formatMonthYearLabel((int)$nowWib->year, (int)$nowWib->month),
+                        'period_label' => $periodLabel,
                         'notes'        => "Terdaftar di layanan {$user->jabatan} melalui Upload Data Naker",
                         'changed_by'   => $actorName,
                     ], false);
@@ -1049,8 +1404,8 @@ class UserController extends Controller
                     $this->ruleService->markNakerResigned(
                         $user,
                         $user->name,
-                        (int)$nowWib->year,
-                        (int)$nowWib->month,
+                        $batchYear,
+                        $batchMonth,
                         'import_naker',
                         null,
                         $actorName
@@ -1059,8 +1414,51 @@ class UserController extends Controller
                 }
 
                 $this->syncUserCutiKuota($user);
+
+                $freshUser = $user->fresh('roles');
+                $afterSnapshot = [
+                    'name'           => $freshUser->name,
+                    'email'          => $freshUser->email,
+                    'gender'         => $freshUser->gender,
+                    'jabatan'        => $freshUser->jabatan,
+                    'role'           => $freshUser->roles->first()?->name ?? $newRole,
+                    'join_date'      => $freshUser->join_date?->format('Y-m-d'),
+                    'finger_id'      => $freshUser->finger_id,
+                    'team_leader'    => $freshUser->team_leader,
+                    'resigned_year'  => $freshUser->resigned_year ? (int)$freshUser->resigned_year : null,
+                    'resigned_month' => $freshUser->resigned_month ? (int)$freshUser->resigned_month : null,
+                    'is_resign_row'  => $isResignRow,
+                ];
+                $diffs = $this->importService->buildFieldDiffs($beforeSnapshot, $afterSnapshot, $isNew, $isResignRow);
+                $actionType = $isNew
+                    ? 'inserted'
+                    : ($isResignRow
+                        ? 'resigned'
+                        : (($layananChanged || $roleChanged)
+                            ? 'mutated'
+                            : (!empty($diffs) ? 'updated' : 'unchanged')));
+
+                UserImportItem::create([
+                    'batch_id'        => $batch->id,
+                    'user_id'         => $freshUser->id,
+                    'action_type'     => $actionType,
+                    'user_name'       => $freshUser->name,
+                    'user_email'      => $freshUser->email,
+                    'before_snapshot' => $beforeSnapshot,
+                    'after_snapshot'  => $afterSnapshot,
+                    'changes'         => $diffs,
+                ]);
+
                 $count++;
             }
+
+            $batch->total_count = (int)$batch->total_count + $count;
+            $batch->inserted_count = (int)$batch->inserted_count + $insertedCount;
+            $batch->updated_count = (int)$batch->updated_count + $updatedCount;
+            $batch->mutated_count = (int)$batch->mutated_count + $mutatedCount;
+            $batch->resigned_count = (int)$batch->resigned_count + $resignedCount;
+            $batch->save();
+
             DB::commit();
         } catch (\Throwable $e) {
             DB::rollBack();
@@ -1069,6 +1467,8 @@ class UserController extends Controller
 
         return response()->json([
             'message'        => "Berhasil memproses {$count} data naker ({$insertedCount} baru, {$updatedCount} diperbarui, {$mutatedCount} mutasi layanan, {$resignedCount} resign). Kredensial, Link Eskalasi & Template tetap utuh.",
+            'batch_id'       => $batch->id,
+            'batch'          => $batch->fresh(),
             'count'          => $count,
             'inserted_count' => $insertedCount,
             'updated_count'  => $updatedCount,
