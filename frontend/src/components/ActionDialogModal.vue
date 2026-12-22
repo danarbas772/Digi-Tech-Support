@@ -68,7 +68,7 @@ onUnmounted(() => {
   <Teleport to="body">
     <div v-if="open" class="adm-backdrop" @click.self="handleCancel">
       <div class="adm-card" role="dialog" aria-modal="true">
-        <div class="adm-head">
+        <div class="adm-head" :class="{ 'is-compact-head': !message }">
           <div class="adm-icon-wrap" :class="'is-' + variant">
             <!-- Danger / Cancel -->
             <svg v-if="variant === 'danger'" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -198,6 +198,10 @@ onUnmounted(() => {
   align-items: flex-start;
   gap: 12px;
   padding: 18px 18px 10px;
+}
+.adm-head.is-compact-head {
+  align-items: center;
+  padding-bottom: 12px;
 }
 
 .adm-icon-wrap {

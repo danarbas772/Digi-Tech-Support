@@ -101,14 +101,14 @@ const dailyQuotaStatusPill = computed(() => {
 const dailyQuotaHelperText = computed(() => {
   const mode = rulesForm.value.daily_quota_mode || 'AUTO_RATIO';
   if (mode === 'UNLIMITED') {
-    return 'Tidak ada pembatasan jumlah orang per hari per layanan. Agent bebas memilih tanggal selama saldo cuti mencukupi.';
+    return 'Tanpa batas harian per layanan.';
   }
   if (mode === 'FIXED') {
     const maks = Math.max(1, Number(rulesForm.value.daily_quota_fixed_max || 5));
-    return `Maksimal ${maks} orang per layanan per tanggal. Contoh: jika sudah ada ${maks} orang mengajukan cuti di 1 layanan pada tgl 5, pengajuan berikutnya di tanggal tersebut otomatis ditolak dengan alert batas terlampaui.`;
+    return `Maksimal ${maks} orang/hari per layanan.`;
   }
   const div = Math.max(1, Number(rulesForm.value.daily_quota_ratio_divisor || 10));
-  return `Batas maksimal cuti harian dihitung otomatis 1/${div} dari total naker di setiap layanan (minimal 1 orang/hari). Jika sudah penuh, tanggal otomatis diblokir.`;
+  return `Maksimal 1/${div} dari total naker per layanan (minimal 1 orang/hari).`;
 });
 
 function hydrateDailyRules(rules) {

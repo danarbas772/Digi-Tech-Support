@@ -392,10 +392,8 @@ function getRequestEvidenceUrl(reqId, download = false) {
 function getCompressionBadgeText(req) {
   if (!req || !req.has_evidence) return '';
   if (req.evidence_kind === 'pdf') return 'PDF';
-  const engine = String(req.evidence_compression_engine || '');
   const savings = Number(req.evidence_savings_pct || 0);
-  const label = engine === 'tinify' ? 'Tinify' : 'TinyIMG';
-  return savings > 0 ? `${label} -${savings}%` : label;
+  return savings > 0 ? `-${savings}%` : '';
 }
 
 function getRequestTypeLabel(type, short = false) {
@@ -536,13 +534,13 @@ function showDailyQuotaFullPopup(dateStr, qInfo) {
   openActionDialog({
     mode: 'alert',
     variant: 'danger',
-    title: 'Batas Pengajuan Cuti Tanggal Tersebut Terlampaui',
-    message: `Pada tanggal ${dateStr}, pengajuan cuti untuk layanan ${layananTxt} sudah mencapai batas maksimal (${qInfo ? `${qInfo.used}/${qInfo.max} orang` : 'penuh'}). Tanggal tersebut otomatis tidak dapat diambil, silakan pilih tanggal lain.`,
+    title: 'Batas Cuti Tanggal Penuh',
+    message: `Tanggal ${dateStr} (${layananTxt}) sudah penuh (${qInfo ? `${qInfo.used}/${qInfo.max} org` : 'penuh'}). Silakan pilih tanggal lain.`,
     details: [
       { label: 'Layanan', value: layananTxt },
-      { label: 'Tanggal Dipilih', value: dateStr },
+      { label: 'Tanggal', value: dateStr },
       { label: 'Kuota Terpakai', value: statTxt, highlight: 'red' },
-      ...(ruleTxt ? [{ label: 'Aturan Aktif', value: ruleTxt }] : []),
+      ...(ruleTxt ? [{ label: 'Aturan', value: ruleTxt }] : []),
     ],
     confirmText: 'Pilih Tanggal Lain',
   });
@@ -1911,14 +1909,12 @@ function submitCtd() {
     mode: 'confirm',
     variant: 'danger',
     title: isDcOrAdmin.value ? 'Konfirmasi Pencatatan CTD' : 'Konfirmasi Pengajuan CTD',
-    message: isDcOrAdmin.value
-      ? 'CTD bersifat insidental saat hari-H duty: langsung memotong kuota cuti tahunan dan otomatis mengubah jadwal pada Jadwal Bulanan (Jadwal Final), bukan pada Jadwal Matriks & Request.'
-      : 'Pengajuan CTD hari-H (khusus bulan berjalan) akan diteruskan ke Desk Control (DC) untuk divalidasi. Kuota cuti tahunan (-1 hari) dan Jadwal Bulanan otomatis diperbarui setelah di-ACC DC.',
+    message: '',
     details: [
       { label: 'Nama Naker', value: targetName },
       { label: 'Tanggal CTD', value: tgl },
-      { label: 'Status Awal', value: isDcOrAdmin.value ? 'Langsung Dicatat (ACC)' : 'Menunggu Validasi & ACC DC', highlight: 'blue' },
-      { label: 'Dampak ACC DC', value: 'Kuota cuti -1 hari & Jadwal Bulanan menjadi CTD', highlight: 'red' },
+      { label: 'Status', value: isDcOrAdmin.value ? 'ACC' : 'Menunggu Validasi DC', highlight: 'blue' },
+      { label: 'Kuota Cuti', value: '-1 Hari', highlight: 'red' },
     ],
     confirmText: isDcOrAdmin.value ? 'Catat CTD' : 'Ajukan CTD ke DC',
     cancelText: 'Batal',
@@ -1971,27 +1967,18 @@ function approveSesuai(reqItem) {
     { label: 'Jenis', value: getRequestTypeLabel(reqItem.request_type, true) },
     { label: 'Tanggal', value: `${datesStr} (${reqItem.total_days} hari)` },
     {
-      label: 'Dampak Kuota',
-      value: isQuota ? `Memotong jatah cuti -${reqItem.total_days} hari` : 'Tidak memotong kuota cuti',
+      label: 'Kuota Cuti',
+      value: isQuota ? `-${reqItem.total_days} hari` : 'Tidak potong kuota',
       highlight: isCtd ? 'red' : (isQuota ? 'blue' : 'green'),
     },
   ];
-  if (isCtd) {
-    details.push({
-      label: 'Output Jadwal',
-      value: 'Mengubah sel Jadwal Bulanan (Jadwal Final) menjadi CTD',
-      highlight: 'blue',
-    });
-  }
   openActionDialog({
     mode: 'confirm',
     variant: isCtd ? 'danger' : 'success',
-    title: isCtd ? 'Setujui Pengajuan CTD (ACC DC)' : 'Setujui Permohonan Sesuai Tanggal',
-    message: isCtd
-      ? 'Pengajuan CTD dari agent akan disetujui: kuota cuti tahunan langsung terpotong dan Jadwal Bulanan otomatis diubah menjadi CTD.'
-      : 'Pastikan parameter kehadiran dan jadwal operasional sudah sesuai sebelum menyetujui.',
+    title: isCtd ? 'Setujui Pengajuan CTD' : 'Setujui Permohonan',
+    message: '',
     details,
-    confirmText: isCtd ? 'Ya, Setujui & Update Jadwal' : 'Ya, Setujui',
+    confirmText: 'Ya, Setujui',
     cancelText: 'Batal',
     onConfirm: async () => {
       submittingApproval.value = true;
@@ -2071,7 +2058,7 @@ function rejectRequest(reqItem) {
     mode: 'prompt',
     variant: 'danger',
     title: 'Tolak Permohonan',
-    message: 'Permohonan akan ditandai sebagai ditolak dan tidak memotong kuota cuti.',
+    message: '',
     details: [
       { label: 'Nama Naker', value: reqItem.nama },
       { label: 'Jenis', value: getRequestTypeLabel(reqItem.request_type, true) },
@@ -2108,13 +2095,13 @@ function cancelCutiRequest(reqItem) {
   const isQuota = isQuotaCutiType(reqItem.request_type);
   const datesStr = (reqItem.dates_approved?.length ? reqItem.dates_approved : (reqItem.dates_requested?.length ? reqItem.dates_requested : [reqItem.start_date])).join(', ');
 
-  let impactText = 'Tidak mengubah saldo kuota cuti tahunan';
+  let impactText = 'Kuota tetap';
   let impactHighlight = '';
   if (isApproved && isQuota) {
-    impactText = `Mengembalikan +${reqItem.total_days} hari ke sisa kuota cuti`;
+    impactText = `+${reqItem.total_days} hari kembali ke kuota`;
     impactHighlight = 'green';
   } else if (!isApproved && isQuota) {
-    impactText = 'Membebaskan slot pengajuan menunggu validasi';
+    impactText = 'Kuota tetap';
     impactHighlight = 'blue';
   }
 
@@ -2122,9 +2109,7 @@ function cancelCutiRequest(reqItem) {
     mode: 'prompt',
     variant: 'danger',
     title: isApproved ? 'Batalkan Jadwal Cuti / OFF' : 'Batalkan Permohonan',
-    message: isApproved
-      ? 'Jadwal yang sudah disetujui akan dibatalkan dan dihapus dari kalender aktif.'
-      : 'Permohonan yang belum divalidasi ini akan dibatalkan.',
+    message: '',
     details: [
       { label: 'Nama Naker', value: reqItem.nama },
       { label: 'Jenis', value: getRequestTypeLabel(reqItem.request_type, true) },
@@ -2390,7 +2375,7 @@ function confirmBatchApproveCompany() {
     mode: 'confirm',
     variant: 'primary',
     title: 'Sahkan Jadwal Actual Perusahaan',
-    message: `Seluruh jadwal Forecast pada periode ${matrixData.value.month_name} akan disahkan menjadi Jadwal Actual Perusahaan.`,
+    message: matrixData.value.month_name ? `Periode: ${matrixData.value.month_name}` : '',
     confirmText: 'Sahkan Sekarang',
     cancelText: 'Batal',
     onConfirm: async () => {
@@ -4644,9 +4629,6 @@ onUnmounted(() => {
         <div class="section-card-header flex-between flex-wrap gap-12">
           <div>
             <h3 class="section-heading">Monitoring Pengajuan Masuk &amp; Evidence</h3>
-            <p class="section-subheading">
-              Pantau seluruh pengajuan Cuti Tahunan, CTSK (Menikah &amp; Melahirkan), CTD, &amp; OFF beserta status dan evidence PDF/Gambar (kompresi TinyIMG).
-            </p>
           </div>
           <div class="flex-align-center gap-8 flex-wrap">
             <div class="table-counter-text">Total: <strong>{{ rekapMonTotalRecords }}</strong> pengajuan</div>
@@ -5272,7 +5254,7 @@ onUnmounted(() => {
                     <label class="theme-form-label" style="margin: 0;">
                       {{ getEvidenceFieldLabel(item.request_type) }} <span class="text-red">*</span>
                     </label>
-                    <span class="ev-tiny-chip">PDF / JPG / PNG / WEBP &bull; TinyIMG Jelas</span>
+                    <span class="ev-tiny-chip">PDF / JPG / PNG / WEBP</span>
                   </div>
 
                   <div v-if="!item.evidence_file" class="ev-picker-row">
@@ -5294,7 +5276,7 @@ onUnmounted(() => {
                       alt="Preview Evidence"
                       class="ev-thumb-mini"
                       @click="openLocalImagePreview(item.evidence_name, item.evidence_preview_url, item.evidence_size)"
-                      title="Klik untuk cek kejelasan gambar"
+                      title="Klik untuk cek gambar"
                     />
                     <div v-else class="ev-pdf-icon-box">PDF</div>
 
@@ -5303,7 +5285,7 @@ onUnmounted(() => {
                       <div class="ev-repo-sub">
                         <span>{{ formatFileBytes(item.evidence_size) }}</span>
                         <span class="ev-comp-badge" :class="item.evidence_kind === 'pdf' ? 'is-pdf' : 'is-img'">
-                          {{ item.evidence_kind === 'pdf' ? 'Dokumen PDF Utuh' : 'Auto Kompres TinyIMG' }}
+                          {{ item.evidence_kind === 'pdf' ? 'PDF' : 'Gambar' }}
                         </span>
                       </div>
                     </div>
@@ -6019,7 +6001,7 @@ onUnmounted(() => {
                 <label class="theme-form-label" style="margin: 0;">
                   Evidence Pendukung CTD <span class="gform-opt-badge">(Opsional)</span>
                 </label>
-                <span class="ev-tiny-chip">PDF / JPG / PNG / WEBP &bull; TinyIMG Jelas</span>
+                <span class="ev-tiny-chip">PDF / JPG / PNG / WEBP</span>
               </div>
 
               <div v-if="!ctdForm.evidence_file" class="ev-picker-row">
@@ -6041,7 +6023,7 @@ onUnmounted(() => {
                   alt="Preview Evidence CTD"
                   class="ev-thumb-mini"
                   @click="openLocalImagePreview(ctdForm.evidence_name, ctdForm.evidence_preview_url, ctdForm.evidence_size)"
-                  title="Klik untuk cek kejelasan gambar"
+                  title="Klik untuk cek gambar"
                 />
                 <div v-else class="ev-pdf-icon-box">PDF</div>
 
@@ -6050,7 +6032,7 @@ onUnmounted(() => {
                   <div class="ev-repo-sub">
                     <span>{{ formatFileBytes(ctdForm.evidence_size) }}</span>
                     <span class="ev-comp-badge" :class="ctdForm.evidence_kind === 'pdf' ? 'is-pdf' : 'is-img'">
-                      {{ ctdForm.evidence_kind === 'pdf' ? 'Dokumen PDF Utuh' : 'Auto Kompres TinyIMG' }}
+                      {{ ctdForm.evidence_kind === 'pdf' ? 'PDF' : 'Gambar' }}
                     </span>
                   </div>
                 </div>
@@ -7638,7 +7620,6 @@ onUnmounted(() => {
         <div class="modal-head">
           <div>
             <h3 class="modal-title">👥 Atur Team Leader per Layanan</h3>
-            <span class="modal-sub-info">Tetapkan Team Leader ke seluruh naker pada satu Layanan sekaligus.</span>
           </div>
           <button class="modal-close-btn" @click="showBulkTlModal = false">&times;</button>
         </div>
@@ -7693,19 +7674,14 @@ onUnmounted(() => {
         <div class="modal-body ev-modal-body">
           <div class="ev-modal-meta-strip">
             <span class="ev-meta-chip">
-              Ukuran Tersimpan: <strong>{{ formatFileBytes(evidenceModalData.evidence_size) }}</strong>
+              Ukuran: <strong>{{ formatFileBytes(evidenceModalData.evidence_size) }}</strong>
             </span>
             <span
               v-if="evidenceModalData.evidence_original_size && evidenceModalData.evidence_savings_pct > 0"
               class="ev-meta-chip is-savings"
             >
-              Asli {{ formatFileBytes(evidenceModalData.evidence_original_size) }} &rarr; Hemat {{ evidenceModalData.evidence_savings_pct }}%
-              ({{ evidenceModalData.evidence_compression_engine === 'tinify' ? 'Tinify API' : 'TinyIMG Perceptual' }})
+              Hemat {{ evidenceModalData.evidence_savings_pct }}%
             </span>
-            <span v-else-if="evidenceModalData.evidence_kind === 'image'" class="ev-meta-chip is-savings">
-              Kompresi TinyIMG (Tajam &amp; Terbaca Jelas)
-            </span>
-            <span v-else class="ev-meta-chip">Dokumen PDF Utuh</span>
 
             <button
               v-if="evidenceModalData.evidence_kind === 'image'"
@@ -7713,7 +7689,7 @@ onUnmounted(() => {
               class="btn-ev-mini is-view ml-auto"
               @click="evidenceZoomFull = !evidenceZoomFull"
             >
-              {{ evidenceZoomFull ? 'Mode Fit Layar' : 'Perbesar 100% (Zoom Detail)' }}
+              {{ evidenceZoomFull ? 'Fit Layar' : 'Perbesar 100%' }}
             </button>
           </div>
 

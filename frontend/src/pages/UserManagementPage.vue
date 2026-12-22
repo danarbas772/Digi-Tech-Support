@@ -1140,14 +1140,6 @@ async function deleteUser(user) {
             </div>
           </div>
 
-          <!-- Data Integrity Banner -->
-          <div style="margin: 12px 24px 6px; padding: 10px 14px; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; display: flex; align-items: flex-start; gap: 10px;">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#16a34a" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0; margin-top:2px;"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-            <div style="font-size: 0.8rem; color: #166534; line-height: 1.45;">
-              <strong>Mitigasi Data &amp; Kredensial Aktif:</strong> Profil dicocokkan otomatis berdasarkan Nama &amp; SIP sekaligus menjadi acuan pendeteksi saat Upload Jadwal Final. Kredensial login, Link Eskalasi, Template, dan riwayat gangguan naker lama tetap tersimpan utuh dan tidak akan berubah.
-            </div>
-          </div>
-
           <!-- Search & Filter Layanan / Role in Modal -->
           <div class="modal-filter-bar">
             <div class="modal-search-wrap">
@@ -1333,9 +1325,6 @@ async function deleteUser(user) {
               >
                 Support / Dummy (Tanpa Layanan)
               </button>
-            </div>
-            <div v-if="userForm.is_support" class="um-support-hint">
-              Akun tanpa layanan tidak masuk hitungan naker bulanan site maupun kuota cuti.
             </div>
 
             <div class="um-form-grid">
@@ -1544,9 +1533,6 @@ async function deleteUser(user) {
                   ? `Tarik Seluruh Upload Plotingan ${rollbackTargetPeriod?.period_label}`
                   : `Tarik Data Upload #${rollbackTargetBatch?.id} (${rollbackTargetBatch?.period_label})` }}
               </h3>
-              <p style="margin:4px 0 0; font-size:0.8rem; color:#64748b;">
-                Simulasi mitigasi rollback ke data sebelum upload agar data terkait tetap aman (low-impact).
-              </p>
             </div>
             <button @click="showRollbackModal = false" style="background:none; border:none; cursor:pointer; font-size:1.4rem; color:#94a3b8; line-height:1;">&times;</button>
           </div>
@@ -1576,15 +1562,12 @@ async function deleteUser(user) {
               </div>
             </div>
 
-            <!-- Low Impact Notice -->
-            <div class="um-rb-safe-banner">
-              <strong>Mitigasi Low-Impact Aktif:</strong>
-              <span>{{ rollbackPreviewData.period_impact?.notes }}</span>
-              <div v-if="rollbackPreviewData.period_impact" style="margin-top:4px; font-size:0.76rem; color:#92400e;">
-                Tercatat pada periode ini: {{ rollbackPreviewData.period_impact.cuti_requests_count }} pengajuan cuti/OFF,
+            <div v-if="rollbackPreviewData.period_impact" class="um-rb-safe-banner">
+              <span>
+                Data periode terkait tetap aman: {{ rollbackPreviewData.period_impact.cuti_requests_count }} pengajuan cuti/OFF,
                 {{ rollbackPreviewData.period_impact.final_schedules_count }} jadwal final,
-                {{ rollbackPreviewData.period_impact.labul_count }} labul (seluruhnya tetap utuh).
-              </div>
+                {{ rollbackPreviewData.period_impact.labul_count }} labul.
+              </span>
             </div>
 
             <!-- Reason input -->
@@ -1701,9 +1684,6 @@ async function deleteUser(user) {
     </div>
 
     <template v-if="activeView === 'users'">
-    <div v-if="accountScope === 'support'" class="um-support-notice">
-      Akun tanpa layanan (support akses / dummy) otomatis dikecualikan dari perhitungan Naker bulanan site &amp; kuota cuti.
-    </div>
 
     <!-- Progress Bar -->
     <div v-if="uploading" style="margin-bottom: 16px;">
