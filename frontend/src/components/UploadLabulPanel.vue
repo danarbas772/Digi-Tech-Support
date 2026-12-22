@@ -595,7 +595,7 @@ onMounted(() => {
             :disabled="uploading"
             @click="submitLabulFile"
           >
-            {{ uploading ? 'Menyimpan & Menyinkronkan...' : '💾 Simpan & Terapkan Parameter Cuti 100%' }}
+            {{ uploading ? 'Menyimpan & Menyinkronkan...' : '💾 Simpan & Terapkan Parameter Req OFF 100%' }}
           </button>
         </div>
       </div>
@@ -696,7 +696,7 @@ onMounted(() => {
               <th>Kehadiran (%)</th>
               <th>Ketepatan (%)</th>
               <th>Telat (Mnt/Kali)</th>
-              <th>Ketentuan Cuti</th>
+              <th>Ketentuan Req OFF</th>
             </tr>
           </thead>
           <tbody>
@@ -742,8 +742,8 @@ onMounted(() => {
                 />
               </td>
               <td>
-                <span v-if="isRowEligibleCuti(row)" class="status-pill is-ok">✓ Boleh Cuti + REQ OFF</span>
-                <span v-else class="status-pill is-blocked">⛔ Hanya Request OFF</span>
+                <span v-if="isRowEligibleCuti(row)" class="status-pill is-ok">✓ Boleh Req OFF + Cuti</span>
+                <span v-else class="status-pill is-blocked">⛔ Hanya Cuti (No Req OFF)</span>
               </td>
             </tr>
           </tbody>

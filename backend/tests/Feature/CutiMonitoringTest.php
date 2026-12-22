@@ -2894,7 +2894,7 @@ class CutiMonitoringTest extends TestCase
             ->assertJsonPath('labul.imported_nakers_count', 3)
             ->assertJsonCount(3, 'entries');
 
-        // 3. Cek rekap tahun 2027 membawa status eligible_cuti_attendance=false namun eligible_req_off=true + reference_labul
+        // 3. Cek rekap tahun 2027 membawa status eligible_cuti_attendance=false, eligible_cuti_tahunan=true, namun eligible_req_off=false + reference_labul
         $this->actingAs($agentA, 'sanctum')
             ->getJson('/api/cuti/rekap?tahun=2027')
             ->assertStatus(200)
@@ -2906,8 +2906,8 @@ class CutiMonitoringTest extends TestCase
             ->assertJsonPath('my_kuota.labul_has_entry', true)
             ->assertJsonPath('my_kuota.labul_period_label', 'Desember 2026')
             ->assertJsonPath('my_kuota.eligible_cuti_attendance', false)
-            ->assertJsonPath('my_kuota.eligible_cuti_tahunan', false)
-            ->assertJsonPath('my_kuota.eligible_req_off', true);
+            ->assertJsonPath('my_kuota.eligible_cuti_tahunan', true)
+            ->assertJsonPath('my_kuota.eligible_req_off', false);
 
         $rekapRes = $this->actingAs($dc, 'sanctum')
             ->getJson('/api/cuti/rekap?tahun=2027&per_page=50')
@@ -2915,59 +2915,59 @@ class CutiMonitoringTest extends TestCase
 
         $rows = collect($rekapRes->json('data'))->keyBy('nama');
         $this->assertFalse($rows['Agent Kurang Hadir']['eligible_cuti_attendance']);
-        $this->assertFalse($rows['Agent Kurang Hadir']['eligible_cuti_tahunan']);
-        $this->assertTrue($rows['Agent Kurang Hadir']['eligible_req_off']);
+        $this->assertTrue($rows['Agent Kurang Hadir']['eligible_cuti_tahunan']);
+        $this->assertFalse($rows['Agent Kurang Hadir']['eligible_req_off']);
 
         $this->assertFalse($rows['Agent Kurang Tepat']['eligible_cuti_attendance']);
-        $this->assertFalse($rows['Agent Kurang Tepat']['eligible_cuti_tahunan']);
-        $this->assertTrue($rows['Agent Kurang Tepat']['eligible_req_off']);
+        $this->assertTrue($rows['Agent Kurang Tepat']['eligible_cuti_tahunan']);
+        $this->assertFalse($rows['Agent Kurang Tepat']['eligible_req_off']);
 
         $this->assertTrue($rows['Agent Sempurna']['eligible_cuti_attendance']);
         $this->assertTrue($rows['Agent Sempurna']['eligible_cuti_tahunan']);
         $this->assertTrue($rows['Agent Sempurna']['eligible_req_off']);
 
-        // 4. Pengajuan CUTI_TAHUNAN oleh Agent A & Agent B ditolak 422, tapi REQ_OFF tetap diizinkan 201
+        // 4. Pengajuan REQ_OFF oleh Agent A & Agent B ditolak 422, tapi CUTI_TAHUNAN tetap diizinkan 201
         $this->actingAs($agentA, 'sanctum')->postJson('/api/cuti/requests', [
             'nama'            => 'Agent Kurang Hadir',
-            'request_type'    => 'CUTI_TAHUNAN',
+            'request_type'    => 'REQ_OFF',
             'start_date'      => '2027-01-12',
             'end_date'        => '2027-01-12',
             'dates_requested' => ['2027-01-12'],
             'total_days'      => 1,
-            'alasan'          => 'Coba Cuti Tahunan saat kehadiran 95%',
+            'alasan'          => 'Coba REQ OFF saat kehadiran 95%',
         ])->assertStatus(422);
 
         $this->actingAs($agentB, 'sanctum')->postJson('/api/cuti/requests', [
             'nama'            => 'Agent Kurang Tepat',
-            'request_type'    => 'CUTI_TAHUNAN',
+            'request_type'    => 'REQ_OFF',
             'start_date'      => '2027-01-13',
             'end_date'        => '2027-01-13',
             'dates_requested' => ['2027-01-13'],
             'total_days'      => 1,
-            'alasan'          => 'Coba Cuti Tahunan saat ketepatan 98%',
+            'alasan'          => 'Coba REQ OFF saat ketepatan 98%',
         ])->assertStatus(422);
 
         $this->actingAs($agentA, 'sanctum')->postJson('/api/cuti/requests', [
             'nama'            => 'Agent Kurang Hadir',
-            'request_type'    => 'REQ_OFF',
+            'request_type'    => 'CUTI_TAHUNAN',
             'start_date'      => '2027-01-14',
             'end_date'        => '2027-01-14',
             'dates_requested' => ['2027-01-14'],
             'total_days'      => 1,
-            'alasan'          => 'Ambil REQ OFF meski kehadiran 95%',
+            'alasan'          => 'Ambil Cuti Tahunan meski kehadiran 95%',
         ])->assertStatus(201);
 
         $this->actingAs($agentC, 'sanctum')->postJson('/api/cuti/requests', [
             'nama'            => 'Agent Sempurna',
-            'request_type'    => 'CUTI_TAHUNAN',
+            'request_type'    => 'REQ_OFF',
             'start_date'      => '2027-01-15',
             'end_date'        => '2027-01-15',
             'dates_requested' => ['2027-01-15'],
             'total_days'      => 1,
-            'alasan'          => 'Ambil Cuti Tahunan dengan kehadiran 100%',
+            'alasan'          => 'Ambil REQ OFF dengan kehadiran 100%',
         ])->assertStatus(201);
 
-        // 5. DC koreksi manual ke 100% / 100% membuka kembali akses CUTI_TAHUNAN
+        // 5. DC koreksi manual ke 100% / 100% membuka kembali akses REQ_OFF
         $manualRes = $this->actingAs($dc, 'sanctum')
             ->postJson('/api/cuti/labul/manual', [
                 'tahun'   => 2026,
@@ -2997,27 +2997,27 @@ class CutiMonitoringTest extends TestCase
 
         $this->actingAs($agentA, 'sanctum')->postJson('/api/cuti/requests', [
             'nama'            => 'Agent Kurang Hadir',
-            'request_type'    => 'CUTI_TAHUNAN',
+            'request_type'    => 'REQ_OFF',
             'start_date'      => '2027-01-16',
             'end_date'        => '2027-01-16',
             'dates_requested' => ['2027-01-16'],
             'total_days'      => 1,
-            'alasan'          => 'Ambil Cuti Tahunan setelah koreksi DC 100%',
+            'alasan'          => 'Ambil REQ OFF setelah koreksi DC 100%',
         ])->assertStatus(201);
 
-        // 6. Hapus arsip manual Labul merekalkulasi dari arsip CSV sebelumnya (Agent B kembali terblokir Cuti Tahunan)
+        // 6. Hapus arsip manual Labul merekalkulasi dari arsip CSV sebelumnya (Agent B kembali terblokir REQ_OFF)
         $this->actingAs($dc, 'sanctum')
             ->deleteJson("/api/cuti/labul/{$manualLabulId}")
             ->assertStatus(200);
 
         $this->actingAs($agentB, 'sanctum')->postJson('/api/cuti/requests', [
             'nama'            => 'Agent Kurang Tepat',
-            'request_type'    => 'CUTI_TAHUNAN',
+            'request_type'    => 'REQ_OFF',
             'start_date'      => '2027-01-18',
             'end_date'        => '2027-01-18',
             'dates_requested' => ['2027-01-18'],
             'total_days'      => 1,
-            'alasan'          => 'Coba Cuti Tahunan lagi setelah arsip manual dihapus',
+            'alasan'          => 'Coba REQ OFF lagi setelah arsip manual dihapus',
         ])->assertStatus(422);
     }
 
@@ -3225,10 +3225,10 @@ class CutiMonitoringTest extends TestCase
             );
             $this->assertSame(hash_file('sha256', $tmpXlsx), hash_file('sha256', $labulFileRes->getFile()->getPathname()));
 
-            // Fauzi (Tanpa Cuti 100% meski Dengan Cuti 90.91%) bisa mengajukan CUTI_TAHUNAN; Ery (95.45%) terblokir
+            // Fauzi (Tanpa Cuti 100% meski Dengan Cuti 90.91%) bisa mengajukan REQ_OFF; Ery (95.45%) terblokir REQ_OFF tapi tetap boleh CUTI_TAHUNAN
             $fauziReqRes = $this->actingAs($fauzi, 'sanctum')->postJson('/api/cuti/requests', [
                 'nama'            => 'FAUZI',
-                'request_type'    => 'CUTI_TAHUNAN',
+                'request_type'    => 'REQ_OFF',
                 'start_date'      => '2027-01-15',
                 'end_date'        => '2027-01-15',
                 'dates_requested' => ['2027-01-15'],
@@ -3239,13 +3239,23 @@ class CutiMonitoringTest extends TestCase
 
             $this->actingAs($ery, 'sanctum')->postJson('/api/cuti/requests', [
                 'nama'            => 'ERY',
+                'request_type'    => 'REQ_OFF',
+                'start_date'      => '2027-01-16',
+                'end_date'        => '2027-01-16',
+                'dates_requested' => ['2027-01-16'],
+                'total_days'      => 1,
+                'alasan'          => 'Harus ditolak REQ OFF karena Tanpa Cuti 95.45%',
+            ])->assertStatus(422);
+
+            $this->actingAs($ery, 'sanctum')->postJson('/api/cuti/requests', [
+                'nama'            => 'ERY',
                 'request_type'    => 'CUTI_TAHUNAN',
                 'start_date'      => '2027-01-16',
                 'end_date'        => '2027-01-16',
                 'dates_requested' => ['2027-01-16'],
                 'total_days'      => 1,
-                'alasan'          => 'Harus ditolak karena Tanpa Cuti 95.45%',
-            ])->assertStatus(422);
+                'alasan'          => 'Cuti tahunan tetap boleh saat Tanpa Cuti 95.45%',
+            ])->assertStatus(201);
 
             // Rekap target Jan 2027 harus menandai acuan Labul November 2026
             $this->actingAs($fauzi, 'sanctum')
@@ -3297,12 +3307,12 @@ class CutiMonitoringTest extends TestCase
 
             $this->actingAs($ery, 'sanctum')->postJson('/api/cuti/requests', [
                 'nama'            => 'ERY',
-                'request_type'    => 'CUTI_TAHUNAN',
+                'request_type'    => 'REQ_OFF',
                 'start_date'      => '2027-01-18',
                 'end_date'        => '2027-01-18',
                 'dates_requested' => ['2027-01-18'],
                 'total_days'      => 1,
-                'alasan'          => 'Masih terblokir oleh Labul Nov 2026 meski Feb 2027 sudah 100%',
+                'alasan'          => 'Masih terblokir REQ OFF oleh Labul Nov 2026 meski Feb 2027 sudah 100%',
             ])->assertStatus(422);
 
             // Reader pure-PHP native (tanpa PhpSpreadsheet) harus mengekstrak merges, percent_cols, formulas & circular formulas secara setara

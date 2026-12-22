@@ -689,10 +689,11 @@ class CutiController extends Controller
                     'hak_cuti'               => 0,
                     'cuti_diambil'           => 0,
                     'sisa_cuti'              => 0,
-                    'eligible_cuti'            => false,
-                    'eligible_cuti_attendance' => false,
-                    'eligible_cuti_tahunan'    => false,
-                    'eligible_req_off'         => false,
+                    'eligible_cuti'               => false,
+                    'eligible_cuti_attendance'    => false,
+                    'eligible_req_off_attendance' => false,
+                    'eligible_cuti_tahunan'       => false,
+                    'eligible_req_off'            => false,
                     'is_resigned'            => $resMeta['is_resigned'],
                     'eliminated_now'         => $resMeta['eliminated_now'],
                     'resign_category'        => $resMeta['resign_category'],
@@ -1199,13 +1200,13 @@ class CutiController extends Controller
                 $effectiveLate = (int)($kuota->total_late_minutes ?? 0);
             }
 
-            if ($reqType === 'CUTI_TAHUNAN' && ($effectiveKhd < 100.0 || $effectiveKtp < 100.0)) {
+            if ($reqType === 'REQ_OFF' && ($effectiveKhd < 100.0 || $effectiveKtp < 100.0)) {
                 $refMonthName = $latestLabul
                     ? (LabulImportService::MONTH_NAMES_ID[(int)$latestLabul->bulan] ?? (string)$latestLabul->bulan)
                     : null;
                 $refPeriodText = ($latestLabul && $refMonthName) ? " pada Labul {$refMonthName} {$latestLabul->tahun}" : '';
                 return response()->json([
-                    'message' => "Pengajuan Cuti Tahunan untuk {$kuota->nama} tidak dapat diproses karena Kehadiran ({$effectiveKhd}%) dan Ketepatan Hadir ({$effectiveKtp}%){$refPeriodText} harus 100%. Anda hanya dapat mengajukan Request OFF.",
+                    'message' => "Pengajuan Request OFF untuk {$kuota->nama} tidak dapat diproses karena Kehadiran ({$effectiveKhd}%) dan Ketepatan Hadir ({$effectiveKtp}%){$refPeriodText} harus 100%. Anda hanya dapat mengajukan Cuti Tahunan.",
                 ], 422);
             }
 

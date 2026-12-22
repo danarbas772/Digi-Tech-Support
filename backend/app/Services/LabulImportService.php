@@ -358,7 +358,7 @@ class LabulImportService
                     'ket_sakit_ctd'                 => $ketSakitCtd,
                     'daily_shifts'                  => $dailyShifts,
                     'eligible_cuti_attendance'      => $eligibleCuti,
-                    'eligible_req_off'              => true,
+                    'eligible_req_off'              => $eligibleCuti,
                 ];
 
                 if ($matchedUser === null) {
@@ -736,7 +736,7 @@ class LabulImportService
                 $ktp / 100.0,
                 (int)$e->total_late_minutes,
                 $e->catatan ?: '-',
-                $eligible ? 'Boleh Cuti (100%)' : 'Hanya Req OFF (<100%)',
+                $eligible ? 'Boleh Req OFF (100%)' : 'Hanya Cuti / No Req OFF (<100%)',
             ];
         }
 

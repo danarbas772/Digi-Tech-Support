@@ -717,11 +717,12 @@ const isReqNakerAttendanceFull = computed(() => {
 });
 
 const isReqNakerEligibleForCutiTahunan = computed(() => {
-  return isReqNakerEligibleForCuti.value && isReqNakerAttendanceFull.value;
+  return isReqNakerEligibleForCuti.value;
 });
 
 const isReqNakerEligibleForReqOff = computed(() => {
-  return isReqNakerEligibleForCuti.value || Boolean(cutiRules.value.allow_req_off_below_tenure);
+  return (isReqNakerEligibleForCuti.value || Boolean(cutiRules.value.allow_req_off_below_tenure))
+    && isReqNakerAttendanceFull.value;
 });
 
 const selectedCtdNakerStats = computed(() => {
@@ -1283,7 +1284,8 @@ watch(
         }
       });
     }
-  }
+  },
+  { immediate: true }
 );
 
 // ─── METHODS: FORM PENGAJUAN CUTI & REQ OFF ───────────────────────
@@ -1453,7 +1455,10 @@ async function submitCutiRequest() {
     const { data } = await api.post('/cuti/requests', payload);
     successMsg.value = data.message || 'Permohonan berhasil dikirim ke antrean validasi Desk Control.';
     reqForm.value.alasan = '';
-    reqForm.value.items = [createRequestItem('REQ_OFF')];
+    const defaultNextType = isReqNakerEligibleForReqOff.value
+      ? 'REQ_OFF'
+      : (isReqNakerEligibleForCutiTahunan.value ? 'CUTI_TAHUNAN' : 'REQ_OFF');
+    reqForm.value.items = [createRequestItem(defaultNextType)];
 
     // Arahkan filter matriks ke bulan pengajuan agar pengajuan langsung terlihat
     const refDateStr = firstSubmittedDate.trim();
@@ -4410,14 +4415,14 @@ onUnmounted(() => {
             <strong>Parameter Kehadiran / Ketepatan Hadir belum 100%</strong>
             <span>
               (Kehadiran {{ activeKehadiranPct }}% &bull; Ketepatan {{ activeKetepatanPct }}% &bull; {{ activeLabulPeriodLabel }}) &mdash;
-              tidak dapat mengambil <strong>Cuti Tahunan</strong>, hanya dapat mengajukan <strong>Request OFF</strong>.
+              tidak dapat mengajukan <strong>Request OFF</strong>, hanya dapat mengambil <strong>Cuti Tahunan</strong><template v-if="!isReqNakerEligibleForCuti"> (syarat masa kerja {{ cutiRules.min_tenure_months }} bulan tetap berlaku)</template>.
             </span>
           </div>
 
           <div v-if="!isReqNakerEligibleForCuti" class="rule-ineligible-alert span-2">
             <strong>Belum memenuhi masa kerja {{ cutiRules.min_tenure_months }} bulan</strong> —
             <span>
-              {{ cutiRules.allow_req_off_below_tenure ? 'hanya dapat mengajukan Request OFF.' : 'pengajuan dikunci oleh Desk Control.' }}
+              {{ (cutiRules.allow_req_off_below_tenure && isReqNakerAttendanceFull) ? 'hanya dapat mengajukan Request OFF.' : 'pengajuan dikunci oleh Desk Control.' }}
             </span>
           </div>
 
@@ -4459,7 +4464,7 @@ onUnmounted(() => {
                         :value="opt.value"
                         :disabled="isTypeOptionDisabled(opt.value, item)"
                       >
-                        {{ opt.label }}<template v-if="opt.value === 'CUTI_TAHUNAN' && isReqNakerEligibleForCuti && !isReqNakerAttendanceFull"> (Butuh 100% Hadir &amp; Tepat)</template><template v-else-if="opt.requiresTenure && !isReqNakerEligibleForCuti"> (Min. {{ cutiRules.min_tenure_months }} Bln)</template><template v-else-if="opt.value === 'REQ_OFF' && !isReqNakerEligibleForReqOff"> (Min. {{ cutiRules.min_tenure_months }} Bln)</template><template v-else-if="isTypeUsedElsewhere(opt.value, item)"> (Sudah dipilih)</template>
+                        {{ opt.label }}<template v-if="opt.value === 'REQ_OFF' && !isReqNakerAttendanceFull"> (Butuh 100% Hadir &amp; Tepat)</template><template v-else-if="opt.requiresTenure && !isReqNakerEligibleForCuti"> (Min. {{ cutiRules.min_tenure_months }} Bln)</template><template v-else-if="opt.value === 'REQ_OFF' && !isReqNakerEligibleForReqOff"> (Min. {{ cutiRules.min_tenure_months }} Bln)</template><template v-else-if="isTypeUsedElsewhere(opt.value, item)"> (Sudah dipilih)</template>
                       </option>
                     </select>
                   </div>

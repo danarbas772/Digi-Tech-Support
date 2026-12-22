@@ -1050,7 +1050,7 @@ class CutiRuleService
         }
 
         $eligibleAttendance = ($khdPct >= 100.0 && $ktpPct >= 100.0);
-        $eligibleReqOff = ($eval['eligible'] || (bool)$rules['allow_req_off_below_tenure']);
+        $eligibleReqOff = (($eval['eligible'] || (bool)$rules['allow_req_off_below_tenure']) && $eligibleAttendance);
 
         $arr['kehadiran_pct'] = $khdPct;
         $arr['ketepatan_hadir_pct'] = $ktpPct;
@@ -1061,15 +1061,16 @@ class CutiRuleService
         $arr['labul_period_label'] = $labulPeriodLabel;
         $arr['labul_site'] = $periodLabulEntry?->site;
         $arr['eligible_cuti_attendance'] = $eligibleAttendance;
-        $arr['eligible_cuti_tahunan'] = ($eval['eligible'] && $eligibleAttendance);
+        $arr['eligible_req_off_attendance'] = $eligibleAttendance;
+        $arr['eligible_cuti_tahunan'] = $eval['eligible'];
         $arr['eligible_req_off'] = $eligibleReqOff;
         $periodSuffix = $labulPeriodLabel ? " pada Labul {$labulPeriodLabel}" : '';
-        $arr['cuti_attendance_ineligible_reason'] = $eligibleAttendance
+        $attendanceReason = $eligibleAttendance
             ? null
-            : "Kehadiran ({$khdPct}%) & Ketepatan Hadir ({$ktpPct}%){$periodSuffix} belum 100% — tidak dapat mengambil Cuti Tahunan, hanya dapat mengajukan Request OFF.";
-        $arr['req_off_ineligible_reason'] = $eligibleReqOff
-            ? null
-            : "Masa kerja belum memenuhi syarat minimal ({$eval['reason']}).";
+            : "Kehadiran ({$khdPct}%) & Ketepatan Hadir ({$ktpPct}%){$periodSuffix} belum 100% — tidak dapat mengajukan Request OFF, hanya dapat mengambil Cuti Tahunan.";
+        $arr['cuti_attendance_ineligible_reason'] = $attendanceReason;
+        $arr['req_off_ineligible_reason'] = $attendanceReason
+            ?? ($eligibleReqOff ? null : "Masa kerja belum memenuhi syarat minimal ({$eval['reason']}).");
 
         $resYear = $kuota->resigned_year ?: $user?->resigned_year;
         $resMonth = $kuota->resigned_month ?: $user?->resigned_month;

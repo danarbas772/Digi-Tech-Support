@@ -383,7 +383,7 @@ const hasMatrixMetrics = computed(() => {
 
         <div class="lwp-kpi is-green" @click="filterEligibility = 'eligible'">
           <div class="kpi-row-top">
-            <span class="kpi-lbl">Boleh Cuti (100%)</span>
+            <span class="kpi-lbl">Boleh Req OFF (100%)</span>
             <strong class="kpi-val">{{ nakerStats.eligible_cuti_count }}</strong>
           </div>
           <small class="kpi-sub">100% hadir &amp; tepat</small>
@@ -391,7 +391,7 @@ const hasMatrixMetrics = computed(() => {
 
         <div class="lwp-kpi is-red" @click="filterEligibility = 'blocked'">
           <div class="kpi-row-top">
-            <span class="kpi-lbl">Terblokir (&lt;100%)</span>
+            <span class="kpi-lbl">Tidak Bisa Req OFF (&lt;100%)</span>
             <strong class="kpi-val">{{ nakerStats.blocked_cuti_count }}</strong>
           </div>
           <small class="kpi-sub">Khd: {{ nakerStats.kehadiran_tanpa_cuti_below_100 }} &bull; Tpt: {{ nakerStats.ketepatan_hadir_below_100 }}</small>
@@ -421,8 +421,8 @@ const hasMatrixMetrics = computed(() => {
         </select>
         <select v-model="filterEligibility" class="lwp-select">
           <option value="all">Semua Status ({{ entries.length }})</option>
-          <option value="blocked">⛔ Terblokir Cuti (&lt; 100%) ({{ nakerStats.blocked_cuti_count }})</option>
-          <option value="eligible">✓ Boleh Cuti (100%) ({{ nakerStats.eligible_cuti_count }})</option>
+          <option value="blocked">⛔ Tidak Bisa Req OFF (&lt; 100%) ({{ nakerStats.blocked_cuti_count }})</option>
+          <option value="eligible">✓ Boleh Req OFF (100%) ({{ nakerStats.eligible_cuti_count }})</option>
         </select>
         <span class="lwp-count-info">Menampilkan <strong>{{ filteredEntries.length }}</strong> naker</span>
       </div>
@@ -450,7 +450,7 @@ const hasMatrixMetrics = computed(() => {
               <th v-if="hasMatrixMetrics">% Khd (Incl Cuti)</th>
               <th>% Ketepatan Hadir</th>
               <th>Keterangan Telat / Sakit / CTD</th>
-              <th>Syarat Cuti Tahunan</th>
+              <th>Syarat Request OFF</th>
             </tr>
           </thead>
           <tbody>
@@ -493,8 +493,8 @@ const hasMatrixMetrics = computed(() => {
               </td>
               <td class="td-left td-note" :title="row.catatan || ''">{{ row.catatan || '-' }}</td>
               <td>
-                <span v-if="isRowEligibleCuti(row)" class="status-pill is-ok">✓ Boleh Cuti + REQ OFF</span>
-                <span v-else class="status-pill is-blocked">⛔ Hanya Request OFF</span>
+                <span v-if="isRowEligibleCuti(row)" class="status-pill is-ok">✓ Boleh Req OFF + Cuti</span>
+                <span v-else class="status-pill is-blocked">⛔ Hanya Cuti (No Req OFF)</span>
               </td>
             </tr>
           </tbody>
@@ -564,8 +564,8 @@ const hasMatrixMetrics = computed(() => {
               <th>No</th>
               <th>Layanan / Jabatan</th>
               <th>Total Naker</th>
-              <th>Boleh Cuti (100%)</th>
-              <th>Terblokir Cuti (&lt;100%)</th>
+              <th>Boleh Req OFF (100%)</th>
+              <th>Tidak Bisa Req OFF (&lt;100%)</th>
               <th>Rata-rata Kehadiran</th>
               <th>Rata-rata Ketepatan</th>
             </tr>

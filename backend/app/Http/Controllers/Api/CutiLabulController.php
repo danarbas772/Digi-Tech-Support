@@ -91,7 +91,7 @@ class CutiLabulController extends Controller
                 'ketepatan_hadir_pct'      => $ktp,
                 'total_late_minutes'       => (int)($k->total_late_minutes ?? 0),
                 'eligible_cuti_attendance' => $eligibleAttendance,
-                'eligible_req_off'         => true,
+                'eligible_req_off'         => $eligibleAttendance,
             ];
         })->values();
 
@@ -184,7 +184,7 @@ class CutiLabulController extends Controller
                 'ket_sakit_ctd'                 => $e->ket_sakit_ctd,
                 'daily_shifts'                  => $e->daily_shifts ?? [],
                 'eligible_cuti_attendance'      => $eligibleAttendance,
-                'eligible_req_off'              => true,
+                'eligible_req_off'              => $eligibleAttendance,
             ];
         })->values();
 
