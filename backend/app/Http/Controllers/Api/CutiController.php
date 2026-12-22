@@ -11,11 +11,15 @@ use App\Models\CutiRequest;
 use App\Models\User;
 use App\Services\CutiRuleService;
 use App\Services\FinalScheduleImportService;
+use App\Services\ImageCompressionService;
 use App\Services\LabulImportService;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+use Laravel\Sanctum\PersonalAccessToken;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 class CutiController extends Controller
 {
@@ -27,8 +31,56 @@ class CutiController extends Controller
     public function __construct(
         private CutiRuleService $ruleService,
         private FinalScheduleImportService $finalScheduleImportService,
-        private LabulImportService $labulService
+        private LabulImportService $labulService,
+        private ImageCompressionService $imageCompressionService
     ) {
+    }
+
+    private function isRequestOwnedByUser(CutiRequest $cutiRequest, User $user): bool
+    {
+        if ($cutiRequest->user_id && (int)$cutiRequest->user_id === (int)$user->id) {
+            return true;
+        }
+        $normUser = $this->normalizeName($user->name);
+        return $normUser !== '' && $normUser === $this->normalizeName($cutiRequest->nama);
+    }
+
+    private function applyRequestTypeFilter($query, ?string $rawType): void
+    {
+        $filterType = strtoupper(trim((string)$rawType));
+        if ($filterType === '') {
+            return;
+        }
+        if ($filterType === 'CTSK') {
+            $query->whereIn('request_type', self::CTSK_TYPES);
+        } elseif ($filterType === 'CUTI_ALL') {
+            $query->whereIn('request_type', self::QUOTA_CUTI_TYPES);
+        } elseif ($filterType === 'CUTI_EVIDENCE') {
+            $query->whereIn('request_type', ['CUTI_TAHUNAN', 'CTSK_MELAHIRKAN', 'CTSK_MENIKAH', 'CTD']);
+        } elseif (str_contains($filterType, ',')) {
+            $types = array_values(array_filter(array_map('trim', explode(',', $filterType))));
+            if (!empty($types)) {
+                $query->whereIn('request_type', $types);
+            }
+        } else {
+            $query->where('request_type', $filterType);
+        }
+    }
+
+    private function applyPeriodScopeFilter($query, ?int $tahun, ?int $bulan): void
+    {
+        if (!$tahun || $tahun < 2020 || $tahun > 2050) {
+            return;
+        }
+        if ($bulan && $bulan >= 1 && $bulan <= 12) {
+            $pStart = sprintf('%04d-%02d-01', $tahun, $bulan);
+            $pEnd = Carbon::createFromDate($tahun, $bulan, 1)->endOfMonth()->format('Y-m-d');
+        } else {
+            $pStart = sprintf('%04d-01-01', $tahun);
+            $pEnd = sprintf('%04d-12-31', $tahun);
+        }
+        $query->whereDate('start_date', '<=', $pEnd)
+              ->whereDate('end_date', '>=', $pStart);
     }
 
     private function isQuotaCutiType(?string $requestType): bool
@@ -860,12 +912,24 @@ class CutiController extends Controller
             }
         }
 
+        $filterTahun = $request->filled('tahun') ? (int)$request->input('tahun') : null;
+        $filterBulan = $request->filled('bulan') ? (int)$request->input('bulan') : null;
+        if ($filterTahun) {
+            $this->applyPeriodScopeFilter($query, $filterTahun, $filterBulan);
+        }
+
         if ($request->filled('request_type')) {
-            $filterType = (string)$request->input('request_type');
-            if ($filterType === 'CTSK') {
-                $query->whereIn('request_type', self::CTSK_TYPES);
-            } else {
-                $query->where('request_type', $filterType);
+            $this->applyRequestTypeFilter($query, (string)$request->input('request_type'));
+        }
+
+        if ($request->filled('has_evidence')) {
+            $evFlag = strtolower(trim((string)$request->input('has_evidence')));
+            if (in_array($evFlag, ['1', 'true', 'yes', 'only'], true)) {
+                $query->whereNotNull('evidence_path')->where('evidence_path', '!=', '');
+            } elseif (in_array($evFlag, ['0', 'false', 'no', 'none'], true)) {
+                $query->where(function ($b) {
+                    $b->whereNull('evidence_path')->orWhere('evidence_path', '');
+                });
             }
         }
 
@@ -878,7 +942,8 @@ class CutiController extends Controller
             $query->where(function ($b) use ($q) {
                 $b->where('nama', 'LIKE', "%{$q}%")
                   ->orWhere('layanan', 'LIKE', "%{$q}%")
-                  ->orWhere('alasan', 'LIKE', "%{$q}%");
+                  ->orWhere('alasan', 'LIKE', "%{$q}%")
+                  ->orWhere('evidence_original_name', 'LIKE', "%{$q}%");
             });
         }
 
@@ -890,14 +955,16 @@ class CutiController extends Controller
         // Status counts for badge counters (mengikuti filter CTD atau non-CTD agar badge akurat)
         $countsQuery = CutiRequest::query();
         $filterType = strtoupper(trim((string)$request->input('request_type', '')));
-        if ($filterType === 'CTD') {
-            $countsQuery->where('request_type', 'CTD');
-        } elseif ($filterType === 'CTSK') {
-            $countsQuery->whereIn('request_type', self::CTSK_TYPES);
-        } elseif ($filterType !== '') {
-            $countsQuery->where('request_type', $filterType);
+        if ($filterType !== '') {
+            $this->applyRequestTypeFilter($countsQuery, $filterType);
         } elseif ($excludeCtd) {
             $countsQuery->where('request_type', '!=', 'CTD');
+        }
+        if ($filterTahun) {
+            $this->applyPeriodScopeFilter($countsQuery, $filterTahun, $filterBulan);
+            if ($request->filled('layanan')) {
+                $countsQuery->where('layanan', $request->input('layanan'));
+            }
         }
         if (!$isManager || $mineOnly) {
             $countsQuery->where(function ($q) use ($user, $norm) {
@@ -928,13 +995,15 @@ class CutiController extends Controller
             'per_page'          => $requests->perPage(),
             'ctd_pending_count' => $ctdPendingCount,
             'counts'            => [
-                'pending'         => $allReqs->where('status', 'PENDING')->count(),
-                'approved_sesuai' => $allReqs->where('status', 'APPROVED_SESUAI')->count(),
-                'approved_switch' => $allReqs->where('status', 'APPROVED_SWITCH')->count(),
-                'approved_total'  => $allReqs->whereIn('status', ['APPROVED_SESUAI', 'APPROVED_SWITCH'])->count(),
-                'rejected'        => $allReqs->where('status', 'REJECTED')->count(),
-                'cancelled'       => $allReqs->where('status', 'CANCELLED')->count(),
-                'all'             => $allReqs->count(),
+                'pending'          => $allReqs->where('status', 'PENDING')->count(),
+                'approved_sesuai'  => $allReqs->where('status', 'APPROVED_SESUAI')->count(),
+                'approved_switch'  => $allReqs->where('status', 'APPROVED_SWITCH')->count(),
+                'approved_total'   => $allReqs->whereIn('status', ['APPROVED_SESUAI', 'APPROVED_SWITCH'])->count(),
+                'rejected'         => $allReqs->where('status', 'REJECTED')->count(),
+                'cancelled'        => $allReqs->where('status', 'CANCELLED')->count(),
+                'with_evidence'    => $allReqs->filter(fn ($r) => !empty($r->evidence_path))->count(),
+                'without_evidence' => $allReqs->filter(fn ($r) => empty($r->evidence_path))->count(),
+                'all'              => $allReqs->count(),
             ],
         ]);
     }
@@ -958,6 +1027,7 @@ class CutiController extends Controller
                 'items.*.dates_requested'      => ['nullable', 'array', 'max:120'],
                 'items.*.dates_requested.*'    => ['date_format:Y-m-d'],
                 'items.*.total_days'           => ['required', 'integer', 'min:1'],
+                'items.*.evidence'             => ['nullable', 'file', 'mimes:pdf,jpg,jpeg,png,webp', 'max:15360'],
             ]);
             $rawItems = $request->input('items');
         } else {
@@ -971,6 +1041,7 @@ class CutiController extends Controller
                 'dates_requested.*' => ['date_format:Y-m-d'],
                 'total_days'        => ['required', 'integer', 'min:1'],
                 'alasan'            => ['required', 'string', 'max:1000'],
+                'evidence'          => ['nullable', 'file', 'mimes:pdf,jpg,jpeg,png,webp', 'max:15360'],
             ]);
             $rawItems = [[
                 'request_type'    => $request->input('request_type'),
@@ -1020,7 +1091,7 @@ class CutiController extends Controller
         $evalCacheByYear = [];
         $pendingDaysCacheByYear = [];
 
-        foreach ($rawItems as $rawItem) {
+        foreach ($rawItems as $idx => $rawItem) {
             $reqType = (string)$rawItem['request_type'];
             $typeLabel = $this->getRequestTypeLabelId($reqType);
 
@@ -1286,6 +1357,10 @@ class CutiController extends Controller
                 }
             }
 
+            $uploadedEvidence = $isBatchItems
+                ? $request->file("items.{$idx}.evidence")
+                : $request->file('evidence');
+
             $preparedItems[] = [
                 'kuota'               => $kuota,
                 'request_type'        => $reqType,
@@ -1296,32 +1371,54 @@ class CutiController extends Controller
                 'kehadiran_pct'       => $effectiveKhd,
                 'ketepatan_hadir_pct' => $effectiveKtp,
                 'late_minutes'        => $effectiveLate,
+                'evidence_file'       => $uploadedEvidence,
+                'evidence_dir'        => "cuti-evidence/{$targetYear}/" . sprintf('%02d', $checkMonth),
             ];
         }
 
-        $createdRequests = DB::transaction(function () use ($preparedItems, $targetUser, $currentUser, $layananInput, $request) {
-            $created = [];
-            foreach ($preparedItems as $item) {
-                $kuota = $item['kuota'];
-                $created[] = CutiRequest::create([
-                    'user_id'             => $targetUser?->id ?? $kuota->user_id ?? $currentUser->id,
-                    'nama'                => $kuota->nama,
-                    'layanan'             => $layananInput ?: $kuota->layanan,
-                    'request_type'        => $item['request_type'],
-                    'start_date'          => $item['start_date'],
-                    'end_date'            => $item['end_date'],
-                    'dates_requested'     => $item['dates'],
-                    'dates_approved'      => null,
-                    'total_days'          => $item['total_days'],
-                    'alasan'              => $request->input('alasan'),
-                    'kehadiran_pct'       => $item['kehadiran_pct'],
-                    'ketepatan_hadir_pct' => $item['ketepatan_hadir_pct'],
-                    'late_minutes'        => $item['late_minutes'],
-                    'status'              => 'PENDING',
-                ]);
+        $storedEvidencePaths = [];
+        try {
+            $createdRequests = DB::transaction(function () use ($preparedItems, $targetUser, $currentUser, $layananInput, $request, &$storedEvidencePaths) {
+                $created = [];
+                foreach ($preparedItems as $item) {
+                    $kuota = $item['kuota'];
+                    $evMeta = null;
+                    if ($item['evidence_file'] instanceof \Illuminate\Http\UploadedFile) {
+                        $evMeta = $this->imageCompressionService->storeEvidence($item['evidence_file'], $item['evidence_dir']);
+                        $storedEvidencePaths[] = $evMeta['path'];
+                    }
+
+                    $created[] = CutiRequest::create([
+                        'user_id'                     => $targetUser?->id ?? $kuota->user_id ?? $currentUser->id,
+                        'nama'                        => $kuota->nama,
+                        'layanan'                     => $layananInput ?: $kuota->layanan,
+                        'request_type'                => $item['request_type'],
+                        'start_date'                  => $item['start_date'],
+                        'end_date'                    => $item['end_date'],
+                        'dates_requested'             => $item['dates'],
+                        'dates_approved'              => null,
+                        'total_days'                  => $item['total_days'],
+                        'alasan'                      => $request->input('alasan'),
+                        'evidence_path'               => $evMeta['path'] ?? null,
+                        'evidence_original_name'      => $evMeta['original_name'] ?? null,
+                        'evidence_mime_type'          => $evMeta['mime_type'] ?? null,
+                        'evidence_size'               => $evMeta['size'] ?? null,
+                        'evidence_original_size'      => $evMeta['original_size'] ?? null,
+                        'evidence_compression_engine' => $evMeta['engine'] ?? null,
+                        'kehadiran_pct'               => $item['kehadiran_pct'],
+                        'ketepatan_hadir_pct'         => $item['ketepatan_hadir_pct'],
+                        'late_minutes'                => $item['late_minutes'],
+                        'status'                      => 'PENDING',
+                    ]);
+                }
+                return $created;
+            });
+        } catch (\Throwable $e) {
+            foreach ($storedEvidencePaths as $p) {
+                Storage::disk('public')->delete($p);
             }
-            return $created;
-        });
+            throw $e;
+        }
 
         $count = count($createdRequests);
         return response()->json([
@@ -1670,10 +1767,11 @@ class CutiController extends Controller
         $isManager = $this->isCutiManager($currentUser);
 
         $request->validate([
-            'nama'    => [$isManager ? 'required' : 'nullable', 'string', 'max:255'],
-            'tanggal' => ['required', 'date'],
-            'alasan'  => ['required', 'string', 'max:500'],
-            'layanan' => ['nullable', 'string', 'max:255'],
+            'nama'     => [$isManager ? 'required' : 'nullable', 'string', 'max:255'],
+            'tanggal'  => ['required', 'date'],
+            'alasan'   => ['required', 'string', 'max:500'],
+            'layanan'  => ['nullable', 'string', 'max:255'],
+            'evidence' => ['nullable', 'file', 'mimes:pdf,jpg,jpeg,png,webp', 'max:15360'],
         ]);
 
         $namaInput = trim((string)$request->input('nama', ''));
@@ -1712,6 +1810,7 @@ class CutiController extends Controller
             }
         }
 
+        $storedCtdEvidencePath = null;
         DB::beginTransaction();
         try {
             $hintUser = $isManager ? null : $currentUser;
@@ -1775,26 +1874,41 @@ class CutiController extends Controller
             $effectiveKtp = round((float)($latestLabul?->ketepatan_hadir_pct ?? $kuota->ketepatan_hadir_pct ?? 100.0), 2);
             $effectiveLate = (int)($latestLabul?->total_late_minutes ?? $kuota->total_late_minutes ?? 0);
 
+            $ctdEvMeta = null;
+            if ($request->hasFile('evidence')) {
+                $ctdEvMeta = $this->imageCompressionService->storeEvidence(
+                    $request->file('evidence'),
+                    "cuti-evidence/{$targetYear}/" . $tanggalCarbon->format('m')
+                );
+                $storedCtdEvidencePath = $ctdEvMeta['path'];
+            }
+
             if (!$isManager) {
                 $createdReq = CutiRequest::create([
-                    'user_id'             => $kuota->user_id ?: $currentUser->id,
-                    'nama'                => $kuota->nama,
-                    'layanan'             => $kuota->layanan,
-                    'request_type'        => 'CTD',
-                    'start_date'          => $tanggal,
-                    'end_date'            => $tanggal,
-                    'dates_requested'     => [$tanggal],
-                    'dates_approved'      => null,
-                    'total_days'          => 1,
-                    'alasan'              => "[CTD - CUTI MENDADAK] " . $alasan,
-                    'kehadiran_pct'       => $effectiveKhd,
-                    'ketepatan_hadir_pct' => $effectiveKtp,
-                    'late_minutes'        => $effectiveLate,
-                    'status'              => 'PENDING',
-                    'switch_notes'        => null,
-                    'company_notes'       => null,
-                    'approved_by'         => null,
-                    'approved_at'         => null,
+                    'user_id'                     => $kuota->user_id ?: $currentUser->id,
+                    'nama'                        => $kuota->nama,
+                    'layanan'                     => $kuota->layanan,
+                    'request_type'                => 'CTD',
+                    'start_date'                  => $tanggal,
+                    'end_date'                    => $tanggal,
+                    'dates_requested'             => [$tanggal],
+                    'dates_approved'              => null,
+                    'total_days'                  => 1,
+                    'alasan'                      => "[CTD - CUTI MENDADAK] " . $alasan,
+                    'evidence_path'               => $ctdEvMeta['path'] ?? null,
+                    'evidence_original_name'      => $ctdEvMeta['original_name'] ?? null,
+                    'evidence_mime_type'          => $ctdEvMeta['mime_type'] ?? null,
+                    'evidence_size'               => $ctdEvMeta['size'] ?? null,
+                    'evidence_original_size'      => $ctdEvMeta['original_size'] ?? null,
+                    'evidence_compression_engine' => $ctdEvMeta['engine'] ?? null,
+                    'kehadiran_pct'               => $effectiveKhd,
+                    'ketepatan_hadir_pct'         => $effectiveKtp,
+                    'late_minutes'                => $effectiveLate,
+                    'status'                      => 'PENDING',
+                    'switch_notes'                => null,
+                    'company_notes'               => null,
+                    'approved_by'                 => null,
+                    'approved_at'                 => null,
                 ]);
 
                 DB::commit();
@@ -1820,31 +1934,40 @@ class CutiController extends Controller
 
             // Catat audit CTD ke cuti_requests (insidental hari-H, bukan untuk Jadwal Matriks & Request)
             $createdReq = CutiRequest::create([
-                'user_id'             => $kuota->user_id ?: $currentUser->id,
-                'nama'                => $kuota->nama,
-                'layanan'             => $kuota->layanan,
-                'request_type'        => 'CTD',
-                'start_date'          => $tanggal,
-                'end_date'            => $tanggal,
-                'dates_requested'     => [$tanggal],
-                'dates_approved'      => [$tanggal],
-                'total_days'          => 1,
-                'alasan'              => "[CTD - CUTI MENDADAK] " . $alasan,
-                'kehadiran_pct'       => $effectiveKhd,
-                'ketepatan_hadir_pct' => $effectiveKtp,
-                'late_minutes'        => $effectiveLate,
-                'status'              => 'APPROVED_SESUAI',
-                'switch_notes'        => 'CTD insidental hari-H: memotong kuota tahunan & memperbarui Jadwal Bulanan.',
-                'company_notes'       => !empty($finalSync['updated'])
+                'user_id'                     => $kuota->user_id ?: $currentUser->id,
+                'nama'                        => $kuota->nama,
+                'layanan'                     => $kuota->layanan,
+                'request_type'                => 'CTD',
+                'start_date'                  => $tanggal,
+                'end_date'                    => $tanggal,
+                'dates_requested'             => [$tanggal],
+                'dates_approved'              => [$tanggal],
+                'total_days'                  => 1,
+                'alasan'                      => "[CTD - CUTI MENDADAK] " . $alasan,
+                'evidence_path'               => $ctdEvMeta['path'] ?? null,
+                'evidence_original_name'      => $ctdEvMeta['original_name'] ?? null,
+                'evidence_mime_type'          => $ctdEvMeta['mime_type'] ?? null,
+                'evidence_size'               => $ctdEvMeta['size'] ?? null,
+                'evidence_original_size'      => $ctdEvMeta['original_size'] ?? null,
+                'evidence_compression_engine' => $ctdEvMeta['engine'] ?? null,
+                'kehadiran_pct'               => $effectiveKhd,
+                'ketepatan_hadir_pct'         => $effectiveKtp,
+                'late_minutes'                => $effectiveLate,
+                'status'                      => 'APPROVED_SESUAI',
+                'switch_notes'                => 'CTD insidental hari-H: memotong kuota tahunan & memperbarui Jadwal Bulanan.',
+                'company_notes'               => !empty($finalSync['updated'])
                     ? '[FINAL_PREV_SHIFT:' . ($finalSync['previous_code'] ?? '') . ']'
                     : null,
-                'approved_by'         => $currentUser->id,
-                'approved_at'         => now(),
+                'approved_by'                 => $currentUser->id,
+                'approved_at'                 => now(),
             ]);
 
             DB::commit();
         } catch (\Throwable $e) {
             DB::rollBack();
+            if ($storedCtdEvidencePath) {
+                Storage::disk('public')->delete($storedCtdEvidencePath);
+            }
             return response()->json(['message' => 'Gagal mencatat CTD: ' . $e->getMessage()], 422);
         }
 
@@ -4404,6 +4527,50 @@ class CutiController extends Controller
             'message'       => $removedCount > 0
                 ? "Berhasil menghapus {$removedCount} log perubahan & mutasi. Data akun & layanan user aktif tetap utuh."
                 : 'Tidak ada log perubahan yang cocok untuk dihapus.',
+        ]);
+    }
+
+    /**
+     * Tampilkan atau unduh file evidence (PDF / Gambar hasil kompresi TinyIMG) milik permohonan cuti.
+     */
+    public function viewRequestEvidence(Request $request, CutiRequest $cutiRequest): BinaryFileResponse|JsonResponse
+    {
+        $user = $request->user() ?: auth('sanctum')->user();
+        if (!$user && $request->filled('token')) {
+            $token = PersonalAccessToken::findToken((string)$request->query('token'));
+            if ($token) {
+                $user = $token->tokenable;
+            }
+        }
+
+        if (!$user) {
+            return response()->json(['message' => 'Unauthenticated.'], 401);
+        }
+
+        if (!$this->isCutiManager($user) && !$this->isRequestOwnedByUser($cutiRequest, $user)) {
+            return response()->json(['message' => 'Anda tidak memiliki izin melihat evidence permohonan ini.'], 403);
+        }
+
+        if (!$cutiRequest->evidence_path || !Storage::disk('public')->exists($cutiRequest->evidence_path)) {
+            return response()->json(['message' => 'File evidence tidak ditemukan di server.'], 404);
+        }
+
+        $fullPath = Storage::disk('public')->path($cutiRequest->evidence_path);
+        $rawName = $cutiRequest->evidence_original_name ?: basename($cutiRequest->evidence_path);
+        $filename = str_replace(['"', "\r", "\n"], '', $rawName ?: 'evidence');
+        $mimeType = $cutiRequest->evidence_mime_type ?: (@mime_content_type($fullPath) ?: 'application/octet-stream');
+        $forceDownload = $request->boolean('download', false);
+        $isInline = !$forceDownload && (
+            $request->boolean('inline', false)
+            || strtolower((string)$mimeType) === 'application/pdf'
+            || str_starts_with(strtolower((string)$mimeType), 'image/')
+            || str_ends_with(strtolower($filename), '.pdf')
+        );
+
+        return response()->file($fullPath, [
+            'Content-Type'        => $mimeType,
+            'Content-Disposition' => ($isInline ? 'inline' : 'attachment') . '; filename="' . $filename . '"',
+            'Cache-Control'       => 'private, max-age=3600',
         ]);
     }
 }

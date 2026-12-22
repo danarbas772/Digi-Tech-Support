@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed, inject, onMounted, onUnmounted, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import api from '../services/api';
+import api, { API_BASE_URL } from '../services/api';
 import { useAuthStore } from '../stores/auth';
 import { useBmkgTime } from '../composables/useBmkgTime';
 import CutiSettingsRulesPanel from '../components/CutiSettingsRulesPanel.vue';
@@ -265,6 +265,11 @@ function createRequestItem(defaultType = 'REQ_OFF') {
     end_date: useRange ? defaultPeriodStart : '',
     date_slots: ['', ''],
     total_days: useRange ? 1 : 0,
+    evidence_file: null,
+    evidence_preview_url: '',
+    evidence_name: '',
+    evidence_size: 0,
+    evidence_kind: '',
   };
 }
 
@@ -293,6 +298,104 @@ function getDateSlotTitle(type, idx) {
 
 function isQuotaCutiType(type) {
   return QUOTA_CUTI_REQUEST_TYPES.includes(type);
+}
+
+function requiresEvidenceForType(type) {
+  return ['CUTI_TAHUNAN', 'CTSK_MENIKAH', 'CTSK_MELAHIRKAN'].includes(type);
+}
+
+function getEvidenceFieldLabel(type) {
+  if (type === 'CTSK_MENIKAH') return 'Evidence Surat / Buku Nikah (PDF / Gambar)';
+  if (type === 'CTSK_MELAHIRKAN') return 'Evidence Surat Dokter / Kelahiran (PDF / Gambar)';
+  if (type === 'CTD') return 'Evidence Pendukung CTD (PDF / Gambar)';
+  return 'Evidence Pendukung Cuti (PDF / Gambar)';
+}
+
+function formatFileBytes(bytes) {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return '0 B';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function clearItemEvidence(item) {
+  if (!item) return;
+  if (item.evidence_preview_url && String(item.evidence_preview_url).startsWith('blob:')) {
+    URL.revokeObjectURL(item.evidence_preview_url);
+  }
+  item.evidence_file = null;
+  item.evidence_preview_url = '';
+  item.evidence_name = '';
+  item.evidence_size = 0;
+  item.evidence_kind = '';
+}
+
+function parseSelectedEvidenceFile(file) {
+  if (!file) return null;
+  const maxBytes = 15 * 1024 * 1024;
+  const nameLower = String(file.name || '').toLowerCase();
+  const mimeLower = String(file.type || '').toLowerCase();
+  const isPdf = mimeLower === 'application/pdf' || nameLower.endsWith('.pdf');
+  const isImage = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'].includes(mimeLower)
+    || /\.(jpe?g|png|webp)$/i.test(nameLower);
+
+  if (!isPdf && !isImage) {
+    showPopupAlert(
+      'Format Evidence Tidak Didukung',
+      'Harap unggah file PDF atau gambar (JPG, JPEG, PNG, atau WEBP).',
+      'warning'
+    );
+    return null;
+  }
+  if (file.size > maxBytes) {
+    showPopupAlert(
+      'Ukuran File Terlalu Besar',
+      `Ukuran file maksimal 15 MB (file terpilih: ${formatFileBytes(file.size)}).`,
+      'warning'
+    );
+    return null;
+  }
+  return {
+    file,
+    name: file.name || (isPdf ? 'evidence.pdf' : 'evidence.jpg'),
+    size: file.size || 0,
+    kind: isPdf ? 'pdf' : 'image',
+    previewUrl: isImage ? URL.createObjectURL(file) : '',
+  };
+}
+
+function onItemEvidenceSelected(item, event) {
+  const inputEl = event?.target;
+  const file = inputEl?.files?.[0];
+  if (inputEl) inputEl.value = '';
+  const parsed = parseSelectedEvidenceFile(file);
+  if (!parsed) return;
+  clearItemEvidence(item);
+  item.evidence_file = parsed.file;
+  item.evidence_name = parsed.name;
+  item.evidence_size = parsed.size;
+  item.evidence_kind = parsed.kind;
+  item.evidence_preview_url = parsed.previewUrl;
+}
+
+function getRequestEvidenceUrl(reqId, download = false) {
+  if (!reqId) return '';
+  const params = new URLSearchParams();
+  if (auth.token) {
+    params.set('token', auth.token);
+  }
+  params.set(download ? 'download' : 'inline', '1');
+  return `${API_BASE_URL}/cuti/requests/${reqId}/evidence?${params.toString()}`;
+}
+
+function getCompressionBadgeText(req) {
+  if (!req || !req.has_evidence) return '';
+  if (req.evidence_kind === 'pdf') return 'PDF';
+  const engine = String(req.evidence_compression_engine || '');
+  const savings = Number(req.evidence_savings_pct || 0);
+  const label = engine === 'tinify' ? 'Tinify' : 'TinyIMG';
+  return savings > 0 ? `${label} -${savings}%` : label;
 }
 
 function getRequestTypeLabel(type, short = false) {
@@ -633,7 +736,17 @@ function onItemTypeChange(item) {
   const useRange = isCtskType(item.request_type);
   item.date_mode = useRange ? 'range' : 'specific';
 
-  if (useRange) {
+  if (!useRange) {
+    if (!requiresEvidenceForType(item.request_type)) {
+      clearItemEvidence(item);
+    }
+    const pStart = submissionPeriod.value.start_date;
+    const pEnd = submissionPeriod.value.end_date;
+    item.date_slots = [0, 1].map((idx) => {
+      const val = item.date_slots?.[idx] || '';
+      return val && val >= pStart && val <= pEnd ? val : '';
+    });
+  } else {
     const pStart = submissionPeriod.value.start_date;
     if (!item.start_date) item.start_date = pStart;
     if (!item.end_date || item.end_date < item.start_date) {
@@ -643,13 +756,6 @@ function onItemTypeChange(item) {
     if (maxAllowedEnd && item.end_date > maxAllowedEnd) {
       item.end_date = maxAllowedEnd;
     }
-  } else {
-    const pStart = submissionPeriod.value.start_date;
-    const pEnd = submissionPeriod.value.end_date;
-    item.date_slots = [0, 1].map((idx) => {
-      const val = item.date_slots?.[idx] || '';
-      return val && val >= pStart && val <= pEnd ? val : '';
-    });
   }
   recomputeItemDays(item);
   validateItemExistingDatesAgainstQuota(item);
@@ -666,6 +772,7 @@ function addRequestTypeItem() {
 
 function removeRequestTypeItem(idx) {
   if (reqForm.value.items.length <= 1) return;
+  clearItemEvidence(reqForm.value.items[idx]);
   reqForm.value.items.splice(idx, 1);
 }
 
@@ -849,7 +956,94 @@ const ctdForm = ref({
   layanan: auth.user?.jabatan || '',
   tanggal: getLocalTodayIso(),
   alasan: '',
+  evidence_file: null,
+  evidence_preview_url: '',
+  evidence_name: '',
+  evidence_size: 0,
+  evidence_kind: '',
 });
+
+// ─── SUB-MENU REKAP BULANAN: MONITORING PENGAJUAN & EVIDENCE ─────
+const rekapSubMenu = ref(String(route.query.sub || '') === 'monitoring' ? 'monitoring' : 'bulanan');
+const rekapMonitoringList = ref([]);
+const loadingRekapMonitoring = ref(false);
+const rekapMonTahun = ref(currentYearDefault);
+const rekapMonBulan = ref('');
+const rekapMonStatus = ref('');
+const rekapMonType = ref('');
+const rekapMonEvidence = ref('');
+const rekapMonLayanan = ref('');
+const rekapMonSearch = ref('');
+const rekapMonPage = ref(1);
+const rekapMonPerPage = ref(15);
+const rekapMonTotalPages = ref(1);
+const rekapMonTotalRecords = ref(0);
+const rekapMonCounts = ref({
+  pending: 0,
+  approved_sesuai: 0,
+  approved_switch: 0,
+  approved_total: 0,
+  rejected: 0,
+  cancelled: 0,
+  with_evidence: 0,
+  without_evidence: 0,
+  all: 0,
+});
+
+// Modal Preview Evidence (Gambar Tajam / PDF Viewer / Local Preview)
+const showEvidenceModal = ref(false);
+const evidenceModalData = ref(null);
+const evidenceZoomFull = ref(false);
+
+function clearCtdEvidence() {
+  if (ctdForm.value.evidence_preview_url && String(ctdForm.value.evidence_preview_url).startsWith('blob:')) {
+    URL.revokeObjectURL(ctdForm.value.evidence_preview_url);
+  }
+  ctdForm.value.evidence_file = null;
+  ctdForm.value.evidence_preview_url = '';
+  ctdForm.value.evidence_name = '';
+  ctdForm.value.evidence_size = 0;
+  ctdForm.value.evidence_kind = '';
+}
+
+function onCtdEvidenceSelected(event) {
+  const inputEl = event?.target;
+  const file = inputEl?.files?.[0];
+  if (inputEl) inputEl.value = '';
+  const parsed = parseSelectedEvidenceFile(file);
+  if (!parsed) return;
+  clearCtdEvidence();
+  ctdForm.value.evidence_file = parsed.file;
+  ctdForm.value.evidence_name = parsed.name;
+  ctdForm.value.evidence_size = parsed.size;
+  ctdForm.value.evidence_kind = parsed.kind;
+  ctdForm.value.evidence_preview_url = parsed.previewUrl;
+}
+
+function openEvidencePreview(reqItem) {
+  if (!reqItem || !reqItem.has_evidence) return;
+  evidenceZoomFull.value = false;
+  evidenceModalData.value = reqItem;
+  showEvidenceModal.value = true;
+}
+
+function openLocalImagePreview(name, url, sizeBytes) {
+  if (!url) return;
+  evidenceZoomFull.value = false;
+  evidenceModalData.value = {
+    id: null,
+    local_url: url,
+    nama: reqForm.value.nama || ctdForm.value.nama || 'Preview Lokal',
+    request_type: '',
+    evidence_original_name: name || 'evidence-preview',
+    evidence_kind: 'image',
+    evidence_size: sizeBytes || 0,
+    evidence_original_size: sizeBytes || 0,
+    evidence_savings_pct: 0,
+    evidence_compression_engine: 'pending_tinyimg',
+  };
+  showEvidenceModal.value = true;
+}
 const ctdFormYear = computed(() => {
   const t = (ctdForm.value.tanggal || '').trim();
   return /^\d{4}/.test(t) ? t.slice(0, 4) : String(currentYearDefault);
@@ -1201,6 +1395,55 @@ async function fetchCtdHistory() {
   }
 }
 
+async function fetchRekapMonitoringRequests() {
+  if (!isDcOrAdmin.value) return;
+  loadingRekapMonitoring.value = true;
+  try {
+    const params = {
+      page: rekapMonPage.value,
+      per_page: rekapMonPerPage.value,
+    };
+    if (rekapMonTahun.value) params.tahun = rekapMonTahun.value;
+    if (rekapMonBulan.value) params.bulan = rekapMonBulan.value;
+    if (rekapMonStatus.value) params.status = rekapMonStatus.value;
+    if (rekapMonType.value) params.request_type = rekapMonType.value;
+    if (rekapMonEvidence.value) params.has_evidence = rekapMonEvidence.value;
+    if (rekapMonLayanan.value) params.layanan = rekapMonLayanan.value;
+    if (rekapMonSearch.value) params.search = rekapMonSearch.value;
+
+    const { data } = await api.get('/cuti/requests', { params });
+    rekapMonitoringList.value = Array.isArray(data?.data) ? data.data : [];
+    rekapMonPage.value = data?.current_page || 1;
+    rekapMonTotalPages.value = data?.last_page || 1;
+    rekapMonTotalRecords.value = data?.total || rekapMonitoringList.value.length;
+    if (data?.counts) {
+      rekapMonCounts.value = data.counts;
+    }
+  } catch (err) {
+    console.error('Failed to fetch monitoring pengajuan & evidence:', err);
+  } finally {
+    loadingRekapMonitoring.value = false;
+  }
+}
+
+function setRekapSubMenu(sub) {
+  rekapSubMenu.value = sub === 'monitoring' ? 'monitoring' : 'bulanan';
+  if (route.path === '/digi-dc') {
+    const nextQuery = { ...route.query, tab: 'rekap_bulan' };
+    if (rekapSubMenu.value === 'monitoring') {
+      nextQuery.sub = 'monitoring';
+    } else {
+      delete nextQuery.sub;
+    }
+    router.replace({ path: '/digi-dc', query: nextQuery });
+  }
+  if (rekapSubMenu.value === 'monitoring') {
+    fetchRekapMonitoringRequests();
+  } else {
+    fetchRekap();
+  }
+}
+
 function refreshAfterMutation() {
   fetchRekap();
   fetchMyRequests();
@@ -1210,6 +1453,7 @@ function refreshAfterMutation() {
   if (isDcOrAdmin.value) {
     fetchScheduleMatrix();
     fetchRequests();
+    fetchRekapMonitoringRequests();
     fetchAllNakersList();
     finalScheduleRefreshKey.value++;
   }
@@ -1250,6 +1494,9 @@ function handleTabChange(tab, syncRoute = true) {
   successMsg.value = '';
   if (targetTab === 'sisa_cuti' || targetTab === 'rekap_bulan') {
     fetchRekap();
+    if (targetTab === 'rekap_bulan' && isDcOrAdmin.value) {
+      fetchRekapMonitoringRequests();
+    }
   } else if (targetTab === 'jadwal_matriks') {
     fetchScheduleMatrix();
   } else if (targetTab === 'input_request') {
@@ -1464,6 +1711,15 @@ async function submitCutiRequest() {
       }
     }
 
+    if (requiresEvidenceForType(item.request_type) && !item.evidence_file) {
+      showPopupAlert(
+        'Evidence Wajib Diunggah',
+        `${labelNo}: harap unggah file evidence berupa PDF atau gambar (JPG/PNG/WEBP) terlebih dahulu.`,
+        'warning'
+      );
+      return;
+    }
+
     if (!firstSubmittedDate && (datesArr[0] || pStart)) {
       firstSubmittedDate = datesArr[0] || pStart;
     }
@@ -1474,6 +1730,7 @@ async function submitCutiRequest() {
       end_date: pEnd,
       dates_requested: datesArr,
       total_days: pTotalDays,
+      evidence_file: item.evidence_file || null,
     });
   }
 
@@ -1482,16 +1739,39 @@ async function submitCutiRequest() {
   successMsg.value = '';
 
   try {
-    const payload = {
-      nama: reqForm.value.nama,
-      layanan: reqForm.value.layanan,
-      alasan: reqForm.value.alasan,
-      items: preparedItems,
-    };
+    const hasEvidenceFiles = preparedItems.some(it => Boolean(it.evidence_file));
+    let requestBody;
+    if (hasEvidenceFiles) {
+      const fd = new FormData();
+      fd.append('nama', reqForm.value.nama);
+      fd.append('layanan', reqForm.value.layanan || '');
+      fd.append('alasan', reqForm.value.alasan);
+      preparedItems.forEach((it, idx) => {
+        fd.append(`items[${idx}][request_type]`, it.request_type);
+        fd.append(`items[${idx}][start_date]`, it.start_date);
+        fd.append(`items[${idx}][end_date]`, it.end_date);
+        fd.append(`items[${idx}][total_days]`, String(it.total_days));
+        it.dates_requested.forEach((d, dIdx) => {
+          fd.append(`items[${idx}][dates_requested][${dIdx}]`, d);
+        });
+        if (it.evidence_file) {
+          fd.append(`items[${idx}][evidence]`, it.evidence_file);
+        }
+      });
+      requestBody = fd;
+    } else {
+      requestBody = {
+        nama: reqForm.value.nama,
+        layanan: reqForm.value.layanan,
+        alasan: reqForm.value.alasan,
+        items: preparedItems.map(({ evidence_file, ...rest }) => rest),
+      };
+    }
 
-    const { data } = await api.post('/cuti/requests', payload);
+    const { data } = await api.post('/cuti/requests', requestBody);
     successMsg.value = data.message || 'Permohonan berhasil dikirim ke antrean validasi Desk Control.';
     reqForm.value.alasan = '';
+    reqForm.value.items.forEach(clearItemEvidence);
     const defaultNextType = isReqNakerEligibleForReqOff.value
       ? 'REQ_OFF'
       : (isReqNakerEligibleForCutiTahunan.value ? 'CUTI_TAHUNAN' : 'REQ_OFF');
@@ -1647,14 +1927,27 @@ function submitCtd() {
       errorMsg.value = '';
       successMsg.value = '';
       try {
-        const { data } = await api.post('/cuti/ctd', {
-          nama: targetName,
-          layanan: ctdForm.value.layanan,
-          tanggal: tgl,
-          alasan: ctdForm.value.alasan.trim(),
-        });
+        let body;
+        if (ctdForm.value.evidence_file) {
+          const fd = new FormData();
+          fd.append('nama', targetName);
+          fd.append('layanan', ctdForm.value.layanan || '');
+          fd.append('tanggal', tgl);
+          fd.append('alasan', ctdForm.value.alasan.trim());
+          fd.append('evidence', ctdForm.value.evidence_file);
+          body = fd;
+        } else {
+          body = {
+            nama: targetName,
+            layanan: ctdForm.value.layanan,
+            tanggal: tgl,
+            alasan: ctdForm.value.alasan.trim(),
+          };
+        }
+        const { data } = await api.post('/cuti/ctd', body);
         successMsg.value = data.message || 'Pengajuan CTD berhasil dikirim ke Desk Control untuk divalidasi.';
         ctdForm.value.alasan = '';
+        clearCtdEvidence();
         refreshAfterMutation();
         return false;
       } catch (err) {
@@ -2040,6 +2333,11 @@ async function setCellToActual() {
 }
 
 function onModalKeyDown(e) {
+  if (showEvidenceModal.value && e.key === 'Escape') {
+    e.preventDefault();
+    showEvidenceModal.value = false;
+    return;
+  }
   if (showProfileModal.value && e.key === 'Escape') {
     e.preventDefault();
     showProfileModal.value = false;
@@ -2921,6 +3219,7 @@ onMounted(() => {
   if (isDcOrAdmin.value) {
     fetchScheduleMatrix();
     fetchRequests();
+    fetchRekapMonitoringRequests();
     fetchMonitoringChanges();
     if (activeTab.value === 'history_jadwal') {
       initHistoryJadwalTab();
@@ -2931,6 +3230,8 @@ onMounted(() => {
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onModalKeyDown);
+  reqForm.value.items.forEach(clearItemEvidence);
+  clearCtdEvidence();
 });
 </script>
 
@@ -4186,10 +4487,34 @@ onUnmounted(() => {
     </section>
 
     <!-- ═══════════════════════════════════════════════════
-         TAB 2: REKAP BULANAN (JAN - DES)
+         TAB 2: REKAP BULANAN (JAN - DES & MONITORING PENGAJUAN + EVIDENCE)
     ════════════════════════════════════════════════════ -->
     <section v-if="isDcOrAdmin && activeTab === 'rekap_bulan'" class="dc-tab-body">
-      <div class="section-card card">
+      <div class="rekap-submenu-bar">
+        <button
+          type="button"
+          class="rekap-submenu-btn"
+          :class="{ active: rekapSubMenu === 'bulanan' }"
+          @click="setRekapSubMenu('bulanan')"
+        >
+          <span>Rekap Per Bulan (JAN&ndash;DES)</span>
+          <span class="subtab-count-pill">{{ totalRecords }}</span>
+        </button>
+        <button
+          type="button"
+          class="rekap-submenu-btn"
+          :class="{ active: rekapSubMenu === 'monitoring' }"
+          @click="setRekapSubMenu('monitoring')"
+        >
+          <span>Monitoring Pengajuan &amp; Evidence</span>
+          <span class="subtab-count-pill">{{ rekapMonCounts.all }}</span>
+          <span v-if="rekapMonCounts.with_evidence > 0" class="subtab-ev-pill">
+            {{ rekapMonCounts.with_evidence }} Evidence
+          </span>
+        </button>
+      </div>
+
+      <div v-if="rekapSubMenu === 'bulanan'" class="section-card card">
         <div class="section-card-header flex-between flex-wrap gap-12">
           <div>
             <h3 class="section-heading">Rekap Pengambilan Cuti Per Bulan ({{ rekapTahun }})</h3>
@@ -4308,6 +4633,329 @@ onUnmounted(() => {
               &larr; Sebelumnya
             </button>
             <button class="btn-page" :disabled="currentPage >= totalPages" @click="currentPage++; fetchRekap();">
+              Selanjutnya &rarr;
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- SUB-MENU 2 REKAP BULANAN: MONITORING PENGAJUAN MASUK & EVIDENCE PDF / GAMBAR -->
+      <div v-else class="section-card card">
+        <div class="section-card-header flex-between flex-wrap gap-12">
+          <div>
+            <h3 class="section-heading">Monitoring Pengajuan Masuk &amp; Evidence</h3>
+            <p class="section-subheading">
+              Pantau seluruh pengajuan Cuti Tahunan, CTSK (Menikah &amp; Melahirkan), CTD, &amp; OFF beserta status dan evidence PDF/Gambar (kompresi TinyIMG).
+            </p>
+          </div>
+          <div class="flex-align-center gap-8 flex-wrap">
+            <div class="table-counter-text">Total: <strong>{{ rekapMonTotalRecords }}</strong> pengajuan</div>
+            <button
+              type="button"
+              class="btn-outline-theme"
+              :disabled="loadingRekapMonitoring"
+              @click="fetchRekapMonitoringRequests()"
+            >
+              {{ loadingRekapMonitoring ? 'Memuat...' : 'Refresh Data' }}
+            </button>
+          </div>
+        </div>
+
+        <div class="approval-status-bar">
+          <button
+            type="button"
+            class="approval-status-pill"
+            :class="{ active: rekapMonStatus === '' }"
+            @click="rekapMonStatus = ''; rekapMonPage = 1; fetchRekapMonitoringRequests();"
+          >
+            <span>Semua Status</span>
+            <span class="status-pill-badge badge-all">{{ rekapMonCounts.all }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="approval-status-pill"
+            :class="{ active: rekapMonStatus === 'PENDING' }"
+            @click="rekapMonStatus = 'PENDING'; rekapMonPage = 1; fetchRekapMonitoringRequests();"
+          >
+            <span class="status-indicator-dot dot-pending"></span>
+            <span>Menunggu DC</span>
+            <span class="status-pill-badge badge-pending">{{ rekapMonCounts.pending }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="approval-status-pill"
+            :class="{ active: rekapMonStatus === 'APPROVED_SESUAI' }"
+            @click="rekapMonStatus = 'APPROVED_SESUAI'; rekapMonPage = 1; fetchRekapMonitoringRequests();"
+          >
+            <span class="status-indicator-dot dot-approved"></span>
+            <span>Disetujui Sesuai</span>
+            <span class="status-pill-badge badge-approved">{{ rekapMonCounts.approved_sesuai }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="approval-status-pill"
+            :class="{ active: rekapMonStatus === 'APPROVED_SWITCH' }"
+            @click="rekapMonStatus = 'APPROVED_SWITCH'; rekapMonPage = 1; fetchRekapMonitoringRequests();"
+          >
+            <span class="status-indicator-dot dot-switch"></span>
+            <span>Disetujui Switch</span>
+            <span class="status-pill-badge badge-switch">{{ rekapMonCounts.approved_switch }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="approval-status-pill"
+            :class="{ active: rekapMonStatus === 'REJECTED' }"
+            @click="rekapMonStatus = 'REJECTED'; rekapMonPage = 1; fetchRekapMonitoringRequests();"
+          >
+            <span class="status-indicator-dot dot-rejected"></span>
+            <span>Ditolak</span>
+            <span class="status-pill-badge badge-rejected">{{ rekapMonCounts.rejected }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="approval-status-pill"
+            :class="{ active: rekapMonStatus === 'CANCELLED' }"
+            @click="rekapMonStatus = 'CANCELLED'; rekapMonPage = 1; fetchRekapMonitoringRequests();"
+          >
+            <span class="status-indicator-dot dot-cancelled"></span>
+            <span>Dibatalkan</span>
+            <span class="status-pill-badge badge-cancelled">{{ rekapMonCounts.cancelled || 0 }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="approval-status-pill ml-auto"
+            :class="{ active: rekapMonEvidence === '1' }"
+            @click="rekapMonEvidence = rekapMonEvidence === '1' ? '' : '1'; rekapMonPage = 1; fetchRekapMonitoringRequests();"
+          >
+            <span>Ada Evidence</span>
+            <span class="status-pill-badge badge-ev">{{ rekapMonCounts.with_evidence || 0 }}</span>
+          </button>
+        </div>
+
+        <div class="dc-toolbar-wrap">
+          <div class="dc-search-box">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input
+              v-model="rekapMonSearch"
+              @input="rekapMonPage = 1; fetchRekapMonitoringRequests();"
+              type="text"
+              placeholder="Cari nama naker, alasan, nama file evidence..."
+              class="dc-pill-input"
+            />
+            <button v-if="rekapMonSearch" type="button" @click="rekapMonSearch=''; rekapMonPage=1; fetchRekapMonitoringRequests();" class="btn-clear-search">&times;</button>
+          </div>
+
+          <div class="dc-filter-select-group">
+            <label class="filter-label">TAHUN:</label>
+            <select
+              v-model="rekapMonTahun"
+              @change="rekapMonPage = 1; fetchRekapMonitoringRequests();"
+              class="dc-pill-select small-select"
+            >
+              <option value="">Semua Tahun</option>
+              <option v-for="yr in rekapYearOptions" :key="'mon-yr-' + yr" :value="yr">{{ yr }}</option>
+            </select>
+          </div>
+
+          <div class="dc-filter-select-group">
+            <label class="filter-label">BULAN:</label>
+            <select
+              v-model="rekapMonBulan"
+              @change="rekapMonPage = 1; fetchRekapMonitoringRequests();"
+              class="dc-pill-select small-select"
+            >
+              <option value="">Semua Bulan</option>
+              <option :value="1">Januari</option>
+              <option :value="2">Februari</option>
+              <option :value="3">Maret</option>
+              <option :value="4">April</option>
+              <option :value="5">Mei</option>
+              <option :value="6">Juni</option>
+              <option :value="7">Juli</option>
+              <option :value="8">Agustus</option>
+              <option :value="9">September</option>
+              <option :value="10">Oktober</option>
+              <option :value="11">November</option>
+              <option :value="12">Desember</option>
+            </select>
+          </div>
+
+          <div class="dc-filter-select-group">
+            <label class="filter-label">TIPE:</label>
+            <select
+              v-model="rekapMonType"
+              @change="rekapMonPage = 1; fetchRekapMonitoringRequests();"
+              class="dc-pill-select"
+            >
+              <option value="">Semua Pengajuan</option>
+              <option value="CUTI_ALL">Semua Cuti &amp; CTSK + CTD</option>
+              <option value="CUTI_TAHUNAN">Cuti Tahunan</option>
+              <option value="CTSK">CTSK (Menikah &amp; Melahirkan)</option>
+              <option value="CTSK_MENIKAH">CTSK Menikah</option>
+              <option value="CTSK_MELAHIRKAN">CTSK Melahirkan</option>
+              <option value="CTD">CTD (Mendadak)</option>
+              <option value="REQ_OFF">Request OFF</option>
+            </select>
+          </div>
+
+          <div class="dc-filter-select-group">
+            <label class="filter-label">EVIDENCE:</label>
+            <select
+              v-model="rekapMonEvidence"
+              @change="rekapMonPage = 1; fetchRekapMonitoringRequests();"
+              class="dc-pill-select small-select"
+            >
+              <option value="">Semua</option>
+              <option value="1">Ada Evidence</option>
+              <option value="0">Tanpa Evidence</option>
+            </select>
+          </div>
+
+          <div class="dc-filter-select-group">
+            <label class="filter-label">LAYANAN:</label>
+            <select
+              v-model="rekapMonLayanan"
+              @change="rekapMonPage = 1; fetchRekapMonitoringRequests();"
+              class="dc-pill-select"
+            >
+              <option value="">Semua Layanan</option>
+              <option v-for="lay in layanansList" :key="'mon-lay-' + lay" :value="lay">{{ lay }}</option>
+            </select>
+          </div>
+
+          <div class="dc-per-page-group">
+            <select
+              v-model.number="rekapMonPerPage"
+              @change="rekapMonPage = 1; fetchRekapMonitoringRequests();"
+              class="dc-pill-select small-select"
+            >
+              <option :value="15">15 / hal</option>
+              <option :value="30">30 / hal</option>
+              <option :value="50">50 / hal</option>
+              <option :value="100">100 / hal</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="table-container">
+          <table class="saas-table table-approval-list">
+            <thead>
+              <tr>
+                <th style="width: 45px;">NO</th>
+                <th style="min-width: 185px;">NAMA NAKER &amp; LAYANAN</th>
+                <th style="min-width: 130px;">TIPE</th>
+                <th style="min-width: 165px;">TANGGAL &amp; DURASI</th>
+                <th style="min-width: 190px;">ALASAN &amp; VALIDATOR</th>
+                <th style="min-width: 140px;">STATUS</th>
+                <th style="min-width: 245px;">EVIDENCE (PDF / GAMBAR)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-if="loadingRekapMonitoring">
+                <td colspan="7" class="text-center py-24 text-muted">Memuat data monitoring pengajuan &amp; evidence...</td>
+              </tr>
+              <tr v-else-if="rekapMonitoringList.length === 0">
+                <td colspan="7" class="text-center py-24 text-muted">Tidak ada pengajuan atau evidence yang sesuai dengan filter ini.</td>
+              </tr>
+              <tr v-else v-for="(req, idx) in rekapMonitoringList" :key="'mon-req-' + req.id">
+                <td>{{ (rekapMonPage - 1) * rekapMonPerPage + idx + 1 }}</td>
+                <td>
+                  <strong class="text-slate">{{ req.nama }}</strong>
+                  <div class="text-xs text-muted">{{ req.layanan || '-' }}</div>
+                  <div class="text-xs text-muted">Req #{{ req.id }} &bull; {{ formatDate(req.created_at) }}</div>
+                </td>
+                <td>
+                  <span
+                    class="cell-pill"
+                    :class="getRequestTypePillClass(req.request_type)"
+                    style="height: 24px; padding: 0 9px; width: auto;"
+                  >
+                    {{ getRequestTypeLabel(req.request_type, true) }}
+                  </span>
+                </td>
+                <td>
+                  <div class="text-xs font-bold text-slate">{{ formatRequestDates(req) }}</div>
+                  <div v-if="req.status === 'APPROVED_SWITCH' && req.dates_approved?.length" class="text-xs text-blue font-bold mt-4">
+                    Disetujui: {{ req.dates_approved.join(', ') }}
+                  </div>
+                  <div class="text-xs text-muted mt-4">Durasi: <strong>{{ req.total_days }} Hari</strong></div>
+                </td>
+                <td>
+                  <div class="reason-cell-preview" :title="req.alasan">{{ req.alasan || '-' }}</div>
+                  <div v-if="req.switch_notes" class="switch-note-preview" :title="req.switch_notes">
+                    <em>DC:</em> {{ req.switch_notes }}
+                  </div>
+                  <div v-if="req.approver?.name" class="text-xs text-muted mt-4">Validator: {{ req.approver.name }}</div>
+                </td>
+                <td>
+                  <div class="flex-col-gap-4">
+                    <span class="theme-status-chip" :class="(req.status || 'PENDING').toLowerCase()">
+                      {{ getReqStatusLabel(req.status) }}
+                    </span>
+                    <span v-if="req.company_approved" class="theme-status-chip actual-chip">ACTUAL PERUSAHAAN</span>
+                  </div>
+                </td>
+                <td>
+                  <div v-if="req.has_evidence" class="ev-repo-cell">
+                    <img
+                      v-if="req.evidence_kind === 'image'"
+                      :src="getRequestEvidenceUrl(req.id)"
+                      alt="Evidence"
+                      class="ev-thumb-mini"
+                      @click="openEvidencePreview(req)"
+                      title="Klik untuk memperbesar gambar evidence"
+                    />
+                    <div
+                      v-else
+                      class="ev-pdf-icon-box"
+                      @click="openEvidencePreview(req)"
+                      title="Klik untuk melihat PDF evidence"
+                    >
+                      PDF
+                    </div>
+                    <div class="ev-repo-meta">
+                      <div class="ev-repo-name" :title="req.evidence_original_name">{{ req.evidence_original_name || 'evidence' }}</div>
+                      <div class="ev-repo-sub">
+                        <span>{{ formatFileBytes(req.evidence_size) }}</span>
+                        <span v-if="getCompressionBadgeText(req)" class="ev-comp-badge" :class="req.evidence_kind === 'pdf' ? 'is-pdf' : 'is-img'">
+                          {{ getCompressionBadgeText(req) }}
+                        </span>
+                      </div>
+                      <div class="ev-repo-actions">
+                        <button type="button" class="btn-ev-mini is-view" @click="openEvidencePreview(req)">
+                          Lihat
+                        </button>
+                        <a
+                          :href="getRequestEvidenceUrl(req.id, true)"
+                          target="_blank"
+                          rel="noopener"
+                          class="btn-ev-mini is-dl"
+                        >
+                          Unduh
+                        </a>
+                      </div>
+                    </div>
+                  </div>
+                  <span v-else class="ev-empty-tag">Tanpa Evidence</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div v-if="rekapMonTotalPages > 1" class="pagination-footer">
+          <span class="page-meta-text">Halaman <strong>{{ rekapMonPage }}</strong> dari {{ rekapMonTotalPages }} ({{ rekapMonTotalRecords }} total pengajuan)</span>
+          <div class="page-btn-group">
+            <button class="btn-page" :disabled="rekapMonPage <= 1" @click="rekapMonPage--; fetchRekapMonitoringRequests();">
+              &larr; Sebelumnya
+            </button>
+            <button class="btn-page" :disabled="rekapMonPage >= rekapMonTotalPages" @click="rekapMonPage++; fetchRekapMonitoringRequests();">
               Selanjutnya &rarr;
             </button>
           </div>
@@ -4617,6 +5265,63 @@ onUnmounted(() => {
                     />
                   </div>
                 </div>
+
+                <!-- UPLOAD EVIDENCE WAJIB UNTUK CUTI TAHUNAN & CTSK (MENIKAH / MELAHIRKAN) -->
+                <div v-if="requiresEvidenceForType(item.request_type)" class="ev-upload-box">
+                  <div class="ev-upload-head">
+                    <label class="theme-form-label" style="margin: 0;">
+                      {{ getEvidenceFieldLabel(item.request_type) }} <span class="text-red">*</span>
+                    </label>
+                    <span class="ev-tiny-chip">PDF / JPG / PNG / WEBP &bull; TinyIMG Jelas</span>
+                  </div>
+
+                  <div v-if="!item.evidence_file" class="ev-picker-row">
+                    <label class="ev-picker-btn">
+                      <span>Pilih File Evidence (PDF / Gambar)</span>
+                      <input
+                        type="file"
+                        accept=".pdf,application/pdf,image/jpeg,image/png,image/webp"
+                        class="ev-hidden-input"
+                        @change="onItemEvidenceSelected(item, $event)"
+                      />
+                    </label>
+                  </div>
+
+                  <div v-else class="ev-selected-card">
+                    <img
+                      v-if="item.evidence_kind === 'image' && item.evidence_preview_url"
+                      :src="item.evidence_preview_url"
+                      alt="Preview Evidence"
+                      class="ev-thumb-mini"
+                      @click="openLocalImagePreview(item.evidence_name, item.evidence_preview_url, item.evidence_size)"
+                      title="Klik untuk cek kejelasan gambar"
+                    />
+                    <div v-else class="ev-pdf-icon-box">PDF</div>
+
+                    <div class="ev-selected-meta">
+                      <div class="ev-repo-name" :title="item.evidence_name">{{ item.evidence_name }}</div>
+                      <div class="ev-repo-sub">
+                        <span>{{ formatFileBytes(item.evidence_size) }}</span>
+                        <span class="ev-comp-badge" :class="item.evidence_kind === 'pdf' ? 'is-pdf' : 'is-img'">
+                          {{ item.evidence_kind === 'pdf' ? 'Dokumen PDF Utuh' : 'Auto Kompres TinyIMG' }}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div class="ev-selected-actions">
+                      <label class="btn-ev-mini is-view" style="cursor: pointer;">
+                        Ganti
+                        <input
+                          type="file"
+                          accept=".pdf,application/pdf,image/jpeg,image/png,image/webp"
+                          class="ev-hidden-input"
+                          @change="onItemEvidenceSelected(item, $event)"
+                        />
+                      </label>
+                      <button type="button" class="btn-ev-mini is-del" @click="clearItemEvidence(item)">Hapus</button>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -4727,6 +5432,12 @@ onUnmounted(() => {
                 <td>
                   <div class="reason-preview">{{ req.alasan || '-' }}</div>
                   <div v-if="req.switch_notes" class="text-xs text-muted mt-4">Catatan DC: {{ req.switch_notes }}</div>
+                  <div v-if="req.has_evidence" class="mt-4">
+                    <button type="button" class="btn-ev-inline" @click="openEvidencePreview(req)">
+                      {{ req.evidence_kind === 'pdf' ? 'Lihat Evidence PDF' : 'Lihat Evidence Gambar' }}
+                      <span v-if="getCompressionBadgeText(req)" class="ev-inline-tag">{{ getCompressionBadgeText(req) }}</span>
+                    </button>
+                  </div>
                 </td>
                 <td>
                   <div class="flex-col-gap-4">
@@ -4998,6 +5709,12 @@ onUnmounted(() => {
                   <div v-if="req.switch_notes" class="switch-note-preview" :title="req.switch_notes">
                     <em>DC:</em> {{ req.switch_notes }}
                   </div>
+                  <div v-if="req.has_evidence" class="mt-4">
+                    <button type="button" class="btn-ev-inline" @click="openEvidencePreview(req)">
+                      {{ req.evidence_kind === 'pdf' ? 'Lihat Evidence PDF' : 'Lihat Evidence Gambar' }}
+                      <span v-if="getCompressionBadgeText(req)" class="ev-inline-tag">{{ getCompressionBadgeText(req) }}</span>
+                    </button>
+                  </div>
                 </td>
                 <!-- Status -->
                 <td>
@@ -5116,6 +5833,15 @@ onUnmounted(() => {
               <div class="dt-item span-2">
                 <span class="dt-key">Alasan:</span>
                 <span class="dt-val text-muted">{{ req.alasan }}</span>
+              </div>
+              <div v-if="req.has_evidence" class="dt-item span-2">
+                <span class="dt-key">Evidence:</span>
+                <div class="dt-val">
+                  <button type="button" class="btn-ev-inline" @click="openEvidencePreview(req)">
+                    {{ req.evidence_kind === 'pdf' ? 'Lihat PDF Evidence' : 'Lihat Gambar Evidence' }}
+                    ({{ formatFileBytes(req.evidence_size) }})
+                  </button>
+                </div>
               </div>
               <div v-if="req.dates_approved && req.status === 'APPROVED_SWITCH'" class="dt-item span-2 switch-box">
                 <span class="dt-key text-blue">🔄 Tanggal Switch Ditetapkan DC:</span>
@@ -5288,6 +6014,62 @@ onUnmounted(() => {
               ></textarea>
             </div>
 
+            <div class="ev-upload-box span-2">
+              <div class="ev-upload-head">
+                <label class="theme-form-label" style="margin: 0;">
+                  Evidence Pendukung CTD <span class="gform-opt-badge">(Opsional)</span>
+                </label>
+                <span class="ev-tiny-chip">PDF / JPG / PNG / WEBP &bull; TinyIMG Jelas</span>
+              </div>
+
+              <div v-if="!ctdForm.evidence_file" class="ev-picker-row">
+                <label class="ev-picker-btn">
+                  <span>Pilih File Evidence (PDF / Gambar)</span>
+                  <input
+                    type="file"
+                    accept=".pdf,application/pdf,image/jpeg,image/png,image/webp"
+                    class="ev-hidden-input"
+                    @change="onCtdEvidenceSelected($event)"
+                  />
+                </label>
+              </div>
+
+              <div v-else class="ev-selected-card">
+                <img
+                  v-if="ctdForm.evidence_kind === 'image' && ctdForm.evidence_preview_url"
+                  :src="ctdForm.evidence_preview_url"
+                  alt="Preview Evidence CTD"
+                  class="ev-thumb-mini"
+                  @click="openLocalImagePreview(ctdForm.evidence_name, ctdForm.evidence_preview_url, ctdForm.evidence_size)"
+                  title="Klik untuk cek kejelasan gambar"
+                />
+                <div v-else class="ev-pdf-icon-box">PDF</div>
+
+                <div class="ev-selected-meta">
+                  <div class="ev-repo-name" :title="ctdForm.evidence_name">{{ ctdForm.evidence_name }}</div>
+                  <div class="ev-repo-sub">
+                    <span>{{ formatFileBytes(ctdForm.evidence_size) }}</span>
+                    <span class="ev-comp-badge" :class="ctdForm.evidence_kind === 'pdf' ? 'is-pdf' : 'is-img'">
+                      {{ ctdForm.evidence_kind === 'pdf' ? 'Dokumen PDF Utuh' : 'Auto Kompres TinyIMG' }}
+                    </span>
+                  </div>
+                </div>
+
+                <div class="ev-selected-actions">
+                  <label class="btn-ev-mini is-view" style="cursor: pointer;">
+                    Ganti
+                    <input
+                      type="file"
+                      accept=".pdf,application/pdf,image/jpeg,image/png,image/webp"
+                      class="ev-hidden-input"
+                      @change="onCtdEvidenceSelected($event)"
+                    />
+                  </label>
+                  <button type="button" class="btn-ev-mini is-del" @click="clearCtdEvidence()">Hapus</button>
+                </div>
+              </div>
+            </div>
+
             <div v-if="selectedCtdNakerStats && selectedCtdNakerStats.eligible_cuti === false" class="rule-ineligible-alert span-2">
               <strong>⚠️ Belum Memenuhi Rules Masa Kerja ({{ cutiRules.min_tenure_months }} Bulan):</strong>
               <span>{{ selectedCtdNakerStats.eligibility_reason || 'Naker belum berhak mendapatkan jatah kuota cuti tahunan.' }}</span>
@@ -5340,6 +6122,11 @@ onUnmounted(() => {
                   <td>
                     <div class="reason-cell-preview">{{ c.alasan }}</div>
                     <div v-if="c.switch_notes" class="text-xs text-muted mt-4">DC: {{ c.switch_notes }}</div>
+                    <div v-if="c.has_evidence" class="mt-4">
+                      <button type="button" class="btn-ev-inline" @click="openEvidencePreview(c)">
+                        {{ c.evidence_kind === 'pdf' ? 'Lihat Evidence PDF' : 'Lihat Evidence Gambar' }}
+                      </button>
+                    </div>
                   </td>
                   <td>
                     <span class="theme-status-chip" :class="(c.status || 'PENDING').toLowerCase()">
@@ -5530,6 +6317,11 @@ onUnmounted(() => {
                     <div class="reason-cell-preview" :title="c.alasan">{{ c.alasan }}</div>
                     <div v-if="c.switch_notes" class="switch-note-preview" :title="c.switch_notes">
                       <em>DC:</em> {{ c.switch_notes }}
+                    </div>
+                    <div v-if="c.has_evidence" class="mt-4">
+                      <button type="button" class="btn-ev-inline" @click="openEvidencePreview(c)">
+                        {{ c.evidence_kind === 'pdf' ? 'Lihat Evidence PDF' : 'Lihat Evidence Gambar' }}
+                      </button>
                     </div>
                   </td>
                   <td>
@@ -6878,6 +7670,93 @@ onUnmounted(() => {
             </button>
           </div>
         </form>
+      </div>
+    </div>
+
+    <!-- ─── MODAL PREVIEW EVIDENCE CUTI / CTSK / CTD ─── -->
+    <div v-if="showEvidenceModal && evidenceModalData" class="modal-backdrop" @click.self="showEvidenceModal = false">
+      <div class="modal-card ev-preview-modal-card">
+        <div class="modal-head">
+          <div>
+            <h3 class="modal-title">
+              {{ evidenceModalData.evidence_kind === 'pdf' ? 'Preview Dokumen PDF Evidence' : 'Preview Gambar Evidence' }}
+            </h3>
+            <span class="modal-sub-info">
+              {{ evidenceModalData.nama }}
+              <template v-if="evidenceModalData.request_type"> &bull; {{ getRequestTypeLabel(evidenceModalData.request_type, true) }}</template>
+              <template v-if="evidenceModalData.evidence_original_name"> &bull; {{ evidenceModalData.evidence_original_name }}</template>
+            </span>
+          </div>
+          <button type="button" class="modal-close-btn" @click="showEvidenceModal = false">&times;</button>
+        </div>
+
+        <div class="modal-body ev-modal-body">
+          <div class="ev-modal-meta-strip">
+            <span class="ev-meta-chip">
+              Ukuran Tersimpan: <strong>{{ formatFileBytes(evidenceModalData.evidence_size) }}</strong>
+            </span>
+            <span
+              v-if="evidenceModalData.evidence_original_size && evidenceModalData.evidence_savings_pct > 0"
+              class="ev-meta-chip is-savings"
+            >
+              Asli {{ formatFileBytes(evidenceModalData.evidence_original_size) }} &rarr; Hemat {{ evidenceModalData.evidence_savings_pct }}%
+              ({{ evidenceModalData.evidence_compression_engine === 'tinify' ? 'Tinify API' : 'TinyIMG Perceptual' }})
+            </span>
+            <span v-else-if="evidenceModalData.evidence_kind === 'image'" class="ev-meta-chip is-savings">
+              Kompresi TinyIMG (Tajam &amp; Terbaca Jelas)
+            </span>
+            <span v-else class="ev-meta-chip">Dokumen PDF Utuh</span>
+
+            <button
+              v-if="evidenceModalData.evidence_kind === 'image'"
+              type="button"
+              class="btn-ev-mini is-view ml-auto"
+              @click="evidenceZoomFull = !evidenceZoomFull"
+            >
+              {{ evidenceZoomFull ? 'Mode Fit Layar' : 'Perbesar 100% (Zoom Detail)' }}
+            </button>
+          </div>
+
+          <div v-if="evidenceModalData.evidence_kind === 'image'" class="ev-image-stage" :class="{ 'is-zoom': evidenceZoomFull }">
+            <img
+              :src="evidenceModalData.local_url || getRequestEvidenceUrl(evidenceModalData.id)"
+              :alt="evidenceModalData.evidence_original_name || 'Evidence'"
+              class="ev-stage-img"
+              :class="{ 'is-zoom': evidenceZoomFull }"
+            />
+          </div>
+          <div v-else class="ev-pdf-stage">
+            <iframe
+              :src="getRequestEvidenceUrl(evidenceModalData.id, false)"
+              title="Preview PDF Evidence"
+              class="ev-pdf-iframe"
+            ></iframe>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <a
+            v-if="evidenceModalData.id"
+            :href="getRequestEvidenceUrl(evidenceModalData.id, false)"
+            target="_blank"
+            rel="noopener"
+            class="btn-secondary"
+            style="text-decoration: none;"
+          >
+            Buka Tab Baru
+          </a>
+          <a
+            v-if="evidenceModalData.id"
+            :href="getRequestEvidenceUrl(evidenceModalData.id, true)"
+            target="_blank"
+            rel="noopener"
+            class="btn-primary-theme"
+            style="text-decoration: none;"
+          >
+            Unduh Evidence
+          </a>
+          <button type="button" class="btn-secondary" @click="showEvidenceModal = false">Tutup</button>
+        </div>
       </div>
     </div>
 
@@ -10809,5 +11688,324 @@ tr.is-row-selected td {
   .mutasi-type-grid {
     grid-template-columns: 1fr;
   }
+}
+
+/* ─── REKAP BULANAN SUB-MENU & EVIDENCE UPLOAD/PREVIEW ──────────── */
+.rekap-submenu-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px;
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  border-radius: 12px;
+}
+.rekap-submenu-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 15px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #475569;
+  font-size: 0.85rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.rekap-submenu-btn:hover {
+  color: #0f172a;
+  background: rgba(255, 255, 255, 0.7);
+}
+.rekap-submenu-btn.active {
+  background: #ffffff;
+  color: #1d4ed8;
+  border-color: #bfdbfe;
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.1);
+}
+.subtab-count-pill {
+  padding: 2px 7px;
+  border-radius: 99px;
+  background: #e2e8f0;
+  color: #334155;
+  font-size: 0.74rem;
+  font-weight: 800;
+}
+.rekap-submenu-btn.active .subtab-count-pill {
+  background: #dbeafe;
+  color: #1e40af;
+}
+.subtab-ev-pill {
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: #dcfce7;
+  color: #166534;
+  font-size: 0.72rem;
+  font-weight: 800;
+}
+.badge-ev {
+  background: #dcfce7 !important;
+  color: #166534 !important;
+}
+.ev-upload-box {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px dashed #93c5fd;
+  background: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ev-upload-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ev-tiny-chip {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #0369a1;
+  background: #e0f2fe;
+  padding: 2px 8px;
+  border-radius: 99px;
+}
+.ev-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ev-picker-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1.5px solid #2563eb;
+  color: #1d4ed8;
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.ev-picker-btn:hover {
+  background: #eff6ff;
+}
+.ev-hidden-input {
+  display: none;
+}
+.ev-selected-card,
+.ev-repo-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ev-selected-card {
+  padding: 8px 10px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+}
+.ev-thumb-mini {
+  width: 44px;
+  height: 44px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #f1f5f9;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.ev-pdf-icon-box {
+  width: 44px;
+  height: 44px;
+  border-radius: 6px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #b91c1c;
+  font-size: 0.72rem;
+  font-weight: 900;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.ev-selected-meta,
+.ev-repo-meta {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.ev-repo-name {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #0f172a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 175px;
+}
+.ev-repo-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.72rem;
+  color: #64748b;
+}
+.ev-comp-badge {
+  padding: 1px 6px;
+  border-radius: 99px;
+  font-size: 0.68rem;
+  font-weight: 700;
+}
+.ev-comp-badge.is-img {
+  background: #dcfce7;
+  color: #166534;
+}
+.ev-comp-badge.is-pdf {
+  background: #fee2e2;
+  color: #991b1b;
+}
+.ev-selected-actions,
+.ev-repo-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.btn-ev-mini {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px 9px;
+  border-radius: 6px;
+  font-size: 0.73rem;
+  font-weight: 700;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  text-decoration: none;
+  cursor: pointer;
+}
+.btn-ev-mini.is-view {
+  border-color: #93c5fd;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+.btn-ev-mini.is-dl {
+  border-color: #bbf7d0;
+  background: #f0fdf4;
+  color: #15803d;
+}
+.btn-ev-mini.is-del {
+  border-color: #fecaca;
+  background: #fef2f2;
+  color: #b91c1c;
+}
+.ev-empty-tag {
+  font-size: 0.74rem;
+  color: #94a3b8;
+  font-style: italic;
+}
+.btn-ev-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid #bfdbfe;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.btn-ev-inline:hover {
+  background: #dbeafe;
+}
+.ev-inline-tag {
+  padding: 1px 5px;
+  border-radius: 99px;
+  background: #dcfce7;
+  color: #166534;
+  font-size: 0.66rem;
+  font-weight: 800;
+}
+.ev-preview-modal-card {
+  width: min(920px, 95vw) !important;
+  max-width: 95vw !important;
+}
+.ev-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ev-modal-meta-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+.ev-meta-chip {
+  font-size: 0.76rem;
+  color: #475569;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+}
+.ev-meta-chip.is-savings {
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+  color: #166534;
+}
+.ev-image-stage {
+  background: #0f172a;
+  border-radius: 10px;
+  padding: 12px;
+  max-height: 66vh;
+  overflow: auto;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+}
+.ev-image-stage.is-zoom {
+  justify-content: flex-start;
+}
+.ev-stage-img {
+  max-width: 100%;
+  max-height: 62vh;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: 6px;
+  background: #ffffff;
+}
+.ev-stage-img.is-zoom {
+  max-width: none;
+  max-height: none;
+}
+.ev-pdf-stage {
+  width: 100%;
+  height: 66vh;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+}
+.ev-pdf-iframe {
+  width: 100%;
+  height: 100%;
+  border: none;
 }
 </style>

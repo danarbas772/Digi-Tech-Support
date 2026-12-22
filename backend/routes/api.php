@@ -11,6 +11,7 @@ Route::post('/login', [AuthController::class, 'login']);
 Route::get('/evidence/{evidence}/view', [EvidenceController::class, 'view']);
 Route::get('/operational-templates/{operationalTemplate}/file', [\App\Http\Controllers\Api\OperationalTemplateController::class, 'file']);
 Route::get('/cuti/final-schedules/{finalSchedule}/file', [\App\Http\Controllers\Api\CutiFinalScheduleController::class, 'file']);
+Route::get('/cuti/requests/{cutiRequest}/evidence', [\App\Http\Controllers\Api\CutiController::class, 'viewRequestEvidence']);
 Route::get('/users/import/batches/{batch}/file', [\App\Http\Controllers\Api\UserController::class, 'downloadImportBatchFile']);
 Route::get('/bmkg-time', [AuthController::class, 'getBmkgTime']);
 
