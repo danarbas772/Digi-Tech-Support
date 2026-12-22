@@ -23,6 +23,7 @@ RUN apk add --no-cache \
     sqlite-libs \
   && apk add --no-cache --virtual .build-deps \
     $PHPIZE_DEPS \
+    linux-headers \
     icu-dev \
     libzip-dev \
     libpng-dev \
@@ -32,8 +33,9 @@ RUN apk add --no-cache \
     libxml2-dev \
     oniguruma-dev \
     sqlite-dev \
+  && export CFLAGS="${CFLAGS:-} -D_GNU_SOURCE" \
   && docker-php-ext-configure gd --with-freetype --with-jpeg --with-webp \
-  && docker-php-ext-install -j"$(nproc)" \
+  && docker-php-ext-install -j2 \
     pdo_mysql \
     pdo_sqlite \
     mbstring \

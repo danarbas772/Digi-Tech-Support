@@ -3,6 +3,7 @@
 
 services:
   backend:
+    image: ${BACKEND_DEV_IMAGE:-digits-backend:dev}
     build:
       args:
         INSTALL_DEV: "true"
@@ -16,6 +17,18 @@ services:
       - ./backend/database:/var/www/html/database
       - ./backend/routes:/var/www/html/routes
       - ./backend/tests:/var/www/html/tests
+
+  queue:
+    image: ${BACKEND_DEV_IMAGE:-digits-backend:dev}
+    build:
+      args:
+        INSTALL_DEV: "true"
+
+  scheduler:
+    image: ${BACKEND_DEV_IMAGE:-digits-backend:dev}
+    build:
+      args:
+        INSTALL_DEV: "true"
 
   frontend-dev:
     image: node:20-alpine

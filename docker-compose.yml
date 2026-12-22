@@ -24,6 +24,7 @@ services:
       start_period: 20s
 
   backend:
+    image: ${BACKEND_IMAGE:-digits-backend:latest}
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -84,6 +85,7 @@ services:
       start_period: 10s
 
   queue:
+    image: ${BACKEND_IMAGE:-digits-backend:latest}
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -115,6 +117,7 @@ services:
         condition: service_healthy
 
   scheduler:
+    image: ${BACKEND_IMAGE:-digits-backend:latest}
     build:
       context: ./backend
       dockerfile: Dockerfile
