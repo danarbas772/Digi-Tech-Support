@@ -36,8 +36,8 @@ const errorMsg = ref('');
 const applicantSearch = ref('');
 const applicantTypeFilter = ref('ALL'); // 'ALL' | 'CUTI' | 'OFF'
 const selectedDayFilter = ref(null); // number | null (from clicking column bar)
-const pieViewMode = ref('naker'); // 'naker' | 'days'
-const dailyChartMode = ref('bar'); // 'bar' | 'spline'
+const pieViewMode = ref('days'); // 'days' | 'naker'
+const showCtdInTrend = ref(false);
 const showOffInTrend = ref(false);
 const showOffInColumn = ref(true);
 
@@ -272,41 +272,23 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
-function buildNonZeroDiscreteMarkers(seriesList, colors) {
-  const points = [];
-  seriesList.forEach((s, sIdx) => {
-    const type = String(s.type || '');
-    if (type === 'column') return;
-    (s.data || []).forEach((val, dIdx) => {
-      if (Number(val) > 0) {
-        points.push({
-          seriesIndex: sIdx,
-          dataPointIndex: dIdx,
-          fillColor: '#ffffff',
-          strokeColor: colors[sIdx] || '#2563eb',
-          size: 4.5,
-        });
-      }
-    });
-  });
-  return points;
-}
-
 // ─── APEXCHARTS: 1. GRADIENT DONUT (GAMBAR 2) ──────────────────────
 const pieComputedData = computed(() => {
   const ps = dashboardData.value.pie_stats || {};
 
   if (pieViewMode.value === 'naker') {
-    const counts = [
-      Number(ps.naker_cuti_group_count || 0),
-      Number(ps.naker_ctd_group_count || 0),
-      Number(ps.naker_off_only_count || 0),
-      Number(ps.naker_no_request_count || 0),
+    const rawItems = [
+      { label: 'Cuti / CTSK', count: Number(ps.naker_cuti_group_count || 0), color: '#2196f3' },
+      { label: 'CTD (Mendadak)', count: Number(ps.naker_ctd_group_count || 0), color: '#f43f5e' },
+      { label: 'Request OFF', count: Number(ps.naker_off_all_count || 0), color: '#10b981' },
     ];
-    const totalNaker = counts.reduce((a, b) => a + b, 0);
-    if (totalNaker === 0) {
+    const nonZero = rawItems.filter(i => i.count > 0);
+    const displayItems = nonZero.length > 0 ? nonZero : rawItems;
+    const totalSum = displayItems.reduce((s, i) => s + i.count, 0);
+
+    if (totalSum === 0) {
       return {
-        labels: ['Belum Ada Data'],
+        labels: ['Belum Ada Pengajuan'],
         values: [1],
         colors: ['#e2e8f0'],
         totalSum: 0,
@@ -314,24 +296,24 @@ const pieComputedData = computed(() => {
       };
     }
     return {
-      labels: ['Cuti / CTSK', 'CTD', 'OFF Saja', 'Aktif Penuh'],
-      values: counts,
-      colors: ['#8b5cf6', '#f43f5e', '#0ea5e9', '#10b981'],
-      totalSum: totalNaker,
+      labels: displayItems.map(i => i.label),
+      values: displayItems.map(i => i.count),
+      colors: displayItems.map(i => i.color),
+      totalSum,
       unit: 'naker',
     };
   }
 
   const db = ps.days_breakdown || {};
-  const labels = ['Cuti Tahunan', 'CTD', 'CTSK', 'Request OFF'];
-  const values = [
-    Number(db.cuti_tahunan || 0),
-    Number(db.ctd || 0),
-    Number(db.ctsk || 0),
-    Number(db.off || 0),
+  const rawItems = [
+    { label: 'Cuti Tahunan', count: Number(db.cuti_tahunan || 0), color: '#2196f3' },
+    { label: 'Request OFF', count: Number(db.off || 0), color: '#10b981' },
+    { label: 'CTD (Mendadak)', count: Number(db.ctd || 0), color: '#f43f5e' },
+    { label: 'CTSK', count: Number(db.ctsk || 0), color: '#8b5cf6' },
   ];
-  const colors = ['#0ea5e9', '#f43f5e', '#8b5cf6', '#10b981'];
-  const totalSum = values.reduce((a, b) => a + b, 0);
+  const nonZero = rawItems.filter(i => i.count > 0);
+  const displayItems = nonZero.length > 0 ? nonZero : rawItems;
+  const totalSum = displayItems.reduce((s, i) => s + i.count, 0);
 
   if (totalSum === 0) {
     return {
@@ -342,7 +324,13 @@ const pieComputedData = computed(() => {
       unit: 'hari',
     };
   }
-  return { labels, values, colors, totalSum, unit: 'hari' };
+  return {
+    labels: displayItems.map(i => i.label),
+    values: displayItems.map(i => i.count),
+    colors: displayItems.map(i => i.color),
+    totalSum,
+    unit: 'hari',
+  };
 });
 
 const pieChartSeries = computed(() => pieComputedData.value.values);
@@ -363,7 +351,7 @@ const pieChartOptions = computed(() => {
     },
     stroke: {
       show: true,
-      width: 2,
+      width: 2.5,
       colors: ['#ffffff'],
     },
     dataLabels: { enabled: false },
@@ -371,7 +359,7 @@ const pieChartOptions = computed(() => {
       pie: {
         expandOnClick: cfg.totalSum > 0,
         donut: {
-          size: '58%',
+          size: '56%',
           labels: { show: false },
         },
       },
@@ -379,12 +367,12 @@ const pieChartOptions = computed(() => {
     legend: {
       show: true,
       position: 'right',
-      offsetY: 10,
+      offsetY: 16,
       fontSize: '12px',
       fontWeight: 600,
       labels: { colors: '#334155' },
       markers: { size: 6, shape: 'circle', offsetX: -3 },
-      itemMargin: { horizontal: 6, vertical: 6 },
+      itemMargin: { horizontal: 8, vertical: 7 },
       formatter: (seriesName, opts) => {
         if (cfg.totalSum === 0) return seriesName;
         const val = opts?.w?.globals?.series?.[opts.seriesIndex] ?? 0;
@@ -403,7 +391,7 @@ const pieChartOptions = computed(() => {
       theme: 'dark',
       y: {
         formatter: (val) => {
-          if (cfg.totalSum === 0) return 'Belum ada data';
+          if (cfg.totalSum === 0) return 'Belum ada pengajuan pada periode ini';
           const pct = ((val / cfg.totalSum) * 100).toFixed(1);
           return `${val} ${cfg.unit} (${pct}%)`;
         },
@@ -422,11 +410,13 @@ const trendChartSeries = computed(() => {
       name: 'Total Pengambilan Cuti (Hari)',
       data: months.map(m => Number(m.cuti_days || 0)),
     },
-    {
+  ];
+  if (showCtdInTrend.value) {
+    list.push({
       name: 'CTD (Cuti Mendadak)',
       data: months.map(m => Number(m.ctd_days || 0)),
-    },
-  ];
+    });
+  }
   if (showOffInTrend.value) {
     list.push({
       name: 'Request OFF (Hari)',
@@ -440,9 +430,15 @@ const trendChartOptions = computed(() => {
   const months = trendMonthsList.value;
   const peakVal = Math.max(
     0,
-    ...months.map(m => Math.max(Number(m.cuti_days || 0), Number(m.ctd_days || 0), showOffInTrend.value ? Number(m.off_days || 0) : 0))
+    ...months.map(m => Math.max(
+      Number(m.cuti_days || 0),
+      showCtdInTrend.value ? Number(m.ctd_days || 0) : 0,
+      showOffInTrend.value ? Number(m.off_days || 0) : 0
+    ))
   );
-  const colors = showOffInTrend.value ? ['#0ea5e9', '#f43f5e', '#10b981'] : ['#0ea5e9', '#f43f5e'];
+  const colors = ['#2196f3'];
+  if (showCtdInTrend.value) colors.push('#f43f5e');
+  if (showOffInTrend.value) colors.push('#10b981');
 
   return {
     chart: {
@@ -455,8 +451,7 @@ const trendChartOptions = computed(() => {
     colors,
     stroke: {
       curve: 'straight',
-      width: showOffInTrend.value ? [3.5, 2.5, 2.5] : [3.5, 2.5],
-      dashArray: showOffInTrend.value ? [0, 5, 4] : [0, 5],
+      width: 3.5,
     },
     dataLabels: { enabled: false },
     markers: {
@@ -464,7 +459,7 @@ const trendChartOptions = computed(() => {
       hover: { size: 5 },
     },
     grid: {
-      borderColor: '#f1f5f9',
+      borderColor: '#e2e8f0',
       strokeDashArray: 0,
       yaxis: { lines: { show: true } },
       xaxis: { lines: { show: false } },
@@ -490,6 +485,7 @@ const trendChartOptions = computed(() => {
       },
     },
     legend: {
+      show: showCtdInTrend.value || showOffInTrend.value,
       position: 'top',
       horizontalAlign: 'left',
       fontSize: '11px',
@@ -506,7 +502,7 @@ const trendChartOptions = computed(() => {
         const title = escapeHtml(mObj?.label || mObj?.key || w.globals.labels?.[dataPointIndex] || '');
         const rows = series.map((sVals, sIdx) => {
           const val = sVals?.[dataPointIndex] ?? 0;
-          const col = w.globals.colors?.[sIdx] || '#0ea5e9';
+          const col = w.globals.colors?.[sIdx] || '#2196f3';
           const name = escapeHtml(w.globals.seriesNames?.[sIdx] || '');
           return `<div style="display:flex;align-items:center;gap:6px;margin-top:4px;">
             <span style="width:8px;height:8px;border-radius:50%;background:${col};display:inline-block;"></span>
@@ -515,7 +511,7 @@ const trendChartOptions = computed(() => {
         }).join('');
         const extra = mObj
           ? `<div style="margin-top:6px;padding-top:6px;border-top:1px solid rgba(148,163,184,0.28);font-size:11px;color:#cbd5e1;">
-              <div>Naker unik ambil cuti: <strong>${mObj.unique_nakers_cuti} org</strong></div>
+              <div>Termasuk CTD: <strong>${mObj.ctd_days || 0} hr</strong> &bull; Naker unik: <strong>${mObj.unique_nakers_cuti} org</strong></div>
               <div>ACC DC: <strong>${mObj.cuti_approved_days} hr</strong> | Pending: <strong>${mObj.cuti_pending_days} hr</strong></div>
             </div>`
           : '';
@@ -529,7 +525,7 @@ const trendChartOptions = computed(() => {
   };
 });
 
-// ─── APEXCHARTS: 3. BAR / HISTOGRAM SEBARAN HARIAN (GAMBAR 3) ──────
+// ─── APEXCHARTS: 3. KOLOM BATANG SEBARAN HARIAN (GAMBAR 3) ────────
 const dailyList = computed(() => dashboardData.value.daily_requests || []);
 
 const dailyChartSeries = computed(() => {
@@ -555,23 +551,16 @@ const dailyChartSeries = computed(() => {
 
 const dailyChartOptions = computed(() => {
   const daily = dailyList.value;
-  const series = dailyChartSeries.value;
-  const isSpline = dailyChartMode.value === 'spline';
-  const colors = showOffInColumn.value ? ['#3b82f6', '#f43f5e', '#93c5fd'] : ['#3b82f6', '#f43f5e'];
+  const colors = showOffInColumn.value ? ['#5c92fa', '#f43f5e', '#10b981'] : ['#5c92fa', '#f43f5e'];
   const peakRaw = Math.max(
     0,
-    ...daily.map((d) => {
-      if (isSpline) {
-        return Math.max(Number(d.cuti_count || 0), Number(d.ctd_count || 0), showOffInColumn.value ? Number(d.off_count || 0) : 0);
-      }
-      return Number(d.cuti_count || 0) + Number(d.ctd_count || 0) + (showOffInColumn.value ? Number(d.off_count || 0) : 0);
-    })
+    ...daily.map((d) => Number(d.cuti_count || 0) + Number(d.ctd_count || 0) + (showOffInColumn.value ? Number(d.off_count || 0) : 0))
   );
 
   return {
     chart: {
-      type: isSpline ? 'line' : 'bar',
-      stacked: !isSpline,
+      type: 'bar',
+      stacked: true,
       toolbar: { show: false },
       zoom: { enabled: false },
       fontFamily: 'inherit',
@@ -587,27 +576,18 @@ const dailyChartOptions = computed(() => {
       },
     },
     colors,
-    stroke: isSpline
-      ? { curve: 'straight', width: 3 }
-      : { show: false, width: 0 },
+    stroke: { show: false, width: 0 },
     fill: { opacity: 1 },
     plotOptions: {
       bar: {
         borderRadius: 2,
         borderRadiusApplication: 'end',
-        columnWidth: '76%',
+        columnWidth: '72%',
       },
     },
     dataLabels: { enabled: false },
-    markers: isSpline
-      ? {
-          size: 0,
-          discrete: buildNonZeroDiscreteMarkers(series, colors),
-          hover: { size: 5 },
-        }
-      : { size: 0 },
     grid: {
-      borderColor: '#f1f5f9',
+      borderColor: '#e2e8f0',
       strokeDashArray: 0,
       yaxis: { lines: { show: true } },
       xaxis: { lines: { show: false } },
@@ -623,7 +603,7 @@ const dailyChartOptions = computed(() => {
         style: { colors: '#64748b', fontSize: '11px', fontWeight: 600 },
       },
       title: {
-        text: isSpline ? 'Tanggal (Klik titik grafik untuk filter daftar naker)' : 'Tanggal (Klik batang untuk filter daftar naker)',
+        text: 'Tanggal (Klik batang untuk filter daftar naker)',
         style: { color: '#64748b', fontSize: '11px', fontWeight: 700 },
       },
     },
@@ -658,7 +638,7 @@ const dailyChartOptions = computed(() => {
         const title = dObj ? `Tgl ${dObj.day} &bull; ${escapeHtml(dObj.day_name)} (${escapeHtml(dObj.date)})` : '';
         const rows = series.map((sVals, sIdx) => {
           const val = sVals?.[dataPointIndex] ?? 0;
-          const col = w.globals.colors?.[sIdx] || '#3b82f6';
+          const col = w.globals.colors?.[sIdx] || '#5c92fa';
           const name = escapeHtml(w.globals.seriesNames?.[sIdx] || '');
           return `<div style="display:flex;align-items:center;gap:6px;margin-top:4px;">
             <span style="width:8px;height:8px;border-radius:50%;background:${col};display:inline-block;"></span>
@@ -917,11 +897,11 @@ onMounted(() => {
             <h4 class="dc-card-title">Statistik Cuti &amp; OFF (% dari Total Naker)</h4>
           </div>
           <div class="dc-mini-toggle">
-            <button type="button" class="m-tog-btn" :class="{ active: pieViewMode === 'naker' }" @click="pieViewMode = 'naker'">
-              % Total Naker
-            </button>
             <button type="button" class="m-tog-btn" :class="{ active: pieViewMode === 'days' }" @click="pieViewMode = 'days'">
               Komposisi Hari
+            </button>
+            <button type="button" class="m-tog-btn" :class="{ active: pieViewMode === 'naker' }" @click="pieViewMode = 'naker'">
+              Naker Mengajukan
             </button>
           </div>
         </div>
@@ -944,7 +924,7 @@ onMounted(() => {
           <VueApexCharts
             :key="'donut-' + pieViewMode + '-' + (pieComputedData.totalSum > 0)"
             type="donut"
-            height="265"
+            height="250"
             :options="pieChartOptions"
             :series="pieChartSeries"
           />
@@ -966,6 +946,10 @@ onMounted(() => {
 
           <div class="trend-controls">
             <label class="dc-chk-inline">
+              <input type="checkbox" v-model="showCtdInTrend" />
+              <span>+ CTD</span>
+            </label>
+            <label class="dc-chk-inline">
               <input type="checkbox" v-model="showOffInTrend" />
               <span>+ Req OFF</span>
             </label>
@@ -977,7 +961,7 @@ onMounted(() => {
 
         <div class="chart-box-line">
           <VueApexCharts
-            :key="'trend-' + showOffInTrend"
+            :key="'trend-' + showCtdInTrend + '-' + showOffInTrend"
             type="line"
             height="340"
             :options="trendChartOptions"
@@ -1004,14 +988,6 @@ onMounted(() => {
           </div>
 
           <div class="trend-controls">
-            <div class="dc-mini-toggle">
-              <button type="button" class="m-tog-btn" :class="{ active: dailyChartMode === 'bar' }" @click="dailyChartMode = 'bar'">
-                ▥ Batang
-              </button>
-              <button type="button" class="m-tog-btn" :class="{ active: dailyChartMode === 'spline' }" @click="dailyChartMode = 'spline'">
-                ∿ Garis
-              </button>
-            </div>
             <label class="dc-chk-inline">
               <input type="checkbox" v-model="showOffInColumn" />
               <span>Tampilkan OFF (L)</span>
@@ -1021,8 +997,8 @@ onMounted(() => {
 
         <div class="chart-box-column">
           <VueApexCharts
-            :key="dailyChartMode + '-' + showOffInColumn"
-            :type="dailyChartMode === 'spline' ? 'line' : 'bar'"
+            :key="'daily-bar-' + showOffInColumn"
+            type="bar"
             height="350"
             :options="dailyChartOptions"
             :series="dailyChartSeries"
