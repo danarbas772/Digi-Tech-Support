@@ -993,6 +993,20 @@ const showEvidenceModal = ref(false);
 const evidenceModalData = ref(null);
 const evidenceZoomFull = ref(false);
 
+// Modal Detail Pengajuan Lengkap (Alasan, Catatan DC, Evidence tanpa terpotong)
+const showRequestDetailModal = ref(false);
+const requestDetailData = ref(null);
+
+function openRequestDetail(reqItem, fallbackNaker = null) {
+  if (!reqItem) return;
+  requestDetailData.value = {
+    ...reqItem,
+    nama: reqItem.nama || fallbackNaker?.nama || '-',
+    layanan: reqItem.layanan || fallbackNaker?.layanan || '-',
+  };
+  showRequestDetailModal.value = true;
+}
+
 function clearCtdEvidence() {
   if (ctdForm.value.evidence_preview_url && String(ctdForm.value.evidence_preview_url).startsWith('blob:')) {
     URL.revokeObjectURL(ctdForm.value.evidence_preview_url);
@@ -2321,6 +2335,11 @@ function onModalKeyDown(e) {
   if (showEvidenceModal.value && e.key === 'Escape') {
     e.preventDefault();
     showEvidenceModal.value = false;
+    return;
+  }
+  if (showRequestDetailModal.value && e.key === 'Escape') {
+    e.preventDefault();
+    showRequestDetailModal.value = false;
     return;
   }
   if (showProfileModal.value && e.key === 'Escape') {
@@ -4159,7 +4178,12 @@ onUnmounted(() => {
                 </td>
               </tr>
               <template v-else v-for="(naker, nIdx) in matrixData.nakers" :key="'list-' + naker.nama">
-                <tr v-for="req in naker.requests" :key="'req-' + req.id">
+                <tr
+                  v-for="req in naker.requests"
+                  :key="'req-' + req.id"
+                  class="clickable-req-row"
+                  @click="openRequestDetail(req, naker)"
+                >
                   <td>{{ nIdx + 1 }}</td>
                   <td>
                     <strong>{{ naker.nama }}</strong>
@@ -4199,10 +4223,10 @@ onUnmounted(() => {
                   </td>
                   <td v-if="isDcOrAdmin" style="text-align: right;">
                     <div v-if="req.status === 'PENDING'" class="dc-inline-actions">
-                      <button class="btn-action-sm btn-approve" @click="approveSesuai({ ...req, nama: req.nama || naker.nama })" title="Setujui Sesuai">✓</button>
+                      <button class="btn-action-sm btn-approve" @click.stop="approveSesuai({ ...req, nama: req.nama || naker.nama })" title="Setujui Sesuai">✓</button>
                     </div>
                     <div v-else-if="!req.company_approved && (req.status === 'APPROVED_SESUAI' || req.status === 'APPROVED_SWITCH')" class="dc-inline-actions">
-                      <button class="btn-action-sm btn-actual" @click="approveCompanySingle(req)" title="Sahkan Actual Perusahaan">🏢</button>
+                      <button class="btn-action-sm btn-actual" @click.stop="approveCompanySingle(req)" title="Sahkan Actual Perusahaan">🏢</button>
                     </div>
                     <span v-else class="text-xs text-muted">Final</span>
                   </td>
@@ -4845,7 +4869,13 @@ onUnmounted(() => {
               <tr v-else-if="rekapMonitoringList.length === 0">
                 <td colspan="7" class="text-center py-24 text-muted">Tidak ada pengajuan atau evidence yang sesuai dengan filter ini.</td>
               </tr>
-              <tr v-else v-for="(req, idx) in rekapMonitoringList" :key="'mon-req-' + req.id">
+              <tr
+                v-else
+                v-for="(req, idx) in rekapMonitoringList"
+                :key="'mon-req-' + req.id"
+                class="clickable-req-row"
+                @click="openRequestDetail(req)"
+              >
                 <td>{{ (rekapMonPage - 1) * rekapMonPerPage + idx + 1 }}</td>
                 <td>
                   <strong class="text-slate">{{ req.nama }}</strong>
@@ -4890,13 +4920,13 @@ onUnmounted(() => {
                       :src="getRequestEvidenceUrl(req.id)"
                       alt="Evidence"
                       class="ev-thumb-mini"
-                      @click="openEvidencePreview(req)"
+                      @click.stop="openEvidencePreview(req)"
                       title="Klik untuk memperbesar gambar evidence"
                     />
                     <div
                       v-else
                       class="ev-pdf-icon-box"
-                      @click="openEvidencePreview(req)"
+                      @click.stop="openEvidencePreview(req)"
                       title="Klik untuk melihat PDF evidence"
                     >
                       PDF
@@ -4910,7 +4940,7 @@ onUnmounted(() => {
                         </span>
                       </div>
                       <div class="ev-repo-actions">
-                        <button type="button" class="btn-ev-mini is-view" @click="openEvidencePreview(req)">
+                        <button type="button" class="btn-ev-mini is-view" @click.stop="openEvidencePreview(req)">
                           Lihat
                         </button>
                         <a
@@ -4918,6 +4948,7 @@ onUnmounted(() => {
                           target="_blank"
                           rel="noopener"
                           class="btn-ev-mini is-dl"
+                          @click.stop
                         >
                           Unduh
                         </a>
@@ -5393,7 +5424,12 @@ onUnmounted(() => {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="req in myRequestsList" :key="'my-req-' + req.id">
+              <tr
+                v-for="req in myRequestsList"
+                :key="'my-req-' + req.id"
+                class="clickable-req-row"
+                @click="openRequestDetail(req)"
+              >
                 <td>
                   <div class="font-bold text-sm">
                     {{ req.start_date === req.end_date ? req.start_date : `${req.start_date} s/d ${req.end_date}` }}
@@ -5415,7 +5451,7 @@ onUnmounted(() => {
                   <div class="reason-preview">{{ req.alasan || '-' }}</div>
                   <div v-if="req.switch_notes" class="text-xs text-muted mt-4">Catatan DC: {{ req.switch_notes }}</div>
                   <div v-if="req.has_evidence" class="mt-4">
-                    <button type="button" class="btn-ev-inline" @click="openEvidencePreview(req)">
+                    <button type="button" class="btn-ev-inline" @click.stop="openEvidencePreview(req)">
                       {{ req.evidence_kind === 'pdf' ? 'Lihat Evidence PDF' : 'Lihat Evidence Gambar' }}
                       <span v-if="getCompressionBadgeText(req)" class="ev-inline-tag">{{ getCompressionBadgeText(req) }}</span>
                     </button>
@@ -5435,7 +5471,7 @@ onUnmounted(() => {
                     type="button"
                     class="btn-table-action btn-act-reject"
                     :disabled="submittingApproval"
-                    @click="cancelCutiRequest(req)"
+                    @click.stop="cancelCutiRequest(req)"
                   >
                     Batalkan
                   </button>
@@ -5627,7 +5663,12 @@ onUnmounted(() => {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="(req, idx) in requestsList" :key="req.id">
+              <tr
+                v-for="(req, idx) in requestsList"
+                :key="req.id"
+                class="clickable-req-row"
+                @click="openRequestDetail(req)"
+              >
                 <td>{{ (reqPage - 1) * reqPerPage + idx + 1 }}</td>
                 <td>
                   <div class="naker-name-cell">
@@ -5692,7 +5733,7 @@ onUnmounted(() => {
                     <em>DC:</em> {{ req.switch_notes }}
                   </div>
                   <div v-if="req.has_evidence" class="mt-4">
-                    <button type="button" class="btn-ev-inline" @click="openEvidencePreview(req)">
+                    <button type="button" class="btn-ev-inline" @click.stop="openEvidencePreview(req)">
                       {{ req.evidence_kind === 'pdf' ? 'Lihat Evidence PDF' : 'Lihat Evidence Gambar' }}
                       <span v-if="getCompressionBadgeText(req)" class="ev-inline-tag">{{ getCompressionBadgeText(req) }}</span>
                     </button>
@@ -5712,7 +5753,7 @@ onUnmounted(() => {
                   <div v-if="req.status === 'PENDING'" class="dc-table-action-btns">
                     <button
                       class="btn-table-action btn-act-approve"
-                      @click="approveSesuai(req)"
+                      @click.stop="approveSesuai(req)"
                       :disabled="submittingApproval"
                       title="Setujui Sesuai Tanggal Diajukan"
                     >
@@ -5723,7 +5764,7 @@ onUnmounted(() => {
                     <button
                       v-if="!req.company_approved"
                       class="btn-table-action btn-act-actual"
-                      @click="approveCompanySingle(req)"
+                      @click.stop="approveCompanySingle(req)"
                       :disabled="submittingApproval"
                       title="Sahkan menjadi Jadwal Actual Perusahaan"
                     >
@@ -5731,7 +5772,7 @@ onUnmounted(() => {
                     </button>
                     <button
                       class="btn-table-action btn-act-reject"
-                      @click="cancelCutiRequest(req)"
+                      @click.stop="cancelCutiRequest(req)"
                       :disabled="submittingApproval"
                       title="Batalkan Jadwal Disetujui & Kembalikan Kuota"
                     >
@@ -5750,13 +5791,14 @@ onUnmounted(() => {
           <div
             v-for="req in requestsList"
             :key="req.id"
-            class="approval-item-card"
+            class="approval-item-card clickable-req-card"
             :class="{
               'border-pending': req.status === 'PENDING',
               'border-approved': req.status === 'APPROVED_SESUAI',
               'border-switch': req.status === 'APPROVED_SWITCH',
               'border-rejected': req.status === 'REJECTED'
             }"
+            @click="openRequestDetail(req)"
           >
             <!-- Card Head -->
             <div class="approval-card-header">
@@ -5819,7 +5861,7 @@ onUnmounted(() => {
               <div v-if="req.has_evidence" class="dt-item span-2">
                 <span class="dt-key">Evidence:</span>
                 <div class="dt-val">
-                  <button type="button" class="btn-ev-inline" @click="openEvidencePreview(req)">
+                  <button type="button" class="btn-ev-inline" @click.stop="openEvidencePreview(req)">
                     {{ req.evidence_kind === 'pdf' ? 'Lihat PDF Evidence' : 'Lihat Gambar Evidence' }}
                     ({{ formatFileBytes(req.evidence_size) }})
                   </button>
@@ -5836,7 +5878,7 @@ onUnmounted(() => {
             <div v-if="isDcOrAdmin && req.status === 'PENDING'" class="approval-action-bar">
               <button
                 class="btn-dc-action btn-approve-sesuai"
-                @click="approveSesuai(req)"
+                @click.stop="approveSesuai(req)"
                 :disabled="submittingApproval"
               >
                 ✓ Setujui Sesuai
@@ -5849,14 +5891,14 @@ onUnmounted(() => {
               <button
                 v-if="!req.company_approved"
                 class="btn-dc-action btn-approve-sesuai"
-                @click="approveCompanySingle(req)"
+                @click.stop="approveCompanySingle(req)"
                 :disabled="submittingApproval"
               >
                 🏢 Sahkan Actual
               </button>
               <button
                 class="btn-dc-action btn-reject-req"
-                @click="cancelCutiRequest(req)"
+                @click.stop="cancelCutiRequest(req)"
                 :disabled="submittingApproval"
               >
                 ✕ Batalkan
@@ -6099,13 +6141,18 @@ onUnmounted(() => {
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="c in myCtdHistoryList" :key="'my-ctd-' + c.id">
+                <tr
+                  v-for="c in myCtdHistoryList"
+                  :key="'my-ctd-' + c.id"
+                  class="clickable-req-row"
+                  @click="openRequestDetail(c)"
+                >
                   <td><strong>{{ formatDate(c.start_date) }}</strong></td>
                   <td>
-                    <div class="reason-cell-preview">{{ c.alasan }}</div>
+                    <div class="reason-cell-preview" :title="c.alasan">{{ c.alasan }}</div>
                     <div v-if="c.switch_notes" class="text-xs text-muted mt-4">DC: {{ c.switch_notes }}</div>
                     <div v-if="c.has_evidence" class="mt-4">
-                      <button type="button" class="btn-ev-inline" @click="openEvidencePreview(c)">
+                      <button type="button" class="btn-ev-inline" @click.stop="openEvidencePreview(c)">
                         {{ c.evidence_kind === 'pdf' ? 'Lihat Evidence PDF' : 'Lihat Evidence Gambar' }}
                       </button>
                     </div>
@@ -6122,7 +6169,7 @@ onUnmounted(() => {
                       type="button"
                       class="btn-table-action btn-act-reject"
                       :disabled="submittingApproval"
-                      @click="cancelCutiRequest(c)"
+                      @click.stop="cancelCutiRequest(c)"
                     >
                       Batalkan
                     </button>
@@ -6280,7 +6327,12 @@ onUnmounted(() => {
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="(c, cIdx) in ctdHistoryList" :key="c.id">
+                <tr
+                  v-for="(c, cIdx) in ctdHistoryList"
+                  :key="c.id"
+                  class="clickable-req-row"
+                  @click="openRequestDetail(c)"
+                >
                   <td>{{ cIdx + 1 }}</td>
                   <td><strong class="text-slate">{{ c.nama }}</strong></td>
                   <td><span class="layanan-cell-tag">{{ c.layanan || 'CSO Operasional' }}</span></td>
@@ -6301,7 +6353,7 @@ onUnmounted(() => {
                       <em>DC:</em> {{ c.switch_notes }}
                     </div>
                     <div v-if="c.has_evidence" class="mt-4">
-                      <button type="button" class="btn-ev-inline" @click="openEvidencePreview(c)">
+                      <button type="button" class="btn-ev-inline" @click.stop="openEvidencePreview(c)">
                         {{ c.evidence_kind === 'pdf' ? 'Lihat Evidence PDF' : 'Lihat Evidence Gambar' }}
                       </button>
                     </div>
@@ -6318,7 +6370,7 @@ onUnmounted(() => {
                         type="button"
                         class="btn-table-action btn-act-approve"
                         :disabled="submittingApproval"
-                        @click="approveSesuai(c)"
+                        @click.stop="approveSesuai(c)"
                         title="Setujui CTD, Potong Kuota &amp; Update Jadwal Bulanan"
                       >
                         ✓ Setujui (ACC)
@@ -6327,7 +6379,7 @@ onUnmounted(() => {
                         type="button"
                         class="btn-table-action btn-act-reject"
                         :disabled="submittingApproval"
-                        @click="rejectRequest(c)"
+                        @click.stop="rejectRequest(c)"
                         title="Tolak Pengajuan CTD"
                       >
                         ✕ Tolak
@@ -6338,7 +6390,7 @@ onUnmounted(() => {
                         type="button"
                         class="btn-table-action btn-act-reject"
                         :disabled="submittingApproval"
-                        @click="cancelCutiRequest(c)"
+                        @click.stop="cancelCutiRequest(c)"
                         title="Batalkan CTD, Kembalikan 1 Hari Kuota &amp; Pulihkan Jadwal Bulanan"
                       >
                         Batalkan CTD
@@ -7651,6 +7703,130 @@ onUnmounted(() => {
             </button>
           </div>
         </form>
+      </div>
+    </div>
+
+    <!-- ─── MODAL DETAIL PENGAJUAN LENGKAP (ALASAN & CATATAN TANPA TERPOTONG) ─── -->
+    <div v-if="showRequestDetailModal && requestDetailData" class="modal-backdrop" @click.self="showRequestDetailModal = false">
+      <div class="modal-card req-detail-modal-card">
+        <div class="modal-head">
+          <div style="min-width: 0; flex: 1;">
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <h3 class="modal-title" style="white-space: normal; word-break: break-word; overflow-wrap: anywhere;">
+                {{ requestDetailData.nama }}
+              </h3>
+              <span
+                class="cell-pill"
+                :class="getRequestTypePillClass(requestDetailData.request_type)"
+                style="height: 22px; padding: 0 9px; width: auto;"
+              >
+                {{ getRequestTypeLabel(requestDetailData.request_type, true) }}
+              </span>
+              <span class="theme-status-chip" :class="(requestDetailData.status || 'PENDING').toLowerCase()">
+                {{ getReqStatusLabel(requestDetailData.status) }}
+              </span>
+            </div>
+            <span class="modal-sub-info" style="white-space: normal; word-break: break-word; overflow-wrap: anywhere;">
+              {{ requestDetailData.layanan || '-' }}
+              <template v-if="requestDetailData.id"> &bull; Req #{{ requestDetailData.id }}</template>
+            </span>
+          </div>
+          <button type="button" class="modal-close-btn" @click="showRequestDetailModal = false">&times;</button>
+        </div>
+
+        <div class="modal-body req-detail-body">
+          <div class="req-detail-info-grid">
+            <div class="req-detail-cell">
+              <span class="req-detail-lbl">TANGGAL DIAJUKAN</span>
+              <div class="req-detail-val">{{ formatRequestDates(requestDetailData) }}</div>
+            </div>
+            <div class="req-detail-cell">
+              <span class="req-detail-lbl">DURASI</span>
+              <div class="req-detail-val">{{ requestDetailData.total_days || 1 }} Hari</div>
+            </div>
+            <div v-if="requestDetailData.status === 'APPROVED_SWITCH' && requestDetailData.dates_approved?.length" class="req-detail-cell span-2">
+              <span class="req-detail-lbl text-blue">TANGGAL DISETUJUI (SWITCH)</span>
+              <div class="req-detail-val text-blue">{{ requestDetailData.dates_approved.join(', ') }}</div>
+            </div>
+            <div v-if="requestDetailData.approver?.name" class="req-detail-cell">
+              <span class="req-detail-lbl">VALIDATOR DC</span>
+              <div class="req-detail-val">{{ requestDetailData.approver.name }}</div>
+            </div>
+            <div v-if="requestDetailData.kehadiran_pct !== undefined && requestDetailData.kehadiran_pct !== null" class="req-detail-cell">
+              <span class="req-detail-lbl">KEHADIRAN / KETEPATAN</span>
+              <div class="req-detail-val">{{ requestDetailData.kehadiran_pct }}% / {{ requestDetailData.ketepatan_hadir_pct ?? 100 }}%</div>
+            </div>
+          </div>
+
+          <div class="req-detail-text-section">
+            <span class="req-detail-lbl">ALASAN LENGKAP</span>
+            <div class="req-detail-text-box">{{ requestDetailData.alasan || '-' }}</div>
+          </div>
+
+          <div v-if="requestDetailData.switch_notes" class="req-detail-text-section">
+            <span class="req-detail-lbl text-blue">CATATAN DESK CONTROL (DC)</span>
+            <div class="req-detail-text-box is-dc-note">{{ requestDetailData.switch_notes }}</div>
+          </div>
+
+          <div v-if="requestDetailData.has_evidence" class="req-detail-text-section">
+            <span class="req-detail-lbl">EVIDENCE</span>
+            <div class="ev-selected-card">
+              <img
+                v-if="requestDetailData.evidence_kind === 'image'"
+                :src="getRequestEvidenceUrl(requestDetailData.id)"
+                alt="Evidence"
+                class="ev-thumb-mini"
+                @click="openEvidencePreview(requestDetailData)"
+              />
+              <div v-else class="ev-pdf-icon-box" @click="openEvidencePreview(requestDetailData)">PDF</div>
+              <div class="ev-repo-meta">
+                <div class="req-detail-val" style="font-size: 0.82rem;">{{ requestDetailData.evidence_original_name || 'evidence' }}</div>
+                <div class="ev-repo-sub">
+                  <span>{{ formatFileBytes(requestDetailData.evidence_size) }}</span>
+                  <span v-if="getCompressionBadgeText(requestDetailData)" class="ev-comp-badge" :class="requestDetailData.evidence_kind === 'pdf' ? 'is-pdf' : 'is-img'">
+                    {{ getCompressionBadgeText(requestDetailData) }}
+                  </span>
+                </div>
+              </div>
+              <div class="ev-repo-actions">
+                <button type="button" class="btn-ev-mini is-view" @click="openEvidencePreview(requestDetailData)">Lihat</button>
+                <a :href="getRequestEvidenceUrl(requestDetailData.id, true)" target="_blank" rel="noopener" class="btn-ev-mini is-dl">Unduh</a>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <template v-if="isDcOrAdmin && requestDetailData.status === 'PENDING'">
+            <button
+              type="button"
+              class="btn-table-action btn-act-approve"
+              :disabled="submittingApproval"
+              @click="showRequestDetailModal = false; approveSesuai(requestDetailData);"
+            >
+              ✓ Setujui (ACC)
+            </button>
+            <button
+              type="button"
+              class="btn-table-action btn-act-reject"
+              :disabled="submittingApproval"
+              @click="showRequestDetailModal = false; rejectRequest(requestDetailData);"
+            >
+              ✕ Tolak
+            </button>
+          </template>
+          <template v-else-if="isDcOrAdmin && (requestDetailData.status === 'APPROVED_SESUAI' || requestDetailData.status === 'APPROVED_SWITCH')">
+            <button
+              type="button"
+              class="btn-table-action btn-act-reject"
+              :disabled="submittingApproval"
+              @click="showRequestDetailModal = false; cancelCutiRequest(requestDetailData);"
+            >
+              Batalkan
+            </button>
+          </template>
+          <button type="button" class="btn-secondary" @click="showRequestDetailModal = false">Tutup</button>
+        </div>
       </div>
     </div>
 
@@ -9875,7 +10051,12 @@ select.theme-form-input {
   font-size: 0.8rem;
 }
 .dt-key { color: #64748b; font-size: 0.72rem; }
-.dt-val { color: #0f172a; }
+.dt-val {
+  color: #0f172a;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
 
 .switch-box {
   background: #eff6ff;
@@ -11983,5 +12164,99 @@ tr.is-row-selected td {
   width: 100%;
   height: 100%;
   border: none;
+}
+.clickable-req-row {
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+.clickable-req-row:hover td {
+  background-color: #f8fafc;
+}
+.clickable-req-card {
+  cursor: pointer;
+  transition: box-shadow 0.15s ease, transform 0.15s ease;
+}
+.clickable-req-card:hover {
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.08);
+  transform: translateY(-1px);
+}
+.req-detail-modal-card {
+  width: min(640px, 95vw) !important;
+  max-width: 95vw !important;
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+}
+.req-detail-modal-card > .modal-head,
+.req-detail-modal-card > .modal-footer {
+  flex-shrink: 0;
+}
+.req-detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+  flex: 1;
+}
+.req-detail-info-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+.req-detail-cell {
+  min-width: 0;
+}
+.req-detail-cell.span-2 {
+  grid-column: span 2;
+}
+.req-detail-lbl {
+  display: block;
+  font-size: 0.69rem;
+  font-weight: 800;
+  color: #64748b;
+  letter-spacing: 0.03em;
+  margin-bottom: 3px;
+}
+.req-detail-val {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: #0f172a;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.req-detail-text-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.req-detail-text-box {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 0.88rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.req-detail-text-box.is-dc-note {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  color: #1e3a8a;
+}
+@media (max-width: 600px) {
+  .req-detail-info-grid {
+    grid-template-columns: 1fr;
+  }
+  .req-detail-cell.span-2 {
+    grid-column: span 1;
+  }
 }
 </style>

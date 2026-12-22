@@ -173,12 +173,15 @@ onUnmounted(() => {
 
 .adm-card {
   width: 100%;
-  max-width: 440px;
+  max-width: 520px;
+  max-height: 90vh;
   background: #ffffff;
   border: 1px solid #e2e8f0;
   border-radius: 16px;
   box-shadow: 0 20px 45px rgba(15, 23, 42, 0.22);
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
   animation: admPopIn 0.16s ease-out;
 }
 
@@ -198,6 +201,7 @@ onUnmounted(() => {
   align-items: flex-start;
   gap: 12px;
   padding: 18px 18px 10px;
+  flex-shrink: 0;
 }
 .adm-head.is-compact-head {
   align-items: center;
@@ -228,14 +232,19 @@ onUnmounted(() => {
   font-size: 1rem;
   font-weight: 800;
   color: #0f172a;
-  line-height: 1.3;
+  line-height: 1.35;
+  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .adm-message {
   margin: 4px 0 0;
   font-size: 0.83rem;
   color: #475569;
-  line-height: 1.45;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .adm-close-x {
@@ -264,6 +273,8 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  overflow-y: auto;
+  flex: 1;
 }
 
 .adm-details-box {
@@ -294,7 +305,10 @@ onUnmounted(() => {
   color: #0f172a;
   font-weight: 700;
   text-align: right;
+  white-space: pre-wrap;
   word-break: break-word;
+  overflow-wrap: anywhere;
+  max-width: 65%;
 }
 .adm-detail-val.is-green { color: #059669; }
 .adm-detail-val.is-red { color: #dc2626; }
@@ -351,6 +365,7 @@ onUnmounted(() => {
   padding: 12px 18px 16px;
   background: #f8fafc;
   border-top: 1px solid #f1f5f9;
+  flex-shrink: 0;
 }
 
 .adm-btn {
