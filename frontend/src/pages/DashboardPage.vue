@@ -1,5 +1,6 @@
 <script setup>
-import { computed, onMounted, ref, watch, nextTick } from 'vue';
+import { computed, onMounted, ref } from 'vue';
+import VueApexCharts from 'vue3-apexcharts';
 import { useAuthStore } from '../stores/auth';
 import api from '../services/api';
 import NakerCutiDashboardSection from '../components/NakerCutiDashboardSection.vue';
@@ -37,57 +38,112 @@ function formatDurasi(minutes) {
   return `${m}m`;
 }
 
-let statusChartInstance = null;
-let categoryChartInstance = null;
+const statusChartSeries = computed(() => [
+  Number(summary.value?.open || 0),
+  Number(summary.value?.in_progress || 0),
+  Number(summary.value?.closed || 0),
+]);
 
-watch(summary, async (newVal) => {
-  if (!newVal) return;
-  await nextTick();
-
-  // Render Status Chart
-  const ctxStatus = document.getElementById('statusChart');
-  if (ctxStatus) {
-    if (statusChartInstance) statusChartInstance.destroy();
-    statusChartInstance = new window.Chart(ctxStatus, {
-      type: 'doughnut',
-      data: {
-        labels: ['Open', 'In Progress', 'Closed'],
-        datasets: [{
-          data: [newVal.open || 0, newVal.in_progress || 0, newVal.closed || 0],
-          backgroundColor: ['#ef4444', '#f59e0b', '#10b981'],
-          borderWidth: 0
-        }]
+const statusChartOptions = computed(() => ({
+  chart: {
+    type: 'donut',
+    toolbar: { show: false },
+    fontFamily: 'inherit',
+  },
+  labels: ['Open', 'In Progress', 'Closed'],
+  colors: ['#ef4444', '#f59e0b', '#10b981'],
+  stroke: { show: true, width: 2, colors: ['#ffffff'] },
+  dataLabels: { enabled: false },
+  plotOptions: {
+    pie: {
+      donut: {
+        size: '72%',
+        labels: {
+          show: true,
+          name: { show: true, fontSize: '12px', fontWeight: 700, color: '#64748b' },
+          value: { show: true, fontSize: '20px', fontWeight: 800, color: '#0f172a' },
+          total: {
+            show: true,
+            label: 'Total Tiket',
+            color: '#64748b',
+            fontSize: '11px',
+            fontWeight: 700,
+            formatter: (w) => w.globals.seriesTotals.reduce((a, b) => a + b, 0),
+          },
+        },
       },
-      options: { responsive: true, maintainAspectRatio: false, cutout: '75%', plugins: { legend: { position: 'bottom' } } }
-    });
-  }
+    },
+  },
+  legend: {
+    position: 'bottom',
+    fontSize: '12px',
+    fontWeight: 600,
+    labels: { colors: '#334155' },
+    markers: { size: 6, shape: 'circle' },
+  },
+  tooltip: {
+    theme: 'dark',
+    y: {
+      formatter: (val) => `${val} tiket`,
+    },
+  },
+}));
 
-  // Render Category Chart
-  const ctxCategory = document.getElementById('categoryChart');
-  if (ctxCategory) {
-    if (categoryChartInstance) categoryChartInstance.destroy();
-    // Convert object to array of [key, value], sort descending by value, and extract back
-    const sortedKategori = Object.entries(newVal.by_kategori || {})
-      .sort((a, b) => b[1] - a[1]);
-    
-    const catLabels = sortedKategori.map(item => item[0]);
-    const catData = sortedKategori.map(item => item[1]);
-    
-    categoryChartInstance = new window.Chart(ctxCategory, {
-      type: 'bar',
-      data: {
-        labels: catLabels.length ? catLabels : ['Tanpa Kategori'],
-        datasets: [{
-          label: 'Jumlah Tiket',
-          data: catData.length ? catData : [0],
-          backgroundColor: '#3b82f6',
-          borderRadius: 4
-        }]
-      },
-      options: { responsive: true, maintainAspectRatio: false, scales: { y: { beginAtZero: true, ticks: { stepSize: 1 } } }, plugins: { legend: { display: false } } }
-    });
-  }
+const sortedCategories = computed(() => {
+  const entries = Object.entries(summary.value?.by_kategori || {}).sort((a, b) => b[1] - a[1]);
+  return entries.length ? entries : [['Tanpa Kategori', 0]];
 });
+
+const categoryChartSeries = computed(() => [
+  {
+    name: 'Jumlah Tiket',
+    data: sortedCategories.value.map(([, count]) => Number(count || 0)),
+  },
+]);
+
+const categoryChartOptions = computed(() => ({
+  chart: {
+    type: 'bar',
+    toolbar: { show: false },
+    fontFamily: 'inherit',
+  },
+  colors: ['#3b82f6'],
+  plotOptions: {
+    bar: {
+      borderRadius: 6,
+      columnWidth: '50%',
+    },
+  },
+  dataLabels: { enabled: false },
+  grid: {
+    borderColor: '#e2e8f0',
+    strokeDashArray: 4,
+  },
+  xaxis: {
+    categories: sortedCategories.value.map(([label]) => label),
+    axisBorder: { color: '#e2e8f0' },
+    axisTicks: { show: false },
+    labels: {
+      style: { colors: '#64748b', fontSize: '11px', fontWeight: 600 },
+    },
+  },
+  yaxis: {
+    min: 0,
+    forceNiceScale: true,
+    decimalsInFloat: 0,
+    labels: {
+      style: { colors: '#64748b', fontSize: '11px', fontWeight: 600 },
+      formatter: (val) => `${Math.round(val)}`,
+    },
+  },
+  legend: { show: false },
+  tooltip: {
+    theme: 'dark',
+    y: {
+      formatter: (val) => `${val} tiket`,
+    },
+  },
+}));
 
 onMounted(() => {
   if (!isDcPrimary.value) {
@@ -218,16 +274,26 @@ onMounted(() => {
       <!-- By Status -->
       <div class="corp-chart-card">
         <h3 class="corp-chart-title">Statistik Status Tiket</h3>
-        <div style="position: relative; height: 260px; margin-top: 16px;">
-          <canvas id="statusChart"></canvas>
+        <div style="margin-top: 12px;">
+          <VueApexCharts
+            type="donut"
+            height="270"
+            :options="statusChartOptions"
+            :series="statusChartSeries"
+          />
         </div>
       </div>
 
       <!-- By Kategori -->
       <div class="corp-chart-card" style="grid-column: span 2;">
         <h3 class="corp-chart-title">Tiket Berdasarkan Kategori</h3>
-        <div style="position: relative; height: 260px; margin-top: 16px;">
-          <canvas id="categoryChart"></canvas>
+        <div style="margin-top: 12px;">
+          <VueApexCharts
+            type="bar"
+            height="270"
+            :options="categoryChartOptions"
+            :series="categoryChartSeries"
+          />
         </div>
       </div>
 

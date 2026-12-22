@@ -146,6 +146,9 @@ export default defineConfig(({ mode }) => {
               if (id.includes('mammoth')) {
                 return 'vendor-mammoth';
               }
+              if (id.includes('apexcharts')) {
+                return 'vendor-apexcharts';
+              }
               if (id.includes('vue') || id.includes('pinia') || id.includes('vue-router') || id.includes('axios')) {
                 return 'vendor-core';
               }

@@ -14,6 +14,9 @@ importers:
       '@tiptap/vue-3':
         specifier: ^3.32.0
         version: 3.32.0(@floating-ui/dom@1.8.0)(@tiptap/core@3.32.0(@tiptap/pm@3.32.0))(@tiptap/pm@3.32.0)(vue@3.5.40)
+      apexcharts:
+        specifier: ^8.10.1
+        version: 8.10.1
       axios:
         specifier: ^1.8.2
         version: 1.19.0(debug@4.4.3)
@@ -35,6 +38,9 @@ importers:
       vue-router:
         specifier: ^4.5.1
         version: 4.6.4(vue@3.5.40)
+      vue3-apexcharts:
+        specifier: ^1.11.3
+        version: 1.11.3(apexcharts@8.10.1)(vue@3.5.40)
       xlsx:
         specifier: ^0.18.5
         version: 0.18.5
@@ -561,6 +567,13 @@ packages:
   agent-base@6.0.2:
     resolution: {integrity: sha512-RZNwNclF7+MS/8bDg70amg32dyeZGZxiDuQmZxKLAlQjr3jGyLx+4Kkk58UO7D2QdgFIQCovuSuZESne6RG6XQ==}
     engines: {node: '>= 6.0.0'}
+
+  apex-commons@0.11.1:
+    resolution: {integrity: sha512-NZSuYHD8Yhag7c9a7eeRoYjd01XaIRQ5bE2KBgZU3J59FSs9CzZa7kzYIIs5ibLfEGES3ShbD8aDYhqrMisKSQ==}
+
+  apexcharts@8.10.1:
+    resolution: {integrity: sha512-PBhm6fs9pyc2M27EV0dJ8LkHPUQVgQ7IyKEWuEABEnSV9r53tfQapynLsme3kRy11kY3/FeoOGWEZyV0br886w==}
+    engines: {node: ^20.19.0 || ^22.12.0 || >=24.0.0}
 
   archiver-utils@2.1.0:
     resolution: {integrity: sha512-bEL/yUb/fNNiNTuUz979Z0Yg5L+LzLxGJz8x79lYmR54fmTIb6ob/hNQgkQnIUDWIFjZVQwl9Xs356I6BAMHfw==}
@@ -1129,6 +1142,12 @@ packages:
     peerDependencies:
       vue: ^3.5.0
 
+  vue3-apexcharts@1.11.3:
+    resolution: {integrity: sha512-YmXi+cslU5XYg3uNF30R3B2MS7TfHsx1bcemi389GipELpzS4jGCs/iZjeXm8R3Brgrlp/ZqOpwemd39AmGWVQ==}
+    peerDependencies:
+      apexcharts: '>=5.10.0'
+      vue: '>=3.0.0'
+
   vue@3.5.40:
     resolution: {integrity: sha512-+8PJ4SJXdn/cHGImF4CKdxlWHIN5Dkt7DoufRREM6h6uVCx2m7QxgcEQmmzyOK8A9mcafg7sFbJFYsdFVubTig==}
     peerDependencies:
@@ -1598,6 +1617,12 @@ snapshots:
       debug: 4.4.3
     transitivePeerDependencies:
       - supports-color
+
+  apex-commons@0.11.1: {}
+
+  apexcharts@8.10.1:
+    dependencies:
+      apex-commons: 0.11.1
 
   archiver-utils@2.1.0:
     dependencies:
@@ -2242,6 +2267,11 @@ snapshots:
   vue-router@4.6.4(vue@3.5.40):
     dependencies:
       '@vue/devtools-api': 6.6.4
+      vue: 3.5.40
+
+  vue3-apexcharts@1.11.3(apexcharts@8.10.1)(vue@3.5.40):
+    dependencies:
+      apexcharts: 8.10.1
       vue: 3.5.40
 
   vue@3.5.40:
