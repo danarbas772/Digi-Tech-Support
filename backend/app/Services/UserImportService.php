@@ -140,6 +140,9 @@ class UserImportService
         foreach ($fields as $key => $label) {
             $oldVal = trim((string)($before[$key] ?? ''));
             $newVal = trim((string)($after[$key] ?? ''));
+            if ($key === 'jabatan' && $oldVal !== '' && $newVal !== '' && $this->ruleService->areSameLayanan($oldVal, $newVal)) {
+                continue;
+            }
             if (strcasecmp($oldVal, $newVal) !== 0 && !($oldVal === '' && $newVal === '')) {
                 $diffs[] = [
                     'field' => $key,

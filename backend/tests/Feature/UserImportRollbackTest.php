@@ -457,4 +457,83 @@ class UserImportRollbackTest extends TestCase
         $this->assertEquals('CSO DIGILIVE CHAT - MY ICON+', $agent->jabatan);
         $this->assertEquals([], $agent->ploting_history);
     }
+
+    public function test_same_layanan_with_format_alias_is_counted_as_tetap_not_mutasi(): void
+    {
+        // Naker eksisting berlayanan MYICON+ (ICHAT)
+        $agent = User::factory()->create([
+            'name'    => 'ANNISA APRILLIA CHUSNIA',
+            'email'   => 'annisa.chusnia@ts.internal',
+            'gender'  => 'WANITA',
+            'jabatan' => 'CSO DIGILIVE CHAT - MYICON+ (ICHAT)',
+        ]);
+        $agent->assignRole('Agent');
+
+        // Upload User Management dengan penulisan "CSO DIGILIVE CHAT - MY ICON+"
+        $csv = "NAMA,JK,LAYANAN,SIP\nANNISA APRILLIA CHUSNIA,P,CSO DIGILIVE CHAT - MY ICON+,annisa.chusnia\n";
+        $file = UploadedFile::fake()->createWithContent('PLOTINGAN_JANUARI_2026.csv', $csv);
+
+        $previewRes = $this->actingAs($this->admin, 'sanctum')
+            ->post('/api/users/import/preview', ['file' => $file]);
+
+        $previewRes->assertStatus(200)
+            ->assertJsonPath('layanan_changed_count', 0)
+            ->assertJsonPath('data.0.status', 'tetap')
+            ->assertJsonPath('data.0.is_layanan_changed', false);
+
+        $importRes = $this->actingAs($this->admin, 'sanctum')
+            ->postJson('/api/users/import', [
+                'tahun' => 2026,
+                'bulan' => 1,
+                'users' => $previewRes->json('data'),
+            ]);
+
+        $importRes->assertStatus(200)
+            ->assertJsonPath('mutated_count', 0);
+
+        $agent->refresh();
+        $this->assertEmpty($agent->ploting_history ?? []);
+
+        // Uji juga upload Jadwal Final berurutan: Jan (CSO DIGILIVE CHAT - MY ICON+) -> Feb (CSO DIGILIVE CHAT - MYICON+ (ICHAT))
+        $janCsv = "NAMA,LAYANAN,TEAM LEADER,2026-01-01,2026-01-02,2026-01-03,2026-01-04,2026-01-05,2026-01-06,2026-01-07\r\n"
+            . "ANNISA APRILLIA CHUSNIA,CSO DIGILIVE CHAT - MY ICON+,TL A,P,P,L,P,P,L,P\r\n";
+        $this->actingAs($this->admin, 'sanctum')
+            ->post('/api/cuti/final-schedules', [
+                'tahun'              => 2026,
+                'bulan'              => 1,
+                'auto_detect_period' => 1,
+                'title'              => 'Jadwal Jan',
+                'file'               => UploadedFile::fake()->createWithContent('jadwal_jan_2026.csv', $janCsv),
+            ], ['Accept' => 'application/json'])->assertStatus(201);
+
+        $febCsv = "NAMA,LAYANAN,TEAM LEADER,2026-02-01,2026-02-02,2026-02-03,2026-02-04,2026-02-05,2026-02-06,2026-02-07\r\n"
+            . "ANNISA APRILLIA CHUSNIA,CSO DIGILIVE CHAT - MYICON+ (ICHAT),TL A,S,S,L,S,S,L,S\r\n";
+        $febPreview = $this->actingAs($this->admin, 'sanctum')
+            ->post('/api/cuti/final-schedules/preview', [
+                'tahun' => 2026,
+                'bulan' => 2,
+                'file'  => UploadedFile::fake()->createWithContent('jadwal_feb_2026.csv', $febCsv),
+            ], ['Accept' => 'application/json']);
+
+        $febPreview->assertStatus(200)
+            ->assertJsonPath('change_summary.layanan_changed_count', 0);
+
+        // Bandingkan dengan mutasi nyata (CSO INBOUND -> CSO OUTBOUND) tetap terhitung pindah layanan
+        $inboundUser = User::factory()->create([
+            'name'    => 'BUDI PINDAH',
+            'email'   => 'budi.pindah@ts.internal',
+            'jabatan' => 'CSO INBOUND',
+        ]);
+        $inboundUser->assignRole('Agent');
+
+        $csvDiff = "NAMA,JK,LAYANAN,SIP\nBUDI PINDAH,L,CSO OUTBOUND,budi.pindah\n";
+        $diffPreview = $this->actingAs($this->admin, 'sanctum')
+            ->post('/api/users/import/preview', [
+                'file' => UploadedFile::fake()->createWithContent('PLOTINGAN_FEB_2026.csv', $csvDiff),
+            ]);
+
+        $diffPreview->assertStatus(200)
+            ->assertJsonPath('layanan_changed_count', 1)
+            ->assertJsonPath('data.0.status', 'layanan_changed');
+    }
 }

@@ -140,7 +140,7 @@ class UserController extends Controller
             $user->password = Hash::make($validated['password']);
         }
 
-        $layananChanged = $oldJabatan !== '' && $newJabatan !== null && strcasecmp($oldJabatan, $newJabatan) !== 0;
+        $layananChanged = $oldJabatan !== '' && $newJabatan !== null && !$this->ruleService->areSameLayanan($oldJabatan, $newJabatan);
         $roleChanged = $oldRole !== $newRole;
         if ($layananChanged || ($roleChanged && ($oldJabatan !== '' || $newJabatan !== null))) {
             $actorName = $request->user()?->name ?: 'User Management';
@@ -822,7 +822,8 @@ class UserController extends Controller
                     $row['is_spv'] = false;
                     $row['role'] = $targetRole;
 
-                    $isLayananChanged = (!empty($prevJabatan) && !empty(trim((string)$row['jabatan'])) && strcasecmp($prevJabatan, trim($row['jabatan'])) !== 0);
+                    $newRowJabatan = trim((string)($row['jabatan'] ?? ''));
+                    $isLayananChanged = ($prevJabatan !== '' && $newRowJabatan !== '' && !$this->ruleService->areSameLayanan($prevJabatan, $newRowJabatan));
                     $isRoleChanged = ($prevRole !== $targetRole);
 
                     $row['is_layanan_changed'] = $isLayananChanged;
@@ -1346,7 +1347,7 @@ class UserController extends Controller
                 }
 
                 // Catat audit trail ploting_history jika ada perubahan layanan / role / TL pada naker existing
-                $layananChanged = !$isNew && !$isResignRow && !empty($user->jabatan) && strcasecmp((string)$oldJabatan, (string)$user->jabatan) !== 0;
+                $layananChanged = !$isNew && !$isResignRow && !empty($oldJabatan) && !empty($user->jabatan) && !$this->ruleService->areSameLayanan((string)$oldJabatan, (string)$user->jabatan);
                 $roleChanged = !$isNew && !$isResignRow && ($oldRole !== $newRole);
                 $tlChanged = !$isNew && !$isResignRow && !empty($user->team_leader) && strcasecmp((string)$oldTl, (string)$user->team_leader) !== 0;
 

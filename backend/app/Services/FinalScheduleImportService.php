@@ -57,22 +57,7 @@ class FinalScheduleImportService
 
     public function canonicalLayananAlias(?string $layanan): string
     {
-        $norm = $this->normalizeLayananKey($layanan);
-        if ($norm === '') {
-            return '';
-        }
-
-        if (str_contains($norm, 'ichat') || str_contains($norm, 'myicon') || str_contains($norm, 'my icon')) {
-            return 'cso_digilive_ichat';
-        }
-        if (str_contains($norm, 'digilive') && (str_contains($norm, 'dm') || str_contains($norm, 'social media') || str_contains($norm, 'wa'))) {
-            return 'cso_digilive_dm';
-        }
-        if (str_contains($norm, 'backoffice') || str_contains($norm, 'back office')) {
-            return 'cso_back_office';
-        }
-
-        return preg_replace('/[^a-z0-9]+/', '_', $norm);
+        return $this->ruleService->canonicalLayananKey($layanan);
     }
 
     public static function classifyShiftCode(?string $code): string
@@ -513,12 +498,11 @@ class FinalScheduleImportService
             } else {
                 $prevLayananChanged = $prevSchedLayanan !== ''
                     && $newSchedLayanan !== ''
-                    && $this->normalizeLayananKey($prevSchedLayanan) !== $this->normalizeLayananKey($newSchedLayanan);
+                    && !$this->ruleService->areSameLayanan($prevSchedLayanan, $newSchedLayanan);
 
                 $masterDiffersFromSched = $masterLayanan !== ''
                     && $newSchedLayanan !== ''
-                    && $this->normalizeLayananKey($masterLayanan) !== $this->normalizeLayananKey($newSchedLayanan)
-                    && $this->canonicalLayananAlias($masterLayanan) !== $this->canonicalLayananAlias($newSchedLayanan);
+                    && !$this->ruleService->areSameLayanan($masterLayanan, $newSchedLayanan);
 
                 // Deteksi apakah Acuan Data Naker diubah belakangan daripada jadwal sebelumnya
                 if ($prevLayananChanged) {
@@ -570,7 +554,7 @@ class FinalScheduleImportService
                     $oldTl = trim((string)$matchedUser->team_leader);
                     $newTl = trim((string)($nk['team_leader'] ?? ''));
 
-                    $jabChanged = $oldJab === '' || $this->normalizeLayananKey($oldJab) !== $this->normalizeLayananKey($newSchedLayanan);
+                    $jabChanged = $oldJab === '' || !$this->ruleService->areSameLayanan($oldJab, $newSchedLayanan);
                     $tlChanged = $newTl !== '' && strcasecmp($oldTl, $newTl) !== 0;
 
                     if ($jabChanged) {

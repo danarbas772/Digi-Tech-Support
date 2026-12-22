@@ -156,6 +156,45 @@ class CutiRuleService
         return strtoupper(preg_replace('/\s+/', ' ', trim((string)$layanan)));
     }
 
+    public function canonicalLayananKey(?string $layanan): string
+    {
+        $norm = strtolower(preg_replace('/\s+/', ' ', trim((string)$layanan)));
+        if ($norm === '' || $norm === '-' || $norm === 'tanpa layanan') {
+            return '';
+        }
+
+        if (str_contains($norm, 'ichat') || str_contains($norm, 'myicon') || str_contains($norm, 'my icon')) {
+            return 'cso_digilive_ichat';
+        }
+        if (str_contains($norm, 'digilive') && (str_contains($norm, 'dm') || str_contains($norm, 'social media') || preg_match('/\bwa\b|whatsapp/', $norm))) {
+            return 'cso_digilive_dm';
+        }
+        if (str_contains($norm, 'backoffice') || str_contains($norm, 'back office')) {
+            return 'cso_back_office';
+        }
+
+        $slug = trim((string)preg_replace('/[^a-z0-9]+/', '_', $norm), '_');
+        if (in_array($slug, ['inbound', 'outbound', 'email'], true)) {
+            return 'cso_' . $slug;
+        }
+        if (str_starts_with($slug, 'non_cso_middle_management_') && !str_contains($slug, 'koordinator')) {
+            return 'non_cso_' . substr($slug, strlen('non_cso_middle_management_'));
+        }
+
+        return $slug;
+    }
+
+    public function areSameLayanan(?string $first, ?string $second): bool
+    {
+        $keyA = $this->canonicalLayananKey($first);
+        $keyB = $this->canonicalLayananKey($second);
+        if ($keyA === '' || $keyB === '') {
+            return $keyA === $keyB;
+        }
+
+        return $keyA === $keyB;
+    }
+
     /**
      * @return array<string, int>
      */
