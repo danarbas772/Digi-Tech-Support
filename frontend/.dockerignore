@@ -7,4 +7,3 @@ node_modules/
 dist/
 Dockerfile
 .dockerignore
-docker/

@@ -25,4 +25,4 @@ COPY --from=builder /app/dist /usr/share/nginx/html
 EXPOSE 80
 
 HEALTHCHECK --interval=20s --timeout=5s --start-period=15s --retries=3 \
-  CMD curl -fsS http://127.0.0.1/up || exit 1
+  CMD curl -fsS http://127.0.0.1/ >/dev/null || exit 1

@@ -41,8 +41,8 @@ if [ "${DB_CONNECTION:-mysql}" = "mysql" ] && [ -n "${DB_HOST:-}" ]; then
   until php -r '
     $host = getenv("DB_HOST") ?: "db";
     $port = getenv("DB_PORT") ?: "3306";
-    $db   = getenv("DB_DATABASE") ?: "ts_db";
-    $user = getenv("DB_USERNAME") ?: "root";
+    $db   = getenv("DB_DATABASE") ?: "digits";
+    $user = getenv("DB_USERNAME") ?: "digits";
     $pass = getenv("DB_PASSWORD") ?: "";
     try {
       new PDO("mysql:host={$host};port={$port};dbname={$db}", $user, $pass, [PDO::ATTR_TIMEOUT => 2]);
