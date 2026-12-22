@@ -1,0 +1,37 @@
+# Override opsional untuk development lokal dengan hot-reload Vite & bind-mount source code.
+# Jalankan: docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
+
+services:
+  backend:
+    build:
+      args:
+        INSTALL_DEV: "true"
+    environment:
+      APP_ENV: local
+      APP_DEBUG: "true"
+      RUN_SEED: ${RUN_SEED:-false}
+    volumes:
+      - ./backend/app:/var/www/html/app
+      - ./backend/config:/var/www/html/config
+      - ./backend/database:/var/www/html/database
+      - ./backend/routes:/var/www/html/routes
+      - ./backend/tests:/var/www/html/tests
+
+  frontend-dev:
+    image: node:20-alpine
+    working_dir: /app
+    command: sh -c "corepack enable && corepack prepare pnpm@10 --activate && pnpm install --frozen-lockfile && pnpm dev --host 0.0.0.0 --port 5173"
+    environment:
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      VITE_API_URL: ${VITE_DEV_API_URL:-http://localhost:8080/api}
+    ports:
+      - "${VITE_DEV_PORT:-5173}:5173"
+    volumes:
+      - ./frontend:/app
+      - frontend_dev_node_modules:/app/node_modules
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  frontend_dev_node_modules:
