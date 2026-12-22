@@ -3510,4 +3510,48 @@ class CutiMonitoringTest extends TestCase
         $entry->refresh();
         $this->assertEquals('P', $entry->days['15'] ?? $entry->days[15]);
     }
+
+    public function test_dc_can_submit_personal_ctd_and_view_in_mine_history(): void
+    {
+        Carbon::setTestNow(Carbon::create(2026, 12, 22, 10, 0, 0, 'Asia/Jakarta'));
+
+        $dc = User::factory()->create([
+            'name'      => 'DEWI INDAH LESTARI',
+            'jabatan'   => 'NON CSO - MIDDLE MANAGEMENT DESK CONTROL',
+            'join_date' => '2024-01-01',
+        ]);
+        $dc->assignRole('DC');
+
+        // DC mengajukan CTD untuk dirinya sendiri sebagai naker
+        $res = $this->actingAs($dc, 'sanctum')->postJson('/api/cuti/ctd', [
+            'nama'    => 'DEWI INDAH LESTARI',
+            'layanan' => 'NON CSO - MIDDLE MANAGEMENT DESK CONTROL',
+            'tanggal' => '2026-12-22',
+            'alasan'  => 'Sakit mendadak DC',
+        ]);
+        $res->assertStatus(201);
+
+        $kuota = CutiKuota::where('user_id', $dc->id)->where('tahun', 2026)->firstOrFail();
+        $this->assertEquals(1, $kuota->cuti_diambil);
+        $this->assertEquals(11, $kuota->sisa_cuti);
+        $this->assertEquals(1, $kuota->total_ctd);
+
+        // Endpoint Riwayat Pengajuan CTD Saya (mine=1) mengembalikan pengajuan CTD milik DC tersebut
+        $mineRes = $this->actingAs($dc, 'sanctum')
+            ->getJson('/api/cuti/requests?request_type=CTD&mine=1&per_page=30')
+            ->assertStatus(200)
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.nama', 'DEWI INDAH LESTARI');
+
+        $ctdId = $mineRes->json('data.0.id');
+
+        // DC dapat membatalkan CTD pribadinya dan kuota kembali 12
+        $this->actingAs($dc, 'sanctum')
+            ->postJson("/api/cuti/requests/{$ctdId}/cancel")
+            ->assertStatus(200);
+
+        $kuota->refresh();
+        $this->assertEquals(0, $kuota->cuti_diambil);
+        $this->assertEquals(12, $kuota->sisa_cuti);
+    }
 }

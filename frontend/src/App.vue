@@ -35,6 +35,7 @@ const MONITORING_TABS = [
   { tab: 'sisa_cuti', label: 'Sisa Cuti Naker' },
   { tab: 'rekap_bulan', label: 'Rekap Bulanan' },
   { tab: 'input_request', label: 'Pengajuan req OFF/CUTI' },
+  { tab: 'pengajuan_ctd', label: 'Pengajuan CTD' },
   { tab: 'cuti_settings', label: 'Setting Kuota & Rules' },
 ];
 

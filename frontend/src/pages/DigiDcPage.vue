@@ -27,10 +27,10 @@ const isDcOrAdmin = computed(() => {
 
 // ─── ACTIVE MAIN MENU & SUB TAB ──────────────────────────────────
 // 3 Menu Navigasi Digi DC:
-// a. Monitoring Cuti: sisa_cuti | rekap_bulan | input_request | cuti_settings
+// a. Monitoring Cuti: sisa_cuti | rekap_bulan | input_request | pengajuan_ctd | cuti_settings
 // b. Approval & Validasi DC: approval_dc | jadwal_matriks | input_ctd | upload_final | upload_labul
 // c. History Naker: history_mutasi | history_resign | history_jadwal
-const MONITORING_TABS = ['sisa_cuti', 'rekap_bulan', 'input_request', 'cuti_settings'];
+const MONITORING_TABS = ['sisa_cuti', 'rekap_bulan', 'input_request', 'pengajuan_ctd', 'cuti_settings'];
 const APPROVAL_TABS = ['approval_dc', 'jadwal_matriks', 'input_ctd', 'upload_final', 'upload_labul'];
 const HISTORY_TABS = ['history_mutasi', 'history_resign', 'history_jadwal'];
 const NAKER_TABS = ['input_request', 'input_ctd'];
@@ -731,7 +731,12 @@ const selectedCtdNakerStats = computed(() => {
   }
   if (!ctdForm.value.nama) return null;
   const norm = ctdForm.value.nama.trim().toLowerCase();
-  return allNakersForSelect.value.find(n => (n.nama || '').trim().toLowerCase() === norm) || null;
+  const found = allNakersForSelect.value.find(n => (n.nama || '').trim().toLowerCase() === norm);
+  if (found) return found;
+  if (myKuota.value && (myKuota.value.nama || '').trim().toLowerCase() === norm) {
+    return myKuota.value;
+  }
+  return null;
 });
 
 const selectedCtdLabulPeriodLabel = computed(() => formatNakerLabulLabel(selectedCtdNakerStats.value));
@@ -852,6 +857,8 @@ const ctdFormYear = computed(() => {
 const submittingCtd = ref(false);
 const loadingCtdList = ref(false);
 const ctdHistoryList = ref([]);
+const loadingMyCtdList = ref(false);
+const myCtdHistoryList = ref([]);
 const ctdStatusFilter = ref('PENDING');
 const ctdLayananFilter = ref('');
 const ctdSearchFilter = ref('');
@@ -964,11 +971,16 @@ async function fetchRekap() {
     totalPages.value   = data.last_page;
     totalRecords.value = data.total;
 
-    if (!isDcOrAdmin.value && myKuota.value) {
-      reqForm.value.nama = myKuota.value.nama;
-      reqForm.value.layanan = myKuota.value.layanan || reqForm.value.layanan;
-      ctdForm.value.nama = myKuota.value.nama;
-      ctdForm.value.layanan = myKuota.value.layanan || ctdForm.value.layanan;
+    if (myKuota.value) {
+      if (!isDcOrAdmin.value) {
+        reqForm.value.nama = myKuota.value.nama;
+        reqForm.value.layanan = myKuota.value.layanan || reqForm.value.layanan;
+        ctdForm.value.nama = myKuota.value.nama;
+        ctdForm.value.layanan = myKuota.value.layanan || ctdForm.value.layanan;
+      } else if (!ctdForm.value.nama || ctdForm.value.nama.trim().toLowerCase() === (myKuota.value.nama || '').trim().toLowerCase()) {
+        ctdForm.value.nama = myKuota.value.nama;
+        ctdForm.value.layanan = myKuota.value.layanan || ctdForm.value.layanan;
+      }
     }
     fetchDailyQuota();
 
@@ -1139,6 +1151,20 @@ async function fetchRequests() {
   }
 }
 
+async function fetchMyCtdHistory() {
+  loadingMyCtdList.value = true;
+  try {
+    const { data } = await api.get('/cuti/requests', {
+      params: { request_type: 'CTD', mine: 1, per_page: 30 },
+    });
+    myCtdHistoryList.value = Array.isArray(data?.data) ? data.data : [];
+  } catch (err) {
+    console.error('Failed to fetch personal CTD history:', err);
+  } finally {
+    loadingMyCtdList.value = false;
+  }
+}
+
 async function fetchCtdHistory() {
   loadingCtdList.value = true;
   try {
@@ -1157,6 +1183,9 @@ async function fetchCtdHistory() {
         };
     const { data } = await api.get('/cuti/requests', { params });
     ctdHistoryList.value = Array.isArray(data?.data) ? data.data : [];
+    if (!isDcOrAdmin.value) {
+      myCtdHistoryList.value = ctdHistoryList.value;
+    }
     if (data?.counts) {
       ctdStatusCounts.value = data.counts;
     } else if (data?.ctd_pending_count !== undefined) {
@@ -1177,6 +1206,7 @@ function refreshAfterMutation() {
   fetchMyRequests();
   fetchDailyQuota();
   fetchCtdHistory();
+  fetchMyCtdHistory();
   if (isDcOrAdmin.value) {
     fetchScheduleMatrix();
     fetchRequests();
@@ -1231,8 +1261,15 @@ function handleTabChange(tab, syncRoute = true) {
     }
   } else if (targetTab === 'approval_dc') {
     fetchRequests();
+  } else if (targetTab === 'pengajuan_ctd') {
+    fetchMyCtdHistory();
+    fetchRekap();
+    if (isDcOrAdmin.value) {
+      fetchAllNakersList();
+    }
   } else if (targetTab === 'input_ctd') {
     fetchCtdHistory();
+    fetchMyCtdHistory();
     if (isDcOrAdmin.value) {
       fetchAllNakersList();
     }
@@ -1567,6 +1604,11 @@ async function handleActionDialogConfirm(inputVal) {
 // ─── METHODS: PENGAJUAN & VALIDASI CTD (CUTI MENDADAK) ───────────
 
 function submitCtd() {
+  const targetName = isDcOrAdmin.value ? (ctdForm.value.nama || '').trim() : (ctdForm.value.nama || auth.user?.name || '').trim();
+  if (!targetName) {
+    showPopupAlert('Naker Belum Dipilih', 'Harap pilih nama tenaga kerja (naker) terlebih dahulu.', 'warning');
+    return;
+  }
   const tgl = (ctdForm.value.tanggal || '').trim();
   if (!tgl) {
     showPopupAlert('Tanggal Belum Diisi', 'Harap pilih tanggal CTD.', 'warning');
@@ -1585,7 +1627,6 @@ function submitCtd() {
     return;
   }
 
-  const targetName = isDcOrAdmin.value ? ctdForm.value.nama : (ctdForm.value.nama || auth.user?.name || '');
   openActionDialog({
     mode: 'confirm',
     variant: 'danger',
@@ -2876,6 +2917,7 @@ onMounted(() => {
   fetchRekap();
   fetchMyRequests();
   fetchCtdHistory();
+  fetchMyCtdHistory();
   if (isDcOrAdmin.value) {
     fetchScheduleMatrix();
     fetchRequests();
@@ -2920,7 +2962,7 @@ onUnmounted(() => {
 
     <!-- ─── 1B. Kartu Saldo Cuti Pribadi (Hanya di Tab Monitoring / Pengajuan) ─── -->
     <div
-      v-if="isDcOrAdmin && myKuota && ['cuti_terpakai', 'rekap_bulan', 'input_request', 'input_ctd'].includes(activeTab)"
+      v-if="isDcOrAdmin && myKuota && ['cuti_terpakai', 'rekap_bulan', 'input_request', 'pengajuan_ctd', 'input_ctd'].includes(activeTab)"
       class="my-quota-banner"
     >
       <div class="my-quota-identity">
@@ -2958,13 +3000,6 @@ onUnmounted(() => {
           <span class="mqp-label">Sisa Cuti</span>
           <strong class="mqp-val">{{ myKuota.sisa_cuti ?? 12 }} Hari</strong>
         </div>
-        <button
-          type="button"
-          class="btn-submit-my-req"
-          @click="handleTabChange('input_request')"
-        >
-          + Ajukan Cuti / OFF
-        </button>
       </div>
     </div>
 
@@ -3074,6 +3109,16 @@ onUnmounted(() => {
             @click="handleTabChange('input_request')"
           >
             <span>Pengajuan req OFF/CUTI</span>
+          </button>
+
+          <!-- a4: Pengajuan CTD -->
+          <button
+            type="button"
+            class="seg-tab-btn"
+            :class="{ active: activeTab === 'pengajuan_ctd' }"
+            @click="handleTabChange('pengajuan_ctd')"
+          >
+            <span>Pengajuan CTD</span>
           </button>
 
           <!-- a4: Setting Kuota & Rules -->
@@ -5136,11 +5181,11 @@ onUnmounted(() => {
     </section>
 
     <!-- ═══════════════════════════════════════════════════
-         TAB 6: PENGAJUAN CTD (AGENT) & VALIDASI APPROVAL CTD (DC)
+         TAB 6: PENGAJUAN CTD (NAKER & DC) + VALIDASI APPROVAL CTD (DC)
     ════════════════════════════════════════════════════ -->
-    <section v-if="activeTab === 'input_ctd'" class="dc-tab-body">
-      <!-- TAMPILAN AGENT / TS: PENGAJUAN CTD HARI-H (KHUSUS BULAN BERJALAN) -->
-      <template v-if="!isDcOrAdmin">
+    <section v-if="activeTab === 'input_ctd' || activeTab === 'pengajuan_ctd'" class="dc-tab-body">
+      <!-- FORM PENGAJUAN / INPUT CTD (Untuk Agent/TS pada input_ctd, dan DC sebagai Naker/Pengelola pada pengajuan_ctd) -->
+      <template v-if="activeTab === 'pengajuan_ctd' || !isDcOrAdmin">
         <div class="section-card card form-card-wrap">
           <div class="form-header-box ctd-header-box flex-between flex-wrap gap-12">
             <div style="display: flex; align-items: flex-start; gap: 14px;">
@@ -5152,15 +5197,45 @@ onUnmounted(() => {
                 </p>
               </div>
             </div>
+            <button
+              v-if="isDcOrAdmin"
+              type="button"
+              class="btn-outline-theme"
+              @click="handleTabChange('input_ctd')"
+            >
+              ✅ Validasi &amp; Approval CTD &rarr;
+            </button>
           </div>
 
           <form @submit.prevent="submitCtd" class="dc-form-grid">
             <div class="form-group span-2">
               <label class="theme-form-label">Nama Tenaga Kerja (Naker) <span class="text-red">*</span></label>
-              <div class="locked-naker-box">
-                <strong>{{ ctdForm.nama || auth.user?.name }}</strong>
-                <span class="locked-naker-badge">{{ ctdForm.layanan || selectedCtdNakerStats?.layanan || auth.user?.jabatan || 'Akun Anda' }}</span>
-              </div>
+              <template v-if="isDcOrAdmin">
+                <select
+                  v-model="ctdForm.nama"
+                  @change="onNakerSelectForCtd"
+                  class="theme-form-input"
+                  required
+                >
+                  <option value="">-- Pilih Nama Naker --</option>
+                  <option v-if="myKuota" :value="myKuota.nama">
+                    {{ myKuota.nama }} ({{ myKuota.layanan || 'DC' }} &bull; Sisa: {{ myKuota.sisa_cuti }} hr — Akun Saya)
+                  </option>
+                  <option
+                    v-for="u in allNakersForSelect.filter(n => !myKuota || n.nama.trim().toLowerCase() !== myKuota.nama.trim().toLowerCase())"
+                    :key="'ctd-sel-' + u.nama"
+                    :value="u.nama"
+                  >
+                    {{ u.nama }} ({{ u.layanan || 'CSO' }} &bull; Sisa: {{ u.sisa_cuti }} hr)
+                  </option>
+                </select>
+              </template>
+              <template v-else>
+                <div class="locked-naker-box">
+                  <strong>{{ ctdForm.nama || auth.user?.name }}</strong>
+                  <span class="locked-naker-badge">{{ ctdForm.layanan || selectedCtdNakerStats?.layanan || auth.user?.jabatan || 'Akun Anda' }}</span>
+                </div>
+              </template>
             </div>
 
             <div v-if="selectedCtdNakerStats" class="naker-stats-banner span-2">
@@ -5190,13 +5265,13 @@ onUnmounted(() => {
 
             <div class="form-group span-2">
               <label class="theme-form-label">
-                Tanggal CTD (Khusus Bulan Berjalan: {{ submissionPeriod.current_month_label }}) <span class="text-red">*</span>
+                {{ isDcOrAdmin ? 'Tanggal CTD' : `Tanggal CTD (Khusus Bulan Berjalan: ${submissionPeriod.current_month_label})` }} <span class="text-red">*</span>
               </label>
               <input
                 v-model="ctdForm.tanggal"
                 type="date"
-                :min="currentMonthStartDate"
-                :max="currentMonthEndDate"
+                :min="!isDcOrAdmin ? currentMonthStartDate : undefined"
+                :max="!isDcOrAdmin ? currentMonthEndDate : undefined"
                 class="theme-form-input"
                 required
               />
@@ -5215,7 +5290,7 @@ onUnmounted(() => {
 
             <div v-if="selectedCtdNakerStats && selectedCtdNakerStats.eligible_cuti === false" class="rule-ineligible-alert span-2">
               <strong>⚠️ Belum Memenuhi Rules Masa Kerja ({{ cutiRules.min_tenure_months }} Bulan):</strong>
-              <span>{{ selectedCtdNakerStats.eligibility_reason || 'Anda belum berhak mendapatkan jatah kuota cuti tahunan.' }}</span>
+              <span>{{ selectedCtdNakerStats.eligibility_reason || 'Naker belum berhak mendapatkan jatah kuota cuti tahunan.' }}</span>
             </div>
 
             <div class="form-action-row span-2">
@@ -5224,9 +5299,9 @@ onUnmounted(() => {
                 class="btn-danger-theme btn-submit-ctd"
                 :disabled="submittingCtd || (selectedCtdNakerStats && selectedCtdNakerStats.eligible_cuti === false)"
               >
-                <span v-if="submittingCtd">Mengirim Pengajuan CTD...</span>
+                <span v-if="submittingCtd">{{ isDcOrAdmin ? 'Menyimpan CTD...' : 'Mengirim Pengajuan CTD...' }}</span>
                 <span v-else class="btn-submit-inner">
-                  <span>🚨 Ajukan CTD ke Desk Control</span>
+                  <span>{{ isDcOrAdmin ? '🚨 Catat / Ajukan CTD' : '🚨 Ajukan CTD ke Desk Control' }}</span>
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
                     <line x1="5" y1="12" x2="19" y2="12"></line>
                     <polyline points="12 5 19 12 12 19"></polyline>
@@ -5241,11 +5316,11 @@ onUnmounted(() => {
         <div class="section-card card my-requests-card form-card-wrap">
           <div class="section-card-header flex-between flex-wrap gap-12">
             <h3 class="section-heading">Riwayat Pengajuan CTD Saya</h3>
-            <span class="table-counter-text">Total: <strong>{{ ctdHistoryList.length }}</strong> pengajuan</span>
+            <span class="table-counter-text">Total: <strong>{{ myCtdHistoryList.length }}</strong> pengajuan</span>
           </div>
 
-          <div v-if="loadingCtdList" class="loading-box-mini">Memuat riwayat pengajuan CTD...</div>
-          <div v-else-if="ctdHistoryList.length === 0" class="empty-box-mini">
+          <div v-if="loadingMyCtdList" class="loading-box-mini">Memuat riwayat pengajuan CTD...</div>
+          <div v-else-if="myCtdHistoryList.length === 0" class="empty-box-mini">
             Belum ada riwayat pengajuan CTD atas nama akun Anda.
           </div>
           <div v-else class="table-responsive-wrap">
@@ -5260,7 +5335,7 @@ onUnmounted(() => {
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="c in ctdHistoryList" :key="'my-ctd-' + c.id">
+                <tr v-for="c in myCtdHistoryList" :key="'my-ctd-' + c.id">
                   <td><strong>{{ formatDate(c.start_date) }}</strong></td>
                   <td>
                     <div class="reason-cell-preview">{{ c.alasan }}</div>
@@ -5274,7 +5349,7 @@ onUnmounted(() => {
                   <td>{{ c.approver?.name || '-' }}</td>
                   <td style="text-align: right;">
                     <button
-                      v-if="c.status === 'PENDING'"
+                      v-if="c.status === 'PENDING' || (isDcOrAdmin && (c.status === 'APPROVED_SESUAI' || c.status === 'APPROVED_SWITCH'))"
                       type="button"
                       class="btn-table-action btn-act-reject"
                       :disabled="submittingApproval"
@@ -5302,13 +5377,22 @@ onUnmounted(() => {
                 <p class="section-subheading">Bulan berjalan: <strong>{{ submissionPeriod.current_month_label }}</strong></p>
               </div>
             </div>
-            <button
-              type="button"
-              class="btn-outline-theme"
-              @click="handleTabChange('upload_final')"
-            >
-              📅 Lihat Jadwal Bulanan &rarr;
-            </button>
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <button
+                type="button"
+                class="btn-danger-theme"
+                @click="handleTabChange('pengajuan_ctd')"
+              >
+                🚨 Ajukan / Input CTD
+              </button>
+              <button
+                type="button"
+                class="btn-outline-theme"
+                @click="handleTabChange('upload_final')"
+              >
+                📅 Lihat Jadwal Bulanan &rarr;
+              </button>
+            </div>
           </div>
 
           <!-- Status Filter Pills Bar Khusus CTD -->
