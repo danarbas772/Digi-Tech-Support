@@ -52,6 +52,7 @@ services:
       QUEUE_CONNECTION: database
       FILESYSTEM_DISK: local
       LOG_CHANNEL: stack
+      TINIFY_API_KEY: ${TINIFY_API_KEY:-}
       RUN_MIGRATIONS: ${RUN_MIGRATIONS:-true}
       RUN_SEED: ${RUN_SEED:-false}
     volumes:
@@ -110,6 +111,7 @@ services:
       QUEUE_CONNECTION: database
       FILESYSTEM_DISK: local
       LOG_CHANNEL: stack
+      TINIFY_API_KEY: ${TINIFY_API_KEY:-}
     volumes:
       - backend_storage:/var/www/html/storage
     depends_on:
@@ -142,6 +144,7 @@ services:
       QUEUE_CONNECTION: database
       FILESYSTEM_DISK: local
       LOG_CHANNEL: stack
+      TINIFY_API_KEY: ${TINIFY_API_KEY:-}
     volumes:
       - backend_storage:/var/www/html/storage
     depends_on:
