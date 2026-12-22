@@ -4103,6 +4103,54 @@ class CutiController extends Controller
         ]);
     }
 
+    private function buildMonitoringDedupKey(int $userId, array $h, ?string $fallbackJabatan = null): string
+    {
+        $ev = strtolower(trim((string)($h['event_type'] ?? 'layanan_changed')));
+        $fromLay = $h['from_jabatan'] ?? null;
+        $toLay = $h['to_jabatan'] ?? $fallbackJabatan;
+
+        return strtolower(
+            $userId . '|' . $ev . '|' . ($h['resign_category'] ?? '') . '|'
+            . ($fromLay ?? '') . '|' . ($toLay ?? '') . '|'
+            . ($h['period_label'] ?? '') . '|' . ($h['effective_from'] ?? '')
+        );
+    }
+
+    private function matchesMonitoringFilter(array $c, string $search, string $changeType, string $layananFilter): bool
+    {
+        if ($changeType !== '' && $changeType !== 'all') {
+            if ($changeType === 'pindah_layanan' && !in_array($c['event_type'], ['layanan_changed', 'role_and_layanan_changed'], true)) {
+                return false;
+            } elseif ($changeType === 'resign' && !in_array($c['event_type'], ['resign', 'pemutusan_mendadak'], true)) {
+                return false;
+            } elseif ($changeType === 'role_changed' && !in_array($c['event_type'], ['role_changed', 'role_and_layanan_changed'], true)) {
+                return false;
+            } elseif ($changeType === 'baru' && $c['event_type'] !== 'baru') {
+                return false;
+            }
+        }
+        if ($layananFilter !== '') {
+            $matchesLay = strtolower((string)($c['from_layanan'] ?? '')) === $layananFilter
+                || strtolower((string)($c['to_layanan'] ?? '')) === $layananFilter;
+            if (!$matchesLay) {
+                return false;
+            }
+        }
+        if ($search !== '') {
+            $hay = strtolower(
+                ($c['nama'] ?? '') . ' '
+                . ($c['from_layanan'] ?? '') . ' '
+                . ($c['to_layanan'] ?? '') . ' '
+                . ($c['notes'] ?? '')
+            );
+            if (!str_contains($hay, $search)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     /**
      * Monitoring DC: daftar seluruh perubahan layanan, assesment role, naker baru, dan resign/tereliminasi.
      */
@@ -4140,6 +4188,12 @@ class CutiController extends Controller
                 $fromLay = $h['from_jabatan'] ?? null;
                 $toLay = $h['to_jabatan'] ?? $u->jabatan;
 
+                $dedupKey = $this->buildMonitoringDedupKey($u->id, $h, $u->jabatan);
+                if (isset($seenKeys[$dedupKey])) {
+                    continue;
+                }
+                $seenKeys[$dedupKey] = true;
+
                 if (in_array($ev, ['resign', 'pemutusan_mendadak'], true)) {
                     $resignCount++;
                 } elseif (in_array($ev, ['role_changed', 'role_and_layanan_changed'], true)) {
@@ -4153,8 +4207,9 @@ class CutiController extends Controller
                     $baruCount++;
                 }
 
-                $item = [
+                $changes[] = [
                     'id'                      => "u-{$u->id}-{$idx}",
+                    'hist_index'              => (int)$idx,
                     'user_id'                 => $u->id,
                     'nama'                    => $u->name,
                     'role'                    => $uRole,
@@ -4176,12 +4231,6 @@ class CutiController extends Controller
                     'current_resign_category' => $uResMeta['resign_category'],
                     'resign_effective_label'  => $uResMeta['resign_effective_label'],
                 ];
-
-                $dedupKey = strtolower($u->id . '|' . $ev . '|' . ($h['resign_category'] ?? '') . '|' . ($fromLay ?? '') . '|' . ($toLay ?? '') . '|' . ($h['period_label'] ?? '') . '|' . ($h['effective_from'] ?? ''));
-                if (!isset($seenKeys[$dedupKey])) {
-                    $seenKeys[$dedupKey] = true;
-                    $changes[] = $item;
-                }
             }
         }
 
@@ -4191,38 +4240,10 @@ class CutiController extends Controller
         });
 
         // Filter optional
-        $filtered = array_values(array_filter($changes, function ($c) use ($search, $changeType, $layananFilter) {
-            if ($changeType !== '' && $changeType !== 'all') {
-                if ($changeType === 'pindah_layanan' && !in_array($c['event_type'], ['layanan_changed', 'role_and_layanan_changed'], true)) {
-                    return false;
-                } elseif ($changeType === 'resign' && !in_array($c['event_type'], ['resign', 'pemutusan_mendadak'], true)) {
-                    return false;
-                } elseif ($changeType === 'role_changed' && !in_array($c['event_type'], ['role_changed', 'role_and_layanan_changed'], true)) {
-                    return false;
-                } elseif ($changeType === 'baru' && $c['event_type'] !== 'baru') {
-                    return false;
-                }
-            }
-            if ($layananFilter !== '') {
-                $matchesLay = strtolower((string)($c['from_layanan'] ?? '')) === $layananFilter
-                    || strtolower((string)($c['to_layanan'] ?? '')) === $layananFilter;
-                if (!$matchesLay) {
-                    return false;
-                }
-            }
-            if ($search !== '') {
-                $hay = strtolower(
-                    ($c['nama'] ?? '') . ' '
-                    . ($c['from_layanan'] ?? '') . ' '
-                    . ($c['to_layanan'] ?? '') . ' '
-                    . ($c['notes'] ?? '')
-                );
-                if (!str_contains($hay, $search)) {
-                    return false;
-                }
-            }
-            return true;
-        }));
+        $filtered = array_values(array_filter(
+            $changes,
+            fn ($c) => $this->matchesMonitoringFilter($c, $search, $changeType, $layananFilter)
+        ));
 
         return response()->json([
             'summary' => [
@@ -4233,6 +4254,155 @@ class CutiController extends Controller
                 'role_changed_count'   => $roleCount,
             ],
             'data' => $filtered,
+        ]);
+    }
+
+    /**
+     * Hapus 1 entri log histori perubahan & mutasi pada user tertentu (untuk membersihkan data testing).
+     */
+    public function deleteMonitoringChangeItem(Request $request): JsonResponse
+    {
+        if (!$this->isCutiManager($request->user())) {
+            return response()->json([
+                'message' => 'Hanya Desk Control (DC), SPV, atau Admin yang dapat menghapus log perubahan naker.',
+            ], 403);
+        }
+
+        $validated = $request->validate([
+            'user_id'        => ['required', 'integer', 'exists:users,id'],
+            'hist_index'     => ['nullable', 'integer', 'min:0'],
+            'event_type'     => ['nullable', 'string'],
+            'resign_category'=> ['nullable', 'string'],
+            'from_layanan'   => ['nullable', 'string'],
+            'to_layanan'     => ['nullable', 'string'],
+            'period_label'   => ['nullable', 'string'],
+            'effective_from' => ['nullable', 'string'],
+            'changed_at'     => ['nullable', 'string'],
+        ]);
+
+        $user = User::findOrFail((int)$validated['user_id']);
+        $hist = is_array($user->ploting_history) ? $user->ploting_history : [];
+        $targetIndex = isset($validated['hist_index']) ? (int)$validated['hist_index'] : null;
+
+        $targetDedupKey = strtolower(
+            $user->id . '|'
+            . strtolower(trim((string)($validated['event_type'] ?? 'layanan_changed'))) . '|'
+            . ($validated['resign_category'] ?? '') . '|'
+            . ($validated['from_layanan'] ?? '') . '|'
+            . ($validated['to_layanan'] ?? '') . '|'
+            . ($validated['period_label'] ?? '') . '|'
+            . ($validated['effective_from'] ?? '')
+        );
+
+        if ($targetIndex !== null && array_key_exists($targetIndex, $hist) && is_array($hist[$targetIndex])) {
+            $targetDedupKey = $this->buildMonitoringDedupKey($user->id, $hist[$targetIndex], $user->jabatan);
+        }
+
+        $removed = 0;
+        $remaining = [];
+        foreach ($hist as $idx => $entry) {
+            if (!is_array($entry)) {
+                continue;
+            }
+            $entryDedup = $this->buildMonitoringDedupKey($user->id, $entry, $user->jabatan);
+            $sameIndex = ($targetIndex !== null && (int)$idx === $targetIndex);
+            $sameSig = ($entryDedup === $targetDedupKey);
+
+            if ($sameIndex || $sameSig) {
+                $removed++;
+                continue;
+            }
+            $remaining[] = $entry;
+        }
+
+        if ($removed > 0) {
+            $user->ploting_history = array_values($remaining);
+            $user->save();
+        }
+
+        return response()->json([
+            'success'       => true,
+            'removed_count' => $removed,
+            'message'       => $removed > 0
+                ? "Log perubahan {$user->name} berhasil dihapus ({$removed} entri)."
+                : 'Log perubahan tidak ditemukan atau sudah terhapus.',
+        ]);
+    }
+
+    /**
+     * Bersihkan log histori perubahan & mutasi (semua atau sesuai filter aktif) tanpa mengubah data akun aktif.
+     */
+    public function clearMonitoringChanges(Request $request): JsonResponse
+    {
+        if (!$this->isCutiManager($request->user())) {
+            return response()->json([
+                'message' => 'Hanya Desk Control (DC), SPV, atau Admin yang dapat membersihkan log perubahan naker.',
+            ], 403);
+        }
+
+        $validated = $request->validate([
+            'change_type' => ['nullable', 'string'],
+            'search'      => ['nullable', 'string'],
+            'layanan'     => ['nullable', 'string'],
+        ]);
+
+        $search = strtolower(trim((string)($validated['search'] ?? '')));
+        $changeType = strtolower(trim((string)($validated['change_type'] ?? 'all')));
+        $layananFilter = strtolower(trim((string)($validated['layanan'] ?? '')));
+
+        $clearAll = ($changeType === '' || $changeType === 'all') && $search === '' && $layananFilter === '';
+        $removedCount = 0;
+
+        DB::transaction(function () use ($clearAll, $search, $changeType, $layananFilter, &$removedCount) {
+            $users = User::whereNotNull('ploting_history')->get();
+
+            foreach ($users as $u) {
+                $hist = is_array($u->ploting_history) ? $u->ploting_history : [];
+                if (empty($hist)) {
+                    continue;
+                }
+
+                if ($clearAll) {
+                    $removedCount += count($hist);
+                    $u->ploting_history = [];
+                    $u->save();
+                    continue;
+                }
+
+                $kept = [];
+                foreach ($hist as $h) {
+                    if (!is_array($h)) {
+                        continue;
+                    }
+                    $ev = strtolower(trim((string)($h['event_type'] ?? 'layanan_changed')));
+                    $item = [
+                        'nama'         => $u->name,
+                        'event_type'   => $ev,
+                        'from_layanan' => $h['from_jabatan'] ?? null,
+                        'to_layanan'   => $h['to_jabatan'] ?? $u->jabatan,
+                        'notes'        => $h['notes'] ?? null,
+                    ];
+
+                    if ($this->matchesMonitoringFilter($item, $search, $changeType, $layananFilter)) {
+                        $removedCount++;
+                        continue;
+                    }
+                    $kept[] = $h;
+                }
+
+                if (count($kept) !== count($hist)) {
+                    $u->ploting_history = array_values($kept);
+                    $u->save();
+                }
+            }
+        });
+
+        return response()->json([
+            'success'       => true,
+            'removed_count' => $removedCount,
+            'message'       => $removedCount > 0
+                ? "Berhasil menghapus {$removedCount} log perubahan & mutasi. Data akun & layanan user aktif tetap utuh."
+                : 'Tidak ada log perubahan yang cocok untuk dihapus.',
         ]);
     }
 }

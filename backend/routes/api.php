@@ -69,6 +69,8 @@ Route::middleware('auth:sanctum')->group(function () {
         // Dashboard Statistik & Monitoring Perubahan Naker Digi DC (khusus DC / SPV / Admin)
         Route::get('/cuti/dc-dashboard', [\App\Http\Controllers\Api\CutiController::class, 'dcDashboard']);
         Route::get('/cuti/monitoring-changes', [\App\Http\Controllers\Api\CutiController::class, 'monitoringChanges']);
+        Route::delete('/cuti/monitoring-changes/item', [\App\Http\Controllers\Api\CutiController::class, 'deleteMonitoringChangeItem']);
+        Route::post('/cuti/monitoring-changes/clear', [\App\Http\Controllers\Api\CutiController::class, 'clearMonitoringChanges']);
         // Upload & Hapus Jadwal Final (khusus DC / SPV / Admin)
         Route::post('/cuti/final-schedules/preview', [\App\Http\Controllers\Api\CutiFinalScheduleController::class, 'preview']);
         Route::post('/cuti/final-schedules', [\App\Http\Controllers\Api\CutiFinalScheduleController::class, 'store']);

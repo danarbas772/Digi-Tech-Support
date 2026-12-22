@@ -384,4 +384,77 @@ class UserImportRollbackTest extends TestCase
             ->assertStatus(200)
             ->assertJsonPath('batch.status', 'rolled_back');
     }
+
+    public function test_dc_can_delete_single_or_clear_testing_monitoring_change_logs_without_altering_users(): void
+    {
+        $agent = User::factory()->create([
+            'name'    => 'AGENT LOG TEST',
+            'email'   => 'agent.log@ts.internal',
+            'jabatan' => 'CSO DIGILIVE CHAT - MY ICON+',
+            'ploting_history' => [
+                [
+                    'event_type'   => 'baru',
+                    'source'       => 'import_naker',
+                    'to_jabatan'   => 'CSO INBOUND',
+                    'period_label' => 'Januari 2026',
+                    'changed_at'   => '2026-01-01T08:00:00+07:00',
+                ],
+                [
+                    'event_type'   => 'layanan_changed',
+                    'source'       => 'import_naker',
+                    'from_jabatan' => 'CSO INBOUND',
+                    'to_jabatan'   => 'CSO DIGILIVE CHAT - MY ICON+',
+                    'period_label' => 'Februari 2026',
+                    'changed_at'   => '2026-02-01T08:00:00+07:00',
+                ],
+            ],
+        ]);
+        $agent->assignRole('Agent');
+
+        // Agent biasa dilarang menghapus log
+        $this->actingAs($agent, 'sanctum')
+            ->deleteJson('/api/cuti/monitoring-changes/item', ['user_id' => $agent->id])
+            ->assertStatus(403);
+
+        // 1. Ambil daftar perubahan dan hapus 1 entri saja (layanan_changed)
+        $listRes = $this->actingAs($this->admin, 'sanctum')
+            ->getJson('/api/cuti/monitoring-changes')
+            ->assertStatus(200)
+            ->assertJsonPath('summary.total_changes', 2);
+
+        $firstRow = collect($listRes->json('data'))->firstWhere('event_type', 'layanan_changed');
+        $this->assertNotNull($firstRow);
+
+        $this->actingAs($this->admin, 'sanctum')
+            ->deleteJson('/api/cuti/monitoring-changes/item', $firstRow)
+            ->assertStatus(200)
+            ->assertJsonPath('removed_count', 1);
+
+        // Tersisa 1 entri ('baru'), dan jabatan user aktif tetap utuh
+        $this->actingAs($this->admin, 'sanctum')
+            ->getJson('/api/cuti/monitoring-changes')
+            ->assertStatus(200)
+            ->assertJsonPath('summary.total_changes', 1);
+
+        $agent->refresh();
+        $this->assertEquals('CSO DIGILIVE CHAT - MY ICON+', $agent->jabatan);
+
+        // 2. Clear semua sisa log testing
+        $this->actingAs($this->admin, 'sanctum')
+            ->postJson('/api/cuti/monitoring-changes/clear', [
+                'change_type' => 'all',
+                'search'      => '',
+            ])
+            ->assertStatus(200)
+            ->assertJsonPath('removed_count', 1);
+
+        $this->actingAs($this->admin, 'sanctum')
+            ->getJson('/api/cuti/monitoring-changes')
+            ->assertStatus(200)
+            ->assertJsonPath('summary.total_changes', 0);
+
+        $agent->refresh();
+        $this->assertEquals('CSO DIGILIVE CHAT - MY ICON+', $agent->jabatan);
+        $this->assertEquals([], $agent->ploting_history);
+    }
 }

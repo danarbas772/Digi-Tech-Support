@@ -177,6 +177,8 @@ const monitoringChangesSummary = ref({
   role_changed_count: 0,
 });
 const loadingMonitoringChanges = ref(false);
+const clearingMonitoringLogs = ref(false);
+const deletingMonitoringLogId = ref('');
 const monitoringChangeType = ref('all');
 const monitoringChangeSearch = ref('');
 const resignedNakersList = ref([]);
@@ -2147,6 +2149,61 @@ async function fetchMonitoringChanges() {
     console.error('Failed to load monitoring changes:', err);
   } finally {
     loadingMonitoringChanges.value = false;
+  }
+}
+
+async function deleteMonitoringChangeItem(chg) {
+  if (!chg?.user_id) return;
+  if (!confirm(`Hapus log "${chg.nama}" (${getChangeTypeMeta(chg).label})?\n\nCatatan: ini hanya menghapus log histori testing dan tidak mengubah data akun/layanan user aktif.`)) {
+    return;
+  }
+  deletingMonitoringLogId.value = chg.id;
+  errorMsg.value = '';
+  successMsg.value = '';
+  try {
+    const { data } = await api.delete('/cuti/monitoring-changes/item', {
+      data: {
+        user_id: chg.user_id,
+        hist_index: chg.hist_index ?? null,
+        event_type: chg.event_type,
+        resign_category: chg.resign_category ?? null,
+        from_layanan: chg.from_layanan ?? null,
+        to_layanan: chg.to_layanan ?? null,
+        period_label: chg.period_label ?? null,
+        effective_from: chg.effective_from ?? null,
+        changed_at: chg.changed_at ?? null,
+      },
+    });
+    successMsg.value = data?.message || 'Log perubahan berhasil dihapus.';
+    await fetchMonitoringChanges();
+  } catch (err) {
+    errorMsg.value = err.response?.data?.message || 'Gagal menghapus log perubahan.';
+  } finally {
+    deletingMonitoringLogId.value = '';
+  }
+}
+
+async function clearMonitoringChanges() {
+  const isFiltered = (monitoringChangeType.value && monitoringChangeType.value !== 'all') || monitoringChangeSearch.value.trim() !== '';
+  const targetCount = isFiltered ? monitoringChanges.value.length : (monitoringChangesSummary.value.total_changes || monitoringChanges.value.length);
+  const label = isFiltered ? `${targetCount} log terfilter` : `SEMUA ${targetCount} log perubahan & mutasi`;
+  if (!confirm(`Hapus ${label}?\n\nCatatan: hanya membersihkan catatan log histori testing (data akun, layanan, jadwal, dan kuota user aktif tetap utuh).`)) {
+    return;
+  }
+  clearingMonitoringLogs.value = true;
+  errorMsg.value = '';
+  successMsg.value = '';
+  try {
+    const { data } = await api.post('/cuti/monitoring-changes/clear', {
+      change_type: monitoringChangeType.value || 'all',
+      search: monitoringChangeSearch.value.trim(),
+    });
+    successMsg.value = data?.message || 'Log perubahan berhasil dibersihkan.';
+    await fetchMonitoringChanges();
+  } catch (err) {
+    errorMsg.value = err.response?.data?.message || 'Gagal membersihkan log perubahan.';
+  } finally {
+    clearingMonitoringLogs.value = false;
   }
 }
 
@@ -5565,8 +5622,22 @@ onUnmounted(() => {
               </select>
             </div>
 
-            <button type="button" class="btn-secondary" @click="fetchMonitoringChanges" :disabled="loadingMonitoringChanges">
+            <button type="button" class="btn-secondary" @click="fetchMonitoringChanges" :disabled="loadingMonitoringChanges || clearingMonitoringLogs">
               {{ loadingMonitoringChanges ? 'Memuat...' : 'Refresh Log' }}
+            </button>
+            <button
+              v-if="monitoringChanges.length > 0"
+              type="button"
+              class="btn-danger-sm"
+              @click="clearMonitoringChanges"
+              :disabled="clearingMonitoringLogs || loadingMonitoringChanges"
+              title="Hapus log testing pada tampilan/filter saat ini"
+            >
+              {{ clearingMonitoringLogs
+                ? 'Menghapus...'
+                : ((monitoringChangeType !== 'all' || monitoringChangeSearch.trim())
+                  ? `Hapus Terfilter (${monitoringChanges.length})`
+                  : `Hapus Semua Log (${monitoringChangesSummary.total_changes || monitoringChanges.length})`) }}
             </button>
           </div>
 
@@ -5628,6 +5699,15 @@ onUnmounted(() => {
                         @click="openProfileModal({ user_id: chg.user_id, nama: chg.nama, layanan: chg.to_layanan }, 'layanan')"
                       >
                         Modal Profil
+                      </button>
+                      <button
+                        type="button"
+                        class="btn-table-action btn-act-reject"
+                        :disabled="deletingMonitoringLogId === chg.id || clearingMonitoringLogs"
+                        @click="deleteMonitoringChangeItem(chg)"
+                        title="Hapus log ini"
+                      >
+                        {{ deletingMonitoringLogId === chg.id ? '...' : 'Hapus' }}
                       </button>
                     </div>
                   </td>
