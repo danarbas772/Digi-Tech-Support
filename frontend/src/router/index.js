@@ -18,6 +18,7 @@ import TsProfilePage from '../pages/TsProfilePage.vue';
 import DigiDcPage from '../pages/DigiDcPage.vue';
 import AgentTemplatesPage from '../pages/AgentTemplatesPage.vue';
 import AgentShortcutsPage from '../pages/AgentShortcutsPage.vue';
+import ReportPaPage from '../pages/ReportPaPage.vue';
 
 const routes = [
   { path: '/', name: 'landing-clock', component: ClockLandingPage, meta: { public: true } },
@@ -29,6 +30,7 @@ const routes = [
   { path: '/agent-dashboard', name: 'agent-dashboard', component: AgentDashboardPage, meta: { roles: ['Agent', 'Management', 'Non-CSO'] } },
   { path: '/agent/templates', alias: '/templates', name: 'agent-templates', component: AgentTemplatesPage, meta: { roles: ['Agent', 'Management', 'Non-CSO'] } },
   { path: '/agent/shortcuts', alias: ['/agent/link-eskalasi', '/shortcuts'], name: 'agent-shortcuts', component: AgentShortcutsPage, meta: { roles: ['Agent', 'Management', 'Non-CSO'] } },
+  { path: '/report-pa', name: 'report-pa', component: ReportPaPage, meta: { roles: ['Admin', 'SPV', 'DC', 'Management', 'TS', 'Agent', 'Non-CSO'] } },
   { path: '/agent/laporan/:id', name: 'agent-laporan-detail', component: AgentLaporanDetailPage, meta: { roles: ['Agent'] } },
   { path: '/gangguan', name: 'gangguan-list', component: GangguanListPage, meta: { roles: ['Admin', 'SPV', 'TS', 'DC'] } },
   { path: '/gangguan/create', name: 'gangguan-create', component: GangguanCreatePage, meta: { roles: ['Agent', 'TS', 'Admin', 'SPV', 'DC'] } },

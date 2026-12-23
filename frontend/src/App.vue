@@ -132,12 +132,14 @@ const navItems = computed(() => {
     { to: '/gangguan',  label: 'Gangguan',           mobileLabel: 'Gangguan',  icon: 'gangguan', sectionLabel: 'OPERASIONAL' },
     { to: '/gangguan/create', label: 'Input Gangguan', mobileLabel: 'Tambah', icon: 'create', isPrimary: true },
     { to: '/settings',  label: 'Settings',           mobileLabel: 'Settings',  icon: 'settings'  },
+    { key: 'report-pa', to: '/report-pa', label: 'Report PA', mobileLabel: 'Report PA', icon: 'report', sectionLabel: 'REPORTING' },
   ];
   if (auth.hasRole('DC')) return [
     { to: '/digi-dc',   label: 'Digi DC',            mobileLabel: 'Digi DC',   icon: 'monitor', hasSubmenu: true, sectionLabel: 'MODUL CUTI & JADWAL' },
     { to: '/dashboard', label: 'Dashboard Analitik', mobileLabel: 'Dashboard', icon: 'dashboard', sectionLabel: 'DASHBOARD' },
     { to: '/gangguan',  label: 'Gangguan',           mobileLabel: 'Gangguan',  icon: 'gangguan', sectionLabel: 'OPERASIONAL' },
     { to: '/gangguan/create', label: 'Input Gangguan', mobileLabel: 'Tambah', icon: 'create', isPrimary: true },
+    { key: 'report-pa', to: '/report-pa', label: 'Report PA', mobileLabel: 'Report PA', icon: 'report', sectionLabel: 'REPORTING' },
   ];
   if (auth.hasRole('TS')) return [
     { key: 'dashboard', to: '/dashboard', label: 'Dashboard Analitik', mobileLabel: 'Dashboard', icon: 'dashboard', sectionLabel: 'DASHBOARD' },
@@ -146,6 +148,7 @@ const navItems = computed(() => {
     { key: 'gangguan',  to: '/gangguan',  label: 'Gangguan',           mobileLabel: 'Gangguan',  icon: 'gangguan', sectionLabel: 'OPERASIONAL'  },
     { key: 'create',    to: '/gangguan/create', label: 'Input Gangguan', mobileLabel: 'Tambah', icon: 'create', isPrimary: true },
     { key: 'profil-ts', to: '/profil-ts', label: 'Digi TS',            mobileLabel: 'Digi TS',   icon: 'profil'    },
+    { key: 'report-pa', to: '/report-pa', label: 'Report PA',          mobileLabel: 'Report PA', icon: 'report', sectionLabel: 'REPORTING' },
   ];
   if (auth.hasRole('Agent') || auth.hasRole('Management') || auth.hasRole('Non-CSO')) {
     const isAgent = auth.hasRole('Agent');
@@ -160,6 +163,7 @@ const navItems = computed(() => {
     items.push(
       { key: 'templates', to: '/agent/templates', label: 'Template',      mobileLabel: 'Template',   icon: 'template' },
       { key: 'shortcuts', to: '/agent/shortcuts', label: 'Link Eskalasi', mobileLabel: 'Link Cepat', icon: 'link' },
+      { key: 'report-pa', to: '/report-pa',       label: 'Report PA',     mobileLabel: 'Report PA',  icon: 'report', sectionLabel: 'REPORTING' },
     );
     return items;
   }
@@ -198,6 +202,7 @@ const pageBreadcrumb = computed(() => {
   if (route.path === '/settings') return 'Settings';
   if (route.path === '/agent/templates') return 'Template Operasional';
   if (route.path === '/agent/shortcuts') return 'Link Eskalasi';
+  if (route.path === '/report-pa') return 'Reporting  /  Report PA';
   return 'WORKHUB';
 });
 
@@ -418,6 +423,9 @@ function handleDigiDcParentClick() {
               <svg v-else-if="item.icon === 'link'" class="sb-svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
               </svg>
+              <svg v-else-if="item.icon === 'report'" class="sb-svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line>
+              </svg>
               <svg v-else class="sb-svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
               </svg>
@@ -551,6 +559,12 @@ function handleDigiDcParentClick() {
         <svg v-else-if="item.icon === 'link'" class="nav-svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path>
           <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
+        </svg>
+
+        <svg v-else-if="item.icon === 'report'" class="nav-svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="18" y1="20" x2="18" y2="10"></line>
+          <line x1="12" y1="20" x2="12" y2="4"></line>
+          <line x1="6" y1="20" x2="6" y2="14"></line>
         </svg>
 
         <span class="mobile-nav-label">{{ item.mobileLabel || item.label }}</span>
