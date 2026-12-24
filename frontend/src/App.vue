@@ -15,6 +15,16 @@ const isFullscreenClock = computed(() => route.name === 'landing-clock' || route
 const showNav = computed(() => route.name !== 'login' && !isFullscreenClock.value);
 const showTopbarClock = computed(() => route.name !== 'agent-dashboard' && !isFullscreenClock.value);
 const isDcOrAdmin = computed(() => auth.hasRole('DC') || auth.hasRole('SPV') || auth.hasRole('Admin'));
+const hasReportPaDropdown = computed(() =>
+  auth.hasRole('Admin') || auth.hasRole('Management') || auth.hasRole('SPV') || auth.hasRole('DC')
+);
+const openReportPaMenu = ref(false);
+
+const REPORT_PA_SUBMENU = [
+  { to: '/report-pa', label: 'Report PA' },
+  { to: '/report-pa/all', label: 'Report All PA' },
+  { to: '/report-pa/upload', label: 'Upload Data Tarikan' },
+];
 
 // Desktop sidebar & mobile drawer state
 const sidebarCollapsed = ref(false);
@@ -121,6 +131,9 @@ watch(
         openDcGroups.value[activeGroup.key] = true;
       }
     }
+    if (route.path.startsWith('/report-pa')) {
+      openReportPaMenu.value = true;
+    }
   },
   { immediate: true }
 );
@@ -132,14 +145,14 @@ const navItems = computed(() => {
     { to: '/gangguan',  label: 'Gangguan',           mobileLabel: 'Gangguan',  icon: 'gangguan', sectionLabel: 'OPERASIONAL' },
     { to: '/gangguan/create', label: 'Input Gangguan', mobileLabel: 'Tambah', icon: 'create', isPrimary: true },
     { to: '/settings',  label: 'Settings',           mobileLabel: 'Settings',  icon: 'settings'  },
-    { key: 'report-pa', to: '/report-pa', label: 'Report PA', mobileLabel: 'Report PA', icon: 'report', sectionLabel: 'REPORTING' },
+    { key: 'report-pa', to: '/report-pa', label: 'Report PA', mobileLabel: 'Report PA', icon: 'report', hasReportPaSubmenu: true, sectionLabel: 'REPORTING' },
   ];
   if (auth.hasRole('DC')) return [
     { to: '/digi-dc',   label: 'Digi DC',            mobileLabel: 'Digi DC',   icon: 'monitor', hasSubmenu: true, sectionLabel: 'MODUL CUTI & JADWAL' },
     { to: '/dashboard', label: 'Dashboard Analitik', mobileLabel: 'Dashboard', icon: 'dashboard', sectionLabel: 'DASHBOARD' },
     { to: '/gangguan',  label: 'Gangguan',           mobileLabel: 'Gangguan',  icon: 'gangguan', sectionLabel: 'OPERASIONAL' },
     { to: '/gangguan/create', label: 'Input Gangguan', mobileLabel: 'Tambah', icon: 'create', isPrimary: true },
-    { key: 'report-pa', to: '/report-pa', label: 'Report PA', mobileLabel: 'Report PA', icon: 'report', sectionLabel: 'REPORTING' },
+    { key: 'report-pa', to: '/report-pa', label: 'Report PA', mobileLabel: 'Report PA', icon: 'report', hasReportPaSubmenu: true, sectionLabel: 'REPORTING' },
   ];
   if (auth.hasRole('TS')) return [
     { key: 'dashboard', to: '/dashboard', label: 'Dashboard Analitik', mobileLabel: 'Dashboard', icon: 'dashboard', sectionLabel: 'DASHBOARD' },
@@ -163,7 +176,7 @@ const navItems = computed(() => {
     items.push(
       { key: 'templates', to: '/agent/templates', label: 'Template',      mobileLabel: 'Template',   icon: 'template' },
       { key: 'shortcuts', to: '/agent/shortcuts', label: 'Link Eskalasi', mobileLabel: 'Link Cepat', icon: 'link' },
-      { key: 'report-pa', to: '/report-pa',       label: 'Report PA',     mobileLabel: 'Report PA',  icon: 'report', sectionLabel: 'REPORTING' },
+      { key: 'report-pa', to: '/report-pa',       label: 'Report PA',     mobileLabel: 'Report PA',  icon: 'report', hasReportPaSubmenu: auth.hasRole('Management'), sectionLabel: 'REPORTING' },
     );
     return items;
   }
@@ -203,6 +216,8 @@ const pageBreadcrumb = computed(() => {
   if (route.path === '/agent/templates') return 'Template Operasional';
   if (route.path === '/agent/shortcuts') return 'Link Eskalasi';
   if (route.path === '/report-pa') return 'Reporting  /  Report PA';
+  if (route.path === '/report-pa/all') return 'Reporting  /  Report PA  /  Report All PA';
+  if (route.path === '/report-pa/upload') return 'Reporting  /  Report PA  /  Upload Data Tarikan';
   return 'WORKHUB';
 });
 
@@ -224,6 +239,18 @@ function handleDigiDcParentClick() {
   if (route.path !== '/digi-dc') {
     router.push({ path: '/digi-dc', query: { tab: 'approval_dc' } });
   }
+}
+
+function handleReportPaParentClick() {
+  openReportPaMenu.value = !openReportPaMenu.value;
+  if (!route.path.startsWith('/report-pa')) {
+    router.push('/report-pa');
+  }
+}
+
+function goReportPaPath(path) {
+  router.push(path);
+  mobileDrawerOpen.value = false;
 }
 </script>
 
@@ -379,6 +406,55 @@ function handleDigiDcParentClick() {
                     <span>{{ sub.label }}</span>
                   </button>
                 </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Report PA dengan Dropdown Sub-Menu (khusus Admin, SPV, DC, Management) -->
+          <div
+            v-else-if="item.hasReportPaSubmenu && hasReportPaDropdown"
+            class="sb-accordion"
+            :class="{ 'is-expanded': openReportPaMenu }"
+          >
+            <button
+              type="button"
+              class="sb-item sb-parent-btn"
+              :class="{ 'is-active': route.path.startsWith('/report-pa') }"
+              @click="handleReportPaParentClick"
+            >
+              <span class="sb-item-left">
+                <svg class="sb-svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line>
+                </svg>
+                <span>{{ item.label }}</span>
+              </span>
+              <svg
+                class="sb-chevron"
+                :class="{ 'is-open': openReportPaMenu }"
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.2"
+              >
+                <polyline points="15 18 9 12 15 6"></polyline>
+              </svg>
+            </button>
+
+            <div v-show="openReportPaMenu" class="sb-submenu-tree">
+              <div class="sb-leaf-list">
+                <button
+                  v-for="sub in REPORT_PA_SUBMENU"
+                  :key="sub.to"
+                  type="button"
+                  class="sb-leaf-btn"
+                  :class="{ 'is-leaf-active': route.path === sub.to }"
+                  @click="goReportPaPath(sub.to)"
+                >
+                  <span class="sb-leaf-dot"></span>
+                  <span>{{ sub.label }}</span>
+                </button>
               </div>
             </div>
           </div>

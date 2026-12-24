@@ -57,6 +57,15 @@ Route::middleware('auth:sanctum')->group(function () {
         // Pengajuan CTD (Cuti Mendadak) hari-H bulan berjalan oleh Agent/Naker (atau pencatatan DC)
         Route::post('/cuti/ctd', [\App\Http\Controllers\Api\CutiController::class, 'storeCtd']);
         Route::get('/cubicles', [\App\Http\Controllers\Api\CubicleController::class, 'index']);
+
+        // Profile PA per akun (semua role)
+        Route::get('/report-pa/me', [\App\Http\Controllers\Api\ReportPaController::class, 'me']);
+    });
+
+    Route::middleware('role:Admin|SPV|DC|Management,sanctum')->group(function () {
+        // Report All PA (lihat & cari PA user lain)
+        Route::get('/report-pa/all', [\App\Http\Controllers\Api\ReportPaController::class, 'all']);
+        Route::get('/report-pa/users/{user}', [\App\Http\Controllers\Api\ReportPaController::class, 'show']);
     });
 
     Route::middleware('role:Agent|TS|Admin|SPV|DC,sanctum')->group(function () {

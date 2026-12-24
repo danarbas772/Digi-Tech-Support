@@ -1,13 +1,10 @@
 <script setup>
-import { ref, computed } from 'vue';
+import { ref, computed, onMounted, watch } from 'vue';
+import api from '../services/api';
 import { useAuthStore } from '../stores/auth';
+import PaProfileCards from '../components/PaProfileCards.vue';
 
 const auth = useAuthStore();
-
-const now = new Date();
-const selectedMonth = ref(now.getMonth() + 1);
-const selectedYear = ref(now.getFullYear());
-const searchQuery = ref('');
 
 const months = [
   { value: 1, label: 'Januari' },
@@ -24,14 +21,73 @@ const months = [
   { value: 12, label: 'Desember' },
 ];
 
+const now = new Date();
+const selectedMonth = ref(null);
+const selectedYear = ref(null);
+const availablePeriods = ref([]);
+const profile = ref(null);
+const loading = ref(false);
+const errorMsg = ref('');
+
 const years = computed(() => {
   const current = now.getFullYear();
-  return [current - 1, current, current + 1];
+  const list = new Set([current - 1, current, current + 1]);
+  availablePeriods.value.forEach(p => {
+    if (p?.tahun) list.add(Number(p.tahun));
+  });
+  return Array.from(list).sort((a, b) => b - a);
 });
 
 const selectedPeriodLabel = computed(() => {
-  const monthName = months.find(m => m.value === Number(selectedMonth.value))?.label || '';
-  return `${monthName} ${selectedYear.value}`;
+  const m = Number(selectedMonth.value || now.getMonth() + 1);
+  const y = Number(selectedYear.value || now.getFullYear());
+  const monthName = months.find(item => item.value === m)?.label || '';
+  return `${monthName} ${y}`;
+});
+
+function formatPeriodLabel(tahun, bulan) {
+  const monthName = months.find(m => m.value === Number(bulan))?.label || bulan;
+  return `${monthName} ${tahun}`;
+}
+
+async function fetchMyPa(useExplicitPeriod = false) {
+  loading.value = true;
+  errorMsg.value = '';
+  try {
+    const params = {};
+    if (useExplicitPeriod && selectedYear.value && selectedMonth.value) {
+      params.tahun = selectedYear.value;
+      params.bulan = selectedMonth.value;
+    }
+    const { data } = await api.get('/report-pa/me', { params });
+    profile.value = data;
+    availablePeriods.value = Array.isArray(data?.available_periods) ? data.available_periods : [];
+    if (!useExplicitPeriod && data?.period) {
+      selectedYear.value = Number(data.period.tahun);
+      selectedMonth.value = Number(data.period.bulan);
+    }
+  } catch (err) {
+    errorMsg.value = err?.response?.data?.message || 'Gagal memuat profil PA Anda.';
+  } finally {
+    loading.value = false;
+  }
+}
+
+function selectQuickPeriod(period) {
+  selectedYear.value = Number(period.tahun);
+  selectedMonth.value = Number(period.bulan);
+  fetchMyPa(true);
+}
+
+watch([selectedMonth, selectedYear], ([newM, newY], [oldM, oldY]) => {
+  if (oldM === null || oldY === null) return;
+  if (newM && newY && (newM !== oldM || newY !== oldY)) {
+    fetchMyPa(true);
+  }
+});
+
+onMounted(() => {
+  fetchMyPa(false);
 });
 </script>
 
@@ -41,13 +97,13 @@ const selectedPeriodLabel = computed(() => {
     <div class="report-pa-header">
       <div class="report-pa-header-left">
         <div class="report-pa-badges">
-          <span class="badge-pill badge-primary">REPORTING</span>
+          <span class="badge-pill badge-primary">PROFILE PA SAYA</span>
           <span class="badge-pill badge-neutral">Periode: {{ selectedPeriodLabel }}</span>
           <span class="badge-pill badge-role">{{ auth.displayRoleLabel }}</span>
         </div>
         <h2 class="page-title">Report PA</h2>
         <p class="page-desc">
-          Ringkasan dan pelaporan PA sesuai periode operasional.
+          Ringkasan penilaian PA pribadi Anda berdasarkan kategori <strong>Kedisiplinan</strong>, <strong>Produktivitas</strong>, dan <strong>Kinerja Layanan</strong>.
         </p>
       </div>
 
@@ -63,64 +119,44 @@ const selectedPeriodLabel = computed(() => {
             {{ y }}
           </option>
         </select>
+
+        <button type="button" class="btn-refresh" :disabled="loading" @click="fetchMyPa(true)">
+          {{ loading ? 'Memuat...' : 'Refresh' }}
+        </button>
       </div>
     </div>
 
-    <!-- Summary Cards -->
-    <div class="kpi-grid">
-      <div class="kpi-card">
-        <span class="kpi-label">TOTAL DATA</span>
-        <strong class="kpi-value">-</strong>
-        <span class="kpi-sub">Periode {{ selectedPeriodLabel }}</span>
-      </div>
-      <div class="kpi-card">
-        <span class="kpi-label">SELESAI / FINAL</span>
-        <strong class="kpi-value kpi-success">-</strong>
-        <span class="kpi-sub">Status laporan terverifikasi</span>
-      </div>
-      <div class="kpi-card">
-        <span class="kpi-label">MENUNGGU</span>
-        <strong class="kpi-value kpi-warning">-</strong>
-        <span class="kpi-sub">Dalam proses review</span>
-      </div>
-      <div class="kpi-card">
-        <span class="kpi-label">SKOR / RATA-RATA</span>
-        <strong class="kpi-value kpi-primary">-</strong>
-        <span class="kpi-sub">Akumulasi periode berjalan</span>
-      </div>
+    <!-- Quick Period Chips from DB Labul -->
+    <div v-if="availablePeriods.length" class="quick-periods">
+      <span class="quick-label">Periode Data Tersedia:</span>
+      <button
+        v-for="p in availablePeriods"
+        :key="`${p.tahun}-${p.bulan}`"
+        type="button"
+        class="period-chip"
+        :class="{ 'is-active': Number(selectedYear) === p.tahun && Number(selectedMonth) === p.bulan }"
+        @click="selectQuickPeriod(p)"
+      >
+        {{ formatPeriodLabel(p.tahun, p.bulan) }}
+      </button>
     </div>
 
-    <!-- Content Card -->
-    <div class="content-card">
-      <div class="content-card-head">
-        <div>
-          <h3 class="card-title">Daftar Report PA</h3>
-          <p class="card-sub">Data laporan untuk periode {{ selectedPeriodLabel }}</p>
-        </div>
-
-        <input
-          v-model="searchQuery"
-          type="search"
-          class="search-input"
-          placeholder="Cari nama, layanan, atau catatan..."
-        />
-      </div>
-
-      <div class="empty-state">
-        <div class="empty-icon">
-          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="18" y1="20" x2="18" y2="10"></line>
-            <line x1="12" y1="20" x2="12" y2="4"></line>
-            <line x1="6" y1="20" x2="6" y2="14"></line>
-          </svg>
-        </div>
-        <h4 class="empty-title">Belum ada data Report PA untuk {{ selectedPeriodLabel }}</h4>
-        <p class="empty-desc">
-          Halaman <strong>Report PA</strong> sudah aktif dan dapat diakses oleh semua role.
-          Data dan fitur export/input dapat dihubungkan ke backend sesuai kebutuhan pelaporan Anda.
-        </p>
-      </div>
+    <!-- Error State -->
+    <div v-if="errorMsg" class="error-banner">
+      {{ errorMsg }}
     </div>
+
+    <!-- Loading State -->
+    <div v-else-if="loading && !profile" class="loading-box">
+      Memuat profil PA Anda...
+    </div>
+
+    <!-- Profile PA Cards (Kedisiplinan, Produktivitas, Kinerja Layanan) -->
+    <PaProfileCards
+      v-else-if="profile"
+      :profile="profile"
+      :period-label="selectedPeriodLabel"
+    />
   </section>
 </template>
 
@@ -197,12 +233,13 @@ const selectedPeriodLabel = computed(() => {
 
 .report-pa-filters {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
 
 .filter-select,
-.search-input {
+.btn-refresh {
   height: 38px;
   padding: 0 12px;
   border: 1px solid #cbd5e1;
@@ -211,140 +248,70 @@ const selectedPeriodLabel = computed(() => {
   color: #0f172a;
   font-size: 0.85rem;
   outline: none;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
-.filter-select:focus,
-.search-input:focus {
+.filter-select:focus {
   border-color: #2563eb;
   box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
 }
 
-.kpi-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
-}
-
-.kpi-card {
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
-  border-radius: 12px;
-  padding: 16px 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.kpi-label {
-  font-size: 0.72rem;
+.btn-refresh {
   font-weight: 700;
-  letter-spacing: 0.05em;
-  color: #64748b;
+  cursor: pointer;
+  background: #f8fafc;
 }
 
-.kpi-value {
-  font-size: 1.55rem;
-  font-weight: 800;
-  color: #0f172a;
-  line-height: 1.1;
+.btn-refresh:hover:not(:disabled) {
+  background: #e2e8f0;
 }
 
-.kpi-primary { color: #2563eb; }
-.kpi-success { color: #059669; }
-.kpi-warning { color: #d97706; }
-
-.kpi-sub {
-  font-size: 0.78rem;
-  color: #94a3b8;
-}
-
-.content-card {
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
-  border-radius: 14px;
-  padding: 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-
-.content-card-head {
+.quick-periods {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
 }
 
-.card-title {
-  margin: 0;
-  font-size: 1.05rem;
+.quick-label {
+  font-size: 0.8rem;
   font-weight: 700;
-  color: #0f172a;
-}
-
-.card-sub {
-  margin: 2px 0 0;
-  font-size: 0.82rem;
   color: #64748b;
 }
 
-.search-input {
-  min-width: 260px;
+.period-chip {
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
 }
 
-.empty-state {
-  border: 1px dashed #cbd5e1;
-  border-radius: 12px;
-  background: #f8fafc;
+.period-chip.is-active {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+
+.error-banner {
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #b91c1c;
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.loading-box {
   padding: 40px 20px;
   text-align: center;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-}
-
-.empty-icon {
-  width: 52px;
-  height: 52px;
   border-radius: 14px;
-  background: #eff6ff;
-  color: #2563eb;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.empty-title {
-  margin: 0;
-  font-size: 0.98rem;
-  font-weight: 700;
-  color: #1e293b;
-}
-
-.empty-desc {
-  margin: 0;
-  max-width: 520px;
-  font-size: 0.85rem;
-  line-height: 1.5;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
   color: #64748b;
-}
-
-@media (max-width: 1024px) {
-  .kpi-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 640px) {
-  .kpi-grid {
-    grid-template-columns: 1fr;
-  }
-  .search-input {
-    width: 100%;
-    min-width: 0;
-  }
+  font-size: 0.9rem;
 }
 </style>
