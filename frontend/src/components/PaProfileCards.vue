@@ -20,6 +20,15 @@ const user = computed(() => props.profile?.user || {});
 const kedisiplinan = computed(() => props.profile?.categories?.kedisiplinan || {});
 const produktivitas = computed(() => props.profile?.categories?.produktivitas || {});
 const kinerjaLayanan = computed(() => props.profile?.categories?.kinerja_layanan || {});
+const paSections = computed(() => props.profile?.pa_table?.sections || []);
+const paTotals = computed(() => props.profile?.pa_table?.totals || {
+  bobot: 100,
+  nilai_antara: null,
+  nilai_batas_bawah: null,
+  filled_indicators: 0,
+  total_indicators: 11,
+});
+const docNumber = computed(() => props.profile?.doc_number || '');
 
 const initials = computed(() => {
   const name = String(user.value?.name || 'U').trim();
@@ -34,9 +43,29 @@ const roleText = computed(() => {
   return '-';
 });
 
+const jabatanLayananLabel = computed(() => {
+  const parts = [user.value?.jabatan, user.value?.layanan].filter(Boolean);
+  if (!parts.length) return '-';
+  if (parts.length === 2 && parts[0].toLowerCase() === parts[1].toLowerCase()) return parts[0];
+  return parts.join(' - ');
+});
+
 function formatPct(value) {
   if (value === null || value === undefined || Number.isNaN(Number(value))) return '-';
-  return `${Number(value).toFixed(2)}%`;
+  return `${Number(value).toFixed(2).replace('.', ',')}%`;
+}
+
+function formatIndicatorValue(value, satuan) {
+  if (value === null || value === undefined || Number.isNaN(Number(value))) return '';
+  const unit = String(satuan || '').toLowerCase();
+  const num = Number(value);
+  if (unit === 'persen') {
+    return `${num.toFixed(2).replace('.', ',')}%`;
+  }
+  if (Number.isInteger(num)) {
+    return String(num);
+  }
+  return num.toFixed(2).replace('.', ',');
 }
 
 function scoreTone(value) {
@@ -72,33 +101,33 @@ function clampPct(value) {
 
       <div class="pa-meta-grid">
         <div class="pa-meta-item">
-          <span class="pa-meta-label">Under TL</span>
-          <strong class="pa-meta-value">{{ user.team_leader || '-' }}</strong>
+          <span class="pa-meta-label">Jabatan &amp; Layanan</span>
+          <strong class="pa-meta-value" :title="jabatanLayananLabel">{{ jabatanLayananLabel }}</strong>
         </div>
         <div class="pa-meta-item">
-          <span class="pa-meta-label">Layanan</span>
-          <strong class="pa-meta-value">{{ user.layanan || '-' }}</strong>
+          <span class="pa-meta-label">NIK / Finger ID</span>
+          <strong class="pa-meta-value">{{ user.nik || user.finger_id || '-' }}</strong>
+        </div>
+        <div class="pa-meta-item">
+          <span class="pa-meta-label">Team Leader / Atasan</span>
+          <strong class="pa-meta-value">{{ user.team_leader || '-' }}</strong>
         </div>
         <div class="pa-meta-item">
           <span class="pa-meta-label">Site</span>
           <strong class="pa-meta-value">{{ user.site || '-' }}</strong>
         </div>
         <div class="pa-meta-item">
-          <span class="pa-meta-label">Jabatan</span>
-          <strong class="pa-meta-value">{{ user.jabatan || '-' }}</strong>
-        </div>
-        <div class="pa-meta-item">
-          <span class="pa-meta-label">Finger ID</span>
-          <strong class="pa-meta-value">{{ user.finger_id || '-' }}</strong>
-        </div>
-        <div class="pa-meta-item">
           <span class="pa-meta-label">Periode PA</span>
           <strong class="pa-meta-value">{{ periodLabel || '-' }}</strong>
+        </div>
+        <div class="pa-meta-item">
+          <span class="pa-meta-label">Indikator Terisi</span>
+          <strong class="pa-meta-value">{{ paTotals.filled_indicators }} / {{ paTotals.total_indicators }}</strong>
         </div>
       </div>
     </div>
 
-    <!-- 3 Category Cards -->
+    <!-- 3 Category Summary Cards -->
     <div class="pa-category-grid">
       <!-- 1. KEDISIPLINAN -->
       <article class="pa-cat-card cat-kedisiplinan">
@@ -111,12 +140,12 @@ function clampPct(value) {
               </svg>
             </div>
             <div>
-              <h4 class="pa-cat-title">Kedisiplinan</h4>
-              <p class="pa-cat-sub">Kehadiran, ketepatan hadir & absensi</p>
+              <h4 class="pa-cat-title">I. Kedisiplinan</h4>
+              <p class="pa-cat-sub">Bobot 35,00% • Kehadiran dari Labul</p>
             </div>
           </div>
           <span class="pa-source-badge" :class="kedisiplinan.has_data ? 'is-live' : 'is-pending'">
-            {{ kedisiplinan.has_data ? 'Data Labul' : 'Belum Ada Data' }}
+            {{ kedisiplinan.has_data ? 'Data Labul' : 'Kosong' }}
           </span>
         </div>
 
@@ -134,22 +163,6 @@ function clampPct(value) {
                   class="pa-bar-fill"
                   :class="scoreTone(kedisiplinan.kehadiran_pct)"
                   :style="{ width: clampPct(kedisiplinan.kehadiran_pct) + '%' }"
-                ></div>
-              </div>
-            </div>
-
-            <div class="pa-progress-item">
-              <div class="pa-progress-label">
-                <span>Kehadiran (Dengan Cuti)</span>
-                <strong :class="scoreTone(kedisiplinan.kehadiran_dengan_cuti_pct)">
-                  {{ formatPct(kedisiplinan.kehadiran_dengan_cuti_pct) }}
-                </strong>
-              </div>
-              <div class="pa-bar-track">
-                <div
-                  class="pa-bar-fill"
-                  :class="scoreTone(kedisiplinan.kehadiran_dengan_cuti_pct)"
-                  :style="{ width: clampPct(kedisiplinan.kehadiran_dengan_cuti_pct) + '%' }"
                 ></div>
               </div>
             </div>
@@ -177,42 +190,25 @@ function clampPct(value) {
               <strong>{{ kedisiplinan.total_hari_kerja }}</strong>
             </div>
             <div class="pa-stat-box">
-              <span>Telat (x)</span>
-              <strong>{{ kedisiplinan.jumlah_telat }}</strong>
+              <span>Telat</span>
+              <strong>{{ kedisiplinan.jumlah_telat }}x</strong>
             </div>
             <div class="pa-stat-box">
               <span>Menit Telat</span>
               <strong>{{ kedisiplinan.total_late_minutes }}m</strong>
             </div>
           </div>
-
-          <div class="pa-absen-grid">
-            <div class="pa-absen-chip"><span>SK</span><strong>{{ kedisiplinan.sk_days }}</strong></div>
-            <div class="pa-absen-chip"><span>IZ</span><strong>{{ kedisiplinan.iz_days }}</strong></div>
-            <div class="pa-absen-chip"><span>IK</span><strong>{{ kedisiplinan.ik_days }}</strong></div>
-            <div class="pa-absen-chip"><span>AL</span><strong>{{ kedisiplinan.al_days }}</strong></div>
-            <div class="pa-absen-chip"><span>Cuti</span><strong>{{ kedisiplinan.cuti_days }}</strong></div>
-            <div class="pa-absen-chip"><span>CTSK</span><strong>{{ kedisiplinan.ctsk_days }}</strong></div>
-            <div class="pa-absen-chip"><span>CTD</span><strong>{{ kedisiplinan.ctd_days }}</strong></div>
-            <div class="pa-absen-chip"><span>TR</span><strong>{{ kedisiplinan.tr_days }}</strong></div>
-          </div>
-
-          <div v-if="kedisiplinan.catatan || kedisiplinan.ket_telat || kedisiplinan.ket_sakit_ctd" class="pa-note-box">
-            <div v-if="kedisiplinan.catatan"><strong>Catatan:</strong> {{ kedisiplinan.catatan }}</div>
-            <div v-if="kedisiplinan.ket_telat"><strong>Ket. Telat:</strong> {{ kedisiplinan.ket_telat }}</div>
-            <div v-if="kedisiplinan.ket_sakit_ctd"><strong>Ket. Sakit/CTD:</strong> {{ kedisiplinan.ket_sakit_ctd }}</div>
-          </div>
         </template>
 
         <template v-else>
           <div class="pa-empty-cat">
-            <p>Data Labul untuk periode <strong>{{ periodLabel }}</strong> belum tersedia pada akun ini.</p>
+            <p>Data Labul untuk periode <strong>{{ periodLabel }}</strong> belum tersedia.</p>
           </div>
         </template>
 
         <div v-if="kedisiplinan.cuti_tahunan" class="pa-cat-foot">
           <span>Hak Cuti: <strong>{{ kedisiplinan.cuti_tahunan.hak_cuti }}</strong></span>
-          <span>Terpakai: <strong>{{ kedisiplinan.cuti_tahunan.cuti_diambil }}</strong></span>
+          <span>Pakai: <strong>{{ kedisiplinan.cuti_tahunan.cuti_diambil }}</strong></span>
           <span>Sisa: <strong>{{ kedisiplinan.cuti_tahunan.sisa_cuti }}</strong></span>
         </div>
       </article>
@@ -227,12 +223,12 @@ function clampPct(value) {
               </svg>
             </div>
             <div>
-              <h4 class="pa-cat-title">Produktivitas</h4>
-              <p class="pa-cat-sub">Volume kerja & pencapaian target</p>
+              <h4 class="pa-cat-title">II. Produktivitas</h4>
+              <p class="pa-cat-sub">Bobot 35,00% • Handling &amp; Respon Time</p>
             </div>
           </div>
           <span class="pa-source-badge is-pending">
-            {{ produktivitas.has_data ? 'Terisi' : 'Menunggu Tarikan' }}
+            {{ produktivitas.has_data ? 'Terisi' : 'Belum Ada Data' }}
           </span>
         </div>
 
@@ -250,7 +246,7 @@ function clampPct(value) {
         </div>
 
         <div class="pa-note-box is-soft">
-          {{ produktivitas.note || 'Data produktivitas akan tampil setelah file data tarikan diunggah.' }}
+          {{ produktivitas.note }}
         </div>
       </article>
 
@@ -264,12 +260,12 @@ function clampPct(value) {
               </svg>
             </div>
             <div>
-              <h4 class="pa-cat-title">Kinerja Layanan</h4>
-              <p class="pa-cat-sub">Kualitas layanan, CSAT & SLA</p>
+              <h4 class="pa-cat-title">III. Kinerja Layanan</h4>
+              <p class="pa-cat-sub">Bobot 30,00% • CA, FCR &amp; Kuis</p>
             </div>
           </div>
           <span class="pa-source-badge is-pending">
-            {{ kinerjaLayanan.has_data ? 'Terisi' : 'Menunggu Tarikan' }}
+            {{ kinerjaLayanan.has_data ? 'Terisi' : 'Belum Ada Data' }}
           </span>
         </div>
 
@@ -287,9 +283,100 @@ function clampPct(value) {
         </div>
 
         <div class="pa-note-box is-soft">
-          {{ kinerjaLayanan.note || 'Data kinerja layanan akan tampil setelah file data tarikan diunggah.' }}
+          {{ kinerjaLayanan.note }}
         </div>
       </article>
+    </div>
+
+    <!-- Formal PA Evaluation Table (Matching F.PA Format) -->
+    <div v-if="paSections.length" class="pa-sheet-card">
+      <div class="pa-sheet-top">
+        <div class="pa-sheet-info">
+          <div><span class="sheet-lbl">Nama</span><span class="sheet-val">{{ user.name || '-' }}</span></div>
+          <div><span class="sheet-lbl">Jabatan &amp; Layanan</span><span class="sheet-val">{{ jabatanLayananLabel }}</span></div>
+          <div><span class="sheet-lbl">NIK</span><span class="sheet-val">{{ user.nik || '-' }}</span></div>
+          <div><span class="sheet-lbl">Team Leader / Atasan</span><span class="sheet-val">{{ user.team_leader || '-' }}</span></div>
+        </div>
+        <div class="pa-sheet-doc">
+          <span v-if="docNumber" class="doc-code">{{ docNumber }}</span>
+          <span class="doc-note">Nilai realisasi yang belum ada di database dikosongkan sementara.</span>
+        </div>
+      </div>
+
+      <div class="pa-sheet-table-wrap">
+        <table class="pa-sheet-table">
+          <thead>
+            <tr>
+              <th class="col-no">NO</th>
+              <th class="col-indikator">Indikator</th>
+              <th class="col-center">Satuan</th>
+              <th class="col-center">Polaritas</th>
+              <th class="col-center">Target</th>
+              <th class="col-center">Bobot</th>
+              <th class="col-center">Realisasi</th>
+              <th class="col-center">Nilai Antara</th>
+              <th class="col-center">Nilai Batas Bawah</th>
+              <th class="col-feedback">Feedback Improvement</th>
+            </tr>
+          </thead>
+          <tbody>
+            <template v-for="section in paSections" :key="section.key">
+              <tr class="section-row">
+                <td colspan="10">{{ section.title }}</td>
+              </tr>
+              <tr v-for="item in section.items" :key="item.no" class="data-row">
+                <td class="col-no">{{ item.no }}</td>
+                <td class="col-indikator">
+                  <span>{{ item.indikator }}</span>
+                  <span v-if="item.source" class="source-tag">{{ item.source }}</span>
+                </td>
+                <td class="col-center">{{ item.satuan }}</td>
+                <td class="col-center">{{ item.polaritas }}</td>
+                <td class="col-center">{{ formatIndicatorValue(item.target, item.satuan) }}</td>
+                <td class="col-center">{{ formatPct(item.bobot) }}</td>
+                <td class="col-center cell-realisasi">
+                  <strong>{{ formatIndicatorValue(item.realisasi, item.satuan) }}</strong>
+                </td>
+                <td class="col-center">
+                  {{ item.nilai_antara !== null ? formatPct(item.nilai_antara) : '' }}
+                </td>
+                <td class="col-center">
+                  {{ item.nilai_batas_bawah !== null ? formatPct(item.nilai_batas_bawah) : '' }}
+                </td>
+                <td
+                  class="col-feedback"
+                  :class="{
+                    'fb-good': item.feedback === 'Sudah tercapai',
+                    'fb-warn': item.feedback === 'Belum tercapai',
+                    'fb-empty': !item.feedback,
+                  }"
+                >
+                  {{ item.feedback || '' }}
+                </td>
+              </tr>
+            </template>
+          </tbody>
+          <tfoot>
+            <tr class="total-row">
+              <td colspan="5" class="total-label">Total Sementara (dari indikator yang sudah terisi)</td>
+              <td class="col-center">{{ formatPct(paTotals.bobot) }}</td>
+              <td class="col-center">{{ paTotals.filled_indicators }}/{{ paTotals.total_indicators }}</td>
+              <td class="col-center">
+                {{ paTotals.nilai_antara !== null ? formatPct(paTotals.nilai_antara) : '' }}
+              </td>
+              <td class="col-center">
+                {{ paTotals.nilai_batas_bawah !== null ? formatPct(paTotals.nilai_batas_bawah) : '' }}
+              </td>
+              <td class="col-center total-note">
+                <span v-if="paTotals.filled_indicators < paTotals.total_indicators">
+                  Menunggu data lainnya
+                </span>
+                <span v-else>Lengkap</span>
+              </td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
     </div>
   </div>
 </template>
@@ -369,22 +456,13 @@ function clampPct(value) {
   font-weight: 700;
 }
 
-.chip-role {
-  background: #eff6ff;
-  color: #1d4ed8;
-  border: 1px solid #bfdbfe;
-}
-
-.chip-resign {
-  background: #fef2f2;
-  color: #b91c1c;
-  border: 1px solid #fecaca;
-}
+.chip-role { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; }
+.chip-resign { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
 
 .pa-meta-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(120px, 1fr));
-  gap: 10px 18px;
+  gap: 10px 14px;
   flex: 1;
   min-width: 280px;
 }
@@ -400,7 +478,7 @@ function clampPct(value) {
 }
 
 .pa-meta-label {
-  font-size: 0.7rem;
+  font-size: 0.68rem;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -408,7 +486,7 @@ function clampPct(value) {
 }
 
 .pa-meta-value {
-  font-size: 0.84rem;
+  font-size: 0.83rem;
   font-weight: 700;
   color: #1e293b;
   overflow: hidden;
@@ -466,14 +544,14 @@ function clampPct(value) {
 
 .pa-cat-title {
   margin: 0;
-  font-size: 1rem;
+  font-size: 0.98rem;
   font-weight: 800;
   color: #0f172a;
 }
 
 .pa-cat-sub {
   margin: 2px 0 0;
-  font-size: 0.76rem;
+  font-size: 0.74rem;
   color: #64748b;
 }
 
@@ -487,17 +565,8 @@ function clampPct(value) {
   white-space: nowrap;
 }
 
-.pa-source-badge.is-live {
-  background: #ecfdf5;
-  color: #047857;
-  border: 1px solid #a7f3d0;
-}
-
-.pa-source-badge.is-pending {
-  background: #fffbeb;
-  color: #b45309;
-  border: 1px solid #fde68a;
-}
+.pa-source-badge.is-live { background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; }
+.pa-source-badge.is-pending { background: #fffbeb; color: #b45309; border: 1px solid #fde68a; }
 
 .pa-progress-group {
   display: flex;
@@ -559,38 +628,8 @@ function clampPct(value) {
   text-align: center;
 }
 
-.pa-stat-box span {
-  font-size: 0.7rem;
-  color: #64748b;
-}
-
-.pa-stat-box strong {
-  font-size: 0.95rem;
-  font-weight: 800;
-  color: #0f172a;
-}
-
-.pa-absen-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
-}
-
-.pa-absen-chip {
-  background: #f1f5f9;
-  border-radius: 7px;
-  padding: 5px 8px;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  font-size: 0.74rem;
-  color: #475569;
-}
-
-.pa-absen-chip strong {
-  color: #0f172a;
-  font-weight: 800;
-}
+.pa-stat-box span { font-size: 0.7rem; color: #64748b; }
+.pa-stat-box strong { font-size: 0.95rem; font-weight: 800; color: #0f172a; }
 
 .pa-metric-list {
   display: flex;
@@ -602,53 +641,34 @@ function clampPct(value) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 11px 12px;
+  padding: 10px 12px;
   border-radius: 10px;
   background: #f8fafc;
   border: 1px solid #e2e8f0;
 }
 
-.pa-metric-name {
-  font-size: 0.83rem;
-  color: #334155;
-  font-weight: 600;
-}
-
-.pa-metric-val {
-  font-size: 0.96rem;
-  font-weight: 800;
-  color: #0f172a;
-}
+.pa-metric-name { font-size: 0.81rem; color: #334155; font-weight: 600; }
+.pa-metric-val { font-size: 0.95rem; font-weight: 800; color: #0f172a; }
 
 .pa-empty-cat {
   border: 1px dashed #cbd5e1;
   border-radius: 10px;
-  padding: 20px 14px;
+  padding: 18px 14px;
   background: #f8fafc;
   text-align: center;
-  font-size: 0.83rem;
+  font-size: 0.82rem;
   color: #64748b;
 }
 
-.pa-empty-cat p {
-  margin: 0;
-}
+.pa-empty-cat p { margin: 0; }
 
 .pa-note-box {
   background: #f8fafc;
   border: 1px solid #e2e8f0;
   border-radius: 9px;
-  padding: 10px 12px;
-  font-size: 0.78rem;
+  padding: 9px 11px;
+  font-size: 0.76rem;
   line-height: 1.45;
-  color: #475569;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.pa-note-box.is-soft {
-  background: #fafaf9;
   color: #64748b;
   margin-top: auto;
 }
@@ -663,6 +683,165 @@ function clampPct(value) {
   color: #475569;
 }
 
+/* ── Formal PA Table Sheet ── */
+.pa-sheet-card {
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+.pa-sheet-top {
+  padding: 16px 20px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 14px;
+  background: #f8fafc;
+  border-bottom: 1px solid #cbd5e1;
+}
+
+.pa-sheet-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.85rem;
+}
+
+.pa-sheet-info > div {
+  display: grid;
+  grid-template-columns: 165px minmax(0, 1fr);
+  gap: 10px;
+}
+
+.sheet-lbl {
+  font-weight: 700;
+  color: #334155;
+}
+
+.sheet-val {
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.pa-sheet-doc {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.doc-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.78rem;
+  font-weight: 800;
+  font-style: italic;
+  color: #0f172a;
+  background: #e2e8f0;
+  padding: 3px 9px;
+  border-radius: 6px;
+}
+
+.doc-note {
+  font-size: 0.74rem;
+  color: #64748b;
+}
+
+.pa-sheet-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.pa-sheet-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.83rem;
+}
+
+.pa-sheet-table thead th {
+  background: #0a1f66;
+  color: #ffffff;
+  font-weight: 700;
+  padding: 11px 10px;
+  border: 1px solid #1e3a8a;
+  text-align: center;
+  vertical-align: middle;
+  font-size: 0.79rem;
+}
+
+.pa-sheet-table tbody td,
+.pa-sheet-table tfoot td {
+  border: 1px solid #cbd5e1;
+  padding: 9px 10px;
+  color: #0f172a;
+  vertical-align: middle;
+}
+
+.section-row td {
+  background: #bfdbfe;
+  color: #0f172a;
+  font-weight: 800;
+  font-size: 0.84rem;
+  padding: 8px 12px !important;
+}
+
+.data-row:hover td {
+  background: #f8fafc;
+}
+
+.col-no { width: 46px; text-align: center; font-weight: 600; }
+.col-indikator { min-width: 230px; text-align: left; }
+.col-center { text-align: center; white-space: nowrap; }
+.col-feedback { min-width: 150px; text-align: center; font-weight: 700; }
+
+.source-tag {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 0.67rem;
+  font-weight: 700;
+  background: #dbeafe;
+  color: #1d4ed8;
+  vertical-align: middle;
+}
+
+.cell-realisasi {
+  background: #fcfdff;
+}
+
+.fb-good {
+  background: #22c55e;
+  color: #052e16 !important;
+}
+
+.fb-warn {
+  background: #f59e0b;
+  color: #451a03 !important;
+}
+
+.fb-empty {
+  background: #f8fafc;
+  color: #94a3b8 !important;
+}
+
+.total-row td {
+  background: #f1f5f9;
+  font-weight: 800;
+}
+
+.total-label {
+  text-align: right;
+  padding-right: 14px !important;
+}
+
+.total-note {
+  font-size: 0.75rem;
+  color: #64748b !important;
+  font-weight: 600 !important;
+}
+
 @media (max-width: 1180px) {
   .pa-category-grid {
     grid-template-columns: 1fr;
@@ -674,6 +853,9 @@ function clampPct(value) {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     min-width: 0;
     width: 100%;
+  }
+  .pa-sheet-info > div {
+    grid-template-columns: 135px minmax(0, 1fr);
   }
 }
 </style>

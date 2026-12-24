@@ -224,12 +224,84 @@ class ReportPaController extends Controller
         $userLayanan = trim((string) ($labul?->layanan ?: ($kuota?->layanan ?? '')));
         $userSite = trim((string) ($labul?->site ?: ($kuota?->site ?? 'SMG')));
 
+        $kehadiranPct = $labul ? (float) $labul->kehadiran_pct : null;
+        $ketepatanPct = $labul ? (float) $labul->ketepatan_hadir_pct : null;
+
+        // Bangun tabel evaluasi PA sesuai format standar (3 kategori, 11 indikator)
+        $paSections = [
+            [
+                'key' => 'kedisiplinan',
+                'title' => 'I. Kedisiplinan',
+                'items' => [
+                    $this->buildIndicator(1, 'Adherence To Schedule - Kehadiran', 'persen', 'Positif', 100, 15.00, $kehadiranPct, $labul ? 'Labul' : null),
+                    $this->buildIndicator(2, 'Attendance to Schedule - Ketepatan Hadir', 'persen', 'Positif', 100, 5.00, $ketepatanPct, $labul ? 'Labul' : null),
+                    $this->buildIndicator(3, 'Kepatuhan', 'Nilai', 'Negatif', 0, 5.00, null, null),
+                    $this->buildIndicator(4, 'Auxiliary', 'Persen', 'Negatif', 100, 5.00, null, null),
+                    $this->buildIndicator(5, 'Pelaksanaan Kegiatan Pembinaan', 'Kegiatan', 'Positif', 1, 2.50, null, null),
+                    $this->buildIndicator(6, 'Interactive Briefing (IB)', 'Persen', 'Positif', 100, 2.50, null, null),
+                ],
+            ],
+            [
+                'key' => 'produktivitas',
+                'title' => 'II. Produktivitas',
+                'items' => [
+                    $this->buildIndicator(7, 'Total Handling Digital Live Chat', 'Posting', 'Positif', 703, 25.00, null, null),
+                    $this->buildIndicator(8, 'Agent Respon Time Chat', 'detik', 'Negatif', 30, 10.00, null, null),
+                ],
+            ],
+            [
+                'key' => 'kinerja_layanan',
+                'title' => 'III. Kinerja Layanan',
+                'items' => [
+                    $this->buildIndicator(9, 'CA (%) Individu', 'persen', 'Positif', 85, 12.50, null, null),
+                    $this->buildIndicator(10, 'FCR (%) Individu', 'persen', 'Positif', 85, 10.00, null, null),
+                    $this->buildIndicator(11, 'Pencapaian Kuis', 'nilai', 'Positif', 80, 7.50, null, null),
+                ],
+            ],
+        ];
+
+        $totalBobot = 0.0;
+        $totalNilaiAntara = 0.0;
+        $totalNilaiBatasBawah = 0.0;
+        $filledIndicators = 0;
+
+        foreach ($paSections as &$section) {
+            $sectionBobot = 0.0;
+            $sectionAntara = 0.0;
+            $sectionBatas = 0.0;
+            $sectionFilled = 0;
+
+            foreach ($section['items'] as $item) {
+                $sectionBobot += (float) $item['bobot'];
+                $totalBobot += (float) $item['bobot'];
+                if ($item['nilai_antara'] !== null) {
+                    $sectionAntara += (float) $item['nilai_antara'];
+                    $totalNilaiAntara += (float) $item['nilai_antara'];
+                }
+                if ($item['nilai_batas_bawah'] !== null) {
+                    $sectionBatas += (float) $item['nilai_batas_bawah'];
+                    $totalNilaiBatasBawah += (float) $item['nilai_batas_bawah'];
+                }
+                if ($item['realisasi'] !== null) {
+                    $sectionFilled++;
+                    $filledIndicators++;
+                }
+            }
+
+            $section['subtotal_bobot'] = round($sectionBobot, 2);
+            $section['subtotal_nilai_antara'] = $sectionFilled > 0 ? round($sectionAntara, 2) : null;
+            $section['subtotal_nilai_batas_bawah'] = $sectionFilled > 0 ? round($sectionBatas, 2) : null;
+            $section['filled_count'] = $sectionFilled;
+            $section['total_count'] = count($section['items']);
+        }
+        unset($section);
+
         $kedisiplinan = [
             'has_data' => $labul !== null,
             'source' => $labul ? 'Labul' : null,
-            'kehadiran_pct' => $labul ? (float) $labul->kehadiran_pct : null,
+            'kehadiran_pct' => $kehadiranPct,
             'kehadiran_dengan_cuti_pct' => $labul ? (float) $labul->kehadiran_dengan_cuti_pct : null,
-            'ketepatan_hadir_pct' => $labul ? (float) $labul->ketepatan_hadir_pct : null,
+            'ketepatan_hadir_pct' => $ketepatanPct,
             'total_hari_kerja' => $labul ? (int) $labul->total_hari_kerja : 0,
             'total_masuk_tanpa_cuti' => $labul ? (int) $labul->total_masuk_tanpa_cuti : 0,
             'total_tidak_masuk_tanpa_cuti' => $labul ? (int) $labul->total_tidak_masuk_tanpa_cuti : 0,
@@ -261,29 +333,33 @@ class ReportPaController extends Controller
             'has_data' => false,
             'source' => null,
             'metrics' => [
-                ['label' => 'Total Tiket / Interaksi', 'value' => null, 'unit' => ''],
-                ['label' => 'Pencapaian Target', 'value' => null, 'unit' => '%'],
-                ['label' => 'Rata-rata Output Harian', 'value' => null, 'unit' => '/hari'],
+                ['label' => 'Total Handling Digital Live Chat', 'value' => null, 'unit' => ''],
+                ['label' => 'Agent Respon Time Chat', 'value' => null, 'unit' => ' detik'],
             ],
-            'note' => 'Data produktivitas akan otomatis tampil setelah Upload Data Tarikan dihubungkan.',
+            'note' => 'Data belum tersedia di database. Akan terisi setelah Upload Data Tarikan dihubungkan.',
         ];
 
         $kinerjaLayanan = [
             'has_data' => false,
             'source' => null,
             'metrics' => [
-                ['label' => 'QA Score / Kualitas', 'value' => null, 'unit' => '%'],
-                ['label' => 'CSAT / Kepuasan', 'value' => null, 'unit' => '%'],
-                ['label' => 'SLA / Kepatuhan Layanan', 'value' => null, 'unit' => '%'],
+                ['label' => 'CA (%) Individu', 'value' => null, 'unit' => '%'],
+                ['label' => 'FCR (%) Individu', 'value' => null, 'unit' => '%'],
+                ['label' => 'Pencapaian Kuis', 'value' => null, 'unit' => ''],
             ],
-            'note' => 'Data kinerja layanan akan otomatis tampil setelah Upload Data Tarikan dihubungkan.',
+            'note' => 'Data belum tersedia di database. Akan terisi setelah Upload Data Tarikan dihubungkan.',
         ];
+
+        $docMonth = str_pad((string) $bulan, 2, '0', STR_PAD_LEFT);
+        $docYear = substr((string) $tahun, -2);
+        $docNumber = "ICONNET/F.PA/{$docMonth}-{$docYear}/00";
 
         return [
             'period' => [
                 'tahun' => $tahun,
                 'bulan' => $bulan,
             ],
+            'doc_number' => $docNumber,
             'available_periods' => $availablePeriods,
             'user' => [
                 'id' => $user->id,
@@ -291,6 +367,7 @@ class ReportPaController extends Controller
                 'email' => $user->email,
                 'roles' => $user->roles->pluck('name')->values()->all(),
                 'jabatan' => $user->jabatan,
+                'nik' => $user->finger_id ?: $kuota?->finger_id,
                 'finger_id' => $user->finger_id ?: $kuota?->finger_id,
                 'team_leader' => $userTl !== '' ? $userTl : null,
                 'layanan' => $userLayanan !== '' ? $userLayanan : null,
@@ -303,6 +380,65 @@ class ReportPaController extends Controller
                 'produktivitas' => $produktivitas,
                 'kinerja_layanan' => $kinerjaLayanan,
             ],
+            'pa_table' => [
+                'sections' => $paSections,
+                'totals' => [
+                    'bobot' => round($totalBobot, 2),
+                    'nilai_antara' => $filledIndicators > 0 ? round($totalNilaiAntara, 2) : null,
+                    'nilai_batas_bawah' => $filledIndicators > 0 ? round($totalNilaiBatasBawah, 2) : null,
+                    'filled_indicators' => $filledIndicators,
+                    'total_indicators' => 11,
+                ],
+            ],
+        ];
+    }
+
+    private function buildIndicator(
+        int $no,
+        string $indikator,
+        string $satuan,
+        string $polaritas,
+        float $target,
+        float $bobot,
+        ?float $realisasi,
+        ?string $source
+    ): array {
+        $nilaiAntara = null;
+        $nilaiBatasBawah = null;
+        $feedback = null;
+
+        if ($realisasi !== null) {
+            if ($polaritas === 'Positif') {
+                $nilaiAntara = $target > 0 ? ($realisasi / $target) * $bobot : $bobot;
+                $nilaiBatasBawah = min($nilaiAntara, $bobot);
+                $feedback = $realisasi >= $target ? 'Sudah tercapai' : 'Belum tercapai';
+            } else {
+                // Polaritas Negatif
+                if ($target <= 0) {
+                    $nilaiAntara = $realisasi <= 0 ? $bobot : max(0, $bobot - $realisasi);
+                } else {
+                    $nilaiAntara = (2 - ($realisasi / $target)) * $bobot;
+                }
+                $nilaiBatasBawah = min(max($nilaiAntara, 0), $bobot);
+                $feedback = $realisasi <= $target ? 'Sudah tercapai' : 'Belum tercapai';
+            }
+
+            $nilaiAntara = round($nilaiAntara, 2);
+            $nilaiBatasBawah = round($nilaiBatasBawah, 2);
+        }
+
+        return [
+            'no' => $no,
+            'indikator' => $indikator,
+            'satuan' => $satuan,
+            'polaritas' => $polaritas,
+            'target' => $target,
+            'bobot' => $bobot,
+            'realisasi' => $realisasi,
+            'nilai_antara' => $nilaiAntara,
+            'nilai_batas_bawah' => $nilaiBatasBawah,
+            'feedback' => $feedback,
+            'source' => $source,
         ];
     }
 
