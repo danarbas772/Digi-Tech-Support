@@ -286,10 +286,26 @@ onMounted(() => {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="row in rows" :key="row.id">
+            <tr v-for="row in rows" :key="row.id ?? `labul-${row.labul_entry_id}`">
               <td>
                 <div class="user-cell">
-                  <strong class="u-name">{{ row.name }}</strong>
+                  <div class="u-name-row">
+                    <strong class="u-name">{{ row.name }}</strong>
+                    <span
+                      v-if="row.is_resigned_this_month"
+                      class="status-tag tag-resign"
+                      :title="row.resign_effective_label ? `Ditiadakan mulai ${row.resign_effective_label}` : 'Resign bulan ini'"
+                    >
+                      Resign Bln Ini
+                    </span>
+                    <span
+                      v-else-if="row.is_deleted_user"
+                      class="status-tag tag-archive"
+                      title="Akun sudah dihapus dari data naker, tetap tampil di bulan ini dari arsip Labul"
+                    >
+                      Arsip Labul
+                    </span>
+                  </div>
                   <span class="u-sub">{{ row.email }}<template v-if="row.finger_id"> • ID {{ row.finger_id }}</template></span>
                 </div>
               </td>
@@ -322,9 +338,15 @@ onMounted(() => {
                 <span v-else class="muted">-</span>
               </td>
               <td class="center">
-                <button type="button" class="btn-view" @click="openUserProfile(row)">
+                <button
+                  v-if="row.id"
+                  type="button"
+                  class="btn-view"
+                  @click="openUserProfile(row)"
+                >
                   Lihat Profile PA
                 </button>
+                <span v-else class="muted" title="Akun naker sudah dihapus">Arsip</span>
               </td>
             </tr>
           </tbody>
@@ -558,6 +580,35 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.u-name-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.status-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 0.67rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.tag-resign {
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+}
+
+.tag-archive {
+  background: #f1f5f9;
+  color: #475569;
+  border: 1px solid #cbd5e1;
 }
 
 .u-name {

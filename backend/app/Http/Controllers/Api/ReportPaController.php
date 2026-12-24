@@ -65,15 +65,40 @@ class ReportPaController extends Controller
         $rows = [];
         $teamLeaderSet = [];
         $layananSet = [];
+        $matchedLabulIds = [];
 
         foreach ($users as $user) {
             $kuota = $kuotaMap->get($user->id);
+
+            // Jika naker sudah resign pada bulan sebelumnya, tiadakan dari Report All PA bulan berikutnya
+            if (
+                $user->isResignedForPeriod($tahun, $bulan)
+                || ($kuota && $kuota->isResignedForPeriod($tahun, $bulan))
+            ) {
+                continue;
+            }
+
             $normName = $this->normalizeName($user->name);
             $labul = $labulByUserId->get($user->id) ?? $labulByNormName->get($normName);
 
             $userTl = trim((string) ($user->team_leader ?: ($kuota?->team_leader ?? '')));
             $userLayanan = trim((string) ($labul?->layanan ?: ($kuota?->layanan ?? '')));
             $userSite = trim((string) ($labul?->site ?: ($kuota?->site ?? 'SMG')));
+            $userEmailLower = strtolower(trim((string) $user->email));
+            $userJabatan = trim((string) ($user->jabatan ?? ''));
+
+            // Kecualikan akun dummy / support / sistem (tanpa layanan atau email placeholder)
+            if (
+                str_ends_with($userEmailLower, '@example.com')
+                || $userEmailLower === 'agent@ts.internal'
+                || ($userLayanan === '' && $userJabatan === '' && !$labul)
+            ) {
+                continue;
+            }
+
+            if ($labul) {
+                $matchedLabulIds[$labul->id] = true;
+            }
 
             if ($userTl !== '') {
                 $teamLeaderSet[$userTl] = true;
@@ -105,6 +130,10 @@ class ReportPaController extends Controller
                 continue;
             }
 
+            $resignedYear = $user->resigned_year ?: $kuota?->resigned_year;
+            $resignedMonth = $user->resigned_month ?: $kuota?->resigned_month;
+            $isResignedThisMonth = $resignedYear === $tahun && $resignedMonth === $bulan;
+
             $rows[] = [
                 'id' => $user->id,
                 'name' => $user->name,
@@ -116,7 +145,10 @@ class ReportPaController extends Controller
                 'layanan' => $userLayanan !== '' ? $userLayanan : null,
                 'site' => $userSite !== '' ? $userSite : null,
                 'has_labul' => $labul !== null,
-                'is_resigned' => $user->isResignedForPeriod($tahun, $bulan),
+                'is_resigned' => false,
+                'is_resigned_this_month' => $isResignedThisMonth,
+                'is_deleted_user' => false,
+                'resign_effective_label' => $isResignedThisMonth ? $user->resign_effective_label : null,
                 'kedisiplinan' => $labul ? [
                     'kehadiran_pct' => (float) $labul->kehadiran_pct,
                     'kehadiran_dengan_cuti_pct' => (float) $labul->kehadiran_dengan_cuti_pct,
@@ -131,6 +163,78 @@ class ReportPaController extends Controller
                     'ctsk_days' => (int) $labul->ctsk_days,
                     'ctd_days' => (int) $labul->ctd_days,
                 ] : null,
+                'produktivitas_status' => 'pending',
+                'kinerja_layanan_status' => 'pending',
+            ];
+        }
+
+        // Tetap tampilkan naker yang sudah dihapus dari tabel users namun masih memiliki data Labul pada bulan tersebut
+        foreach ($labulEntries as $entry) {
+            if (isset($matchedLabulIds[$entry->id])) {
+                continue;
+            }
+            // Jika user masih ada tapi sudah difilter karena resign di bulan sebelumnya, jangan munculkan ulang
+            if ($entry->user_id && $users->contains('id', $entry->user_id)) {
+                continue;
+            }
+
+            $entryLayanan = trim((string) ($entry->layanan ?? ''));
+            $entrySite = trim((string) ($entry->site ?? 'SMG'));
+            if ($entryLayanan !== '') {
+                $layananSet[$entryLayanan] = true;
+            }
+
+            if ($search !== '') {
+                $needle = mb_strtolower($search);
+                $haystack = mb_strtolower(implode(' ', [
+                    $entry->nama,
+                    $entry->username_sip ?? '',
+                    $entryLayanan,
+                    $entry->level ?? '',
+                ]));
+                if (!str_contains($haystack, $needle)) {
+                    continue;
+                }
+            }
+
+            if ($teamLeader !== '') {
+                continue;
+            }
+
+            if ($layanan !== '' && strcasecmp($entryLayanan, $layanan) !== 0) {
+                continue;
+            }
+
+            $rows[] = [
+                'id' => null,
+                'labul_entry_id' => $entry->id,
+                'name' => $entry->nama,
+                'email' => $entry->username_sip ? "{$entry->username_sip}@ts.internal" : '-',
+                'roles' => ['Arsip Labul'],
+                'jabatan' => $entry->level,
+                'finger_id' => null,
+                'team_leader' => null,
+                'layanan' => $entryLayanan !== '' ? $entryLayanan : null,
+                'site' => $entrySite !== '' ? $entrySite : null,
+                'has_labul' => true,
+                'is_resigned' => false,
+                'is_resigned_this_month' => false,
+                'is_deleted_user' => true,
+                'resign_effective_label' => null,
+                'kedisiplinan' => [
+                    'kehadiran_pct' => (float) $entry->kehadiran_pct,
+                    'kehadiran_dengan_cuti_pct' => (float) $entry->kehadiran_dengan_cuti_pct,
+                    'ketepatan_hadir_pct' => (float) $entry->ketepatan_hadir_pct,
+                    'jumlah_telat' => (int) $entry->jumlah_telat,
+                    'total_late_minutes' => (int) $entry->total_late_minutes,
+                    'sk_days' => (int) $entry->sk_days,
+                    'iz_days' => (int) $entry->iz_days,
+                    'ik_days' => (int) $entry->ik_days,
+                    'al_days' => (int) $entry->al_days,
+                    'cuti_days' => (int) $entry->cuti_days,
+                    'ctsk_days' => (int) $entry->ctsk_days,
+                    'ctd_days' => (int) $entry->ctd_days,
+                ],
                 'produktivitas_status' => 'pending',
                 'kinerja_layanan_status' => 'pending',
             ];
