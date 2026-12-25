@@ -45,6 +45,7 @@ class PaFormulaService
             'indikator' => 'Auxiliary',
             'satuan' => 'Persen',
             'polaritas' => 'Negatif',
+            'formula_mode' => 'positive_ratio',
             'target' => 100.0,
             'bobot' => 5.00,
         ],
@@ -56,7 +57,7 @@ class PaFormulaService
             'polaritas' => 'Positif',
             'target' => 1.0,
             'bobot' => 2.50,
-            'na_equals_bobot' => true,
+            'zero_equals_bobot' => true,
         ],
         [
             'code' => 'interactive_briefing',
@@ -481,58 +482,60 @@ class PaFormulaService
     }
 
     /**
-     * Hitung satu baris indikator PA memakai rumus standar:
-     * - Jika realisasi = 'N/A' dan indikator memiliki na_equals_bobot=true:
-     *   nilai_antara = bobot, nilai_batas_bawah = bobot, feedback = 'Sudah tercapai'
-     * - Polaritas Positif:
+     * Hitung satu baris indikator PA memakai rumus standar Excel F.PA:
+     * - Polaritas Positif (atau formula_mode='positive_ratio' seperti Auxiliary):
      *   nilai_antara = (realisasi / target) * bobot
-     *   nilai_batas_bawah = min(nilai_antara, bobot)
-     * - Polaritas Negatif:
-     *   target <= 0: realisasi <= 0 ? bobot : max(0, bobot - realisasi)
-     *   target > 0: (2 - (realisasi / target)) * bobot
      *   nilai_batas_bawah = min(max(nilai_antara, 0), bobot)
+     *   feedback = realisasi >= target ? 'Sudah tercapai' : 'Belum tercapai'
+     * - Indikator Pembinaan (zero_equals_bobot=true):
+     *   realisasi = 0 (default tidak ada kegiatan) => nilai_antara = bobot, nilai_batas_bawah = bobot, feedback = 'Sudah tercapai'
+     * - Polaritas Negatif (Kepatuhan target 0):
+     *   realisasi <= 0 ? bobot : 0
+     * - Polaritas Negatif (target > 0, misal Frekuensi Hold, Durasi Hold, ART):
+     *   nilai_antara = bobot - (((realisasi - target) / target) * bobot)  [= (2 - realisasi / target) * bobot]
+     *   nilai_batas_bawah = min(max(nilai_antara, 0), bobot)
+     *   feedback = realisasi <= target ? 'Sudah tercapai' : 'Belum tercapai'
      */
     public function calculateIndicator(array $def, mixed $realisasi, ?string $source = null): array
     {
         $bobot = (float) $def['bobot'];
         $target = (float) $def['target'];
         $polaritas = (string) $def['polaritas'];
-        $naEqualsBobot = (bool) ($def['na_equals_bobot'] ?? false);
+        $formulaMode = (string) ($def['formula_mode'] ?? '');
+        $zeroEqualsBobot = (bool) ($def['zero_equals_bobot'] ?? false);
 
         $nilaiAntara = null;
         $nilaiBatasBawah = null;
         $feedback = null;
-        $isNa = false;
         $normalizedRealisasi = null;
 
-        if (is_string($realisasi) && in_array(strtoupper(trim($realisasi)), ['N/A', 'NA'], true)) {
-            $isNa = true;
-            $normalizedRealisasi = 'N/A';
-            if ($naEqualsBobot) {
-                $nilaiAntara = round($bobot, 2);
-                $nilaiBatasBawah = round($bobot, 2);
-                $feedback = 'Sudah tercapai';
-            }
-        } elseif ($realisasi !== null && $realisasi !== '' && is_numeric($realisasi)) {
+        if ($realisasi !== null && $realisasi !== '' && is_numeric($realisasi)) {
             $num = (float) $realisasi;
             $normalizedRealisasi = $num;
 
-            if ($polaritas === 'Positif') {
-                $rawAntara = $target > 0 ? ($num / $target) * $bobot : $bobot;
-                $rawBatas = min($rawAntara, $bobot);
-                $feedback = $num >= $target ? 'Sudah tercapai' : 'Belum tercapai';
+            // Khusus Pembinaan: jika 0 / belum ada kegiatan, biarkan Nilai Antara, Batas Bawah & Feedback kosong
+            if ($zeroEqualsBobot && $num == 0.0) {
+                $nilaiAntara = null;
+                $nilaiBatasBawah = null;
+                $feedback = null;
             } else {
-                if ($target <= 0) {
-                    $rawAntara = $num <= 0 ? $bobot : max(0.0, $bobot - $num);
+                if ($polaritas === 'Positif' || $formulaMode === 'positive_ratio') {
+                    $rawAntara = $target > 0 ? ($num / $target) * $bobot : $bobot;
+                    $rawBatas = min(max($rawAntara, 0.0), $bobot);
+                    $feedback = $num >= $target ? 'Sudah tercapai' : 'Belum tercapai';
                 } else {
-                    $rawAntara = (2.0 - ($num / $target)) * $bobot;
+                    if ($target <= 0) {
+                        $rawAntara = $num <= 0 ? $bobot : 0.0;
+                    } else {
+                        $rawAntara = $bobot - ((($num - $target) / $target) * $bobot);
+                    }
+                    $rawBatas = min(max($rawAntara, 0.0), $bobot);
+                    $feedback = $num <= $target ? 'Sudah tercapai' : 'Belum tercapai';
                 }
-                $rawBatas = min(max($rawAntara, 0.0), $bobot);
-                $feedback = $num <= $target ? 'Sudah tercapai' : 'Belum tercapai';
-            }
 
-            $nilaiAntara = round($rawAntara, 2);
-            $nilaiBatasBawah = round($rawBatas, 2);
+                $nilaiAntara = round($rawAntara, 2);
+                $nilaiBatasBawah = round($rawBatas, 2);
+            }
         }
 
         return [
@@ -542,10 +545,12 @@ class PaFormulaService
             'satuan' => $def['satuan'],
             'display_as_pct' => (bool) ($def['display_as_pct'] ?? false),
             'polaritas' => $polaritas,
+            'formula_mode' => $formulaMode !== '' ? $formulaMode : null,
+            'zero_equals_bobot' => $zeroEqualsBobot,
             'target' => $target,
             'bobot' => $bobot,
             'realisasi' => $normalizedRealisasi,
-            'is_na' => $isNa,
+            'is_na' => false,
             'nilai_antara' => $nilaiAntara,
             'nilai_batas_bawah' => $nilaiBatasBawah,
             'feedback' => $feedback,
@@ -562,10 +567,12 @@ class PaFormulaService
 
         $sections = [];
         $totalBobot = 0.0;
+        $activeBobot = 0.0;
         $totalNilaiAntara = 0.0;
         $totalNilaiBatasBawah = 0.0;
         $filledIndicators = 0;
         $totalIndicators = 0;
+        $scoredIndicators = 0;
 
         foreach ($template['sections'] as $sectionDef) {
             $calculatedItems = [];
@@ -586,15 +593,23 @@ class PaFormulaService
                 $sectionBobot += (float) $calc['bobot'];
                 $totalBobot += (float) $calc['bobot'];
 
+                // Pembinaan yang kosong / 0 tidak dihitung ke penyebut (sesuai Excel /97.5*100)
+                $excludedFromDenominator = !empty($calc['zero_equals_bobot'])
+                    && ($calc['realisasi'] === null || (float) $calc['realisasi'] == 0.0);
+                if (!$excludedFromDenominator) {
+                    $activeBobot += (float) $calc['bobot'];
+                }
+
                 if ($calc['nilai_antara'] !== null) {
                     $sectionAntara += (float) $calc['nilai_antara'];
                     $totalNilaiAntara += (float) $calc['nilai_antara'];
+                    $scoredIndicators++;
                 }
                 if ($calc['nilai_batas_bawah'] !== null) {
                     $sectionBatas += (float) $calc['nilai_batas_bawah'];
                     $totalNilaiBatasBawah += (float) $calc['nilai_batas_bawah'];
                 }
-                if ($calc['realisasi'] !== null) {
+                if ($calc['realisasi'] !== null && !$excludedFromDenominator) {
                     $sectionFilled++;
                     $filledIndicators++;
                 }
@@ -612,6 +627,13 @@ class PaFormulaService
             ];
         }
 
+        $finalAntara = null;
+        $finalBatas = null;
+        if ($scoredIndicators > 0 && $activeBobot > 0) {
+            $finalAntara = round(($totalNilaiAntara / $activeBobot) * 100.0, 2);
+            $finalBatas = round(($totalNilaiBatasBawah / $activeBobot) * 100.0, 2);
+        }
+
         return [
             'template_key' => $template['key'],
             'template_label' => $template['label'],
@@ -619,8 +641,9 @@ class PaFormulaService
             'sections' => $sections,
             'totals' => [
                 'bobot' => round($totalBobot, 2),
-                'nilai_antara' => $filledIndicators > 0 ? round($totalNilaiAntara, 2) : null,
-                'nilai_batas_bawah' => $filledIndicators > 0 ? round($totalNilaiBatasBawah, 2) : null,
+                'active_bobot' => round($activeBobot, 2),
+                'nilai_antara' => $finalAntara,
+                'nilai_batas_bawah' => $finalBatas,
                 'filled_indicators' => $filledIndicators,
                 'total_indicators' => $totalIndicators,
             ],

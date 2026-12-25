@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from 'vue';
+import { ref, computed, watch } from 'vue';
 
 const props = defineProps({
   profile: {
@@ -14,7 +14,233 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
+  editable: {
+    type: Boolean,
+    default: false,
+  },
+  saving: {
+    type: Boolean,
+    default: false,
+  },
 });
+
+const emit = defineEmits(['save-realisasi']);
+
+const LOCKED_CODES = new Set(['kehadiran', 'ketepatan_hadir']);
+const draftValues = ref({});
+const initialValues = ref({});
+
+function isLockedIndicator(code) {
+  return LOCKED_CODES.has(code);
+}
+
+function getInputUnitSuffix(item) {
+  const unit = String(item?.satuan || '').toLowerCase();
+  if (item?.display_as_pct || unit === 'persen') return '%';
+  if (unit === 'detik') return 'dtk';
+  if (unit === 'posting') return 'post';
+  if (unit === 'aktivitas') return 'akt';
+  if (unit === 'kegiatan') return 'keg';
+  return '';
+}
+
+function getInputPlaceholder(item) {
+  if (item?.code === 'pembinaan') return 'nilai';
+  const unit = String(item?.satuan || '').toLowerCase();
+  if (item?.display_as_pct || unit === 'persen') return '0 - 100';
+  if (unit === 'detik') return 'detik';
+  if (unit === 'posting') return 'jumlah';
+  return 'nilai';
+}
+
+function parseDraftNumber(raw) {
+  if (raw === null || raw === undefined) return null;
+  const cleaned = String(raw).trim().replace(/%/g, '').replace(/\s+/g, '').replace(',', '.');
+  if (cleaned === '') return null;
+  const num = Number(cleaned);
+  if (Number.isNaN(num) || num < 0) return null;
+  return num;
+}
+
+function computeLiveRow(item) {
+  if (!props.editable || isLockedIndicator(item.code)) {
+    return item;
+  }
+  const raw = draftValues.value[item.code];
+  const num = parseDraftNumber(raw);
+  if (num === null) {
+    return {
+      ...item,
+      realisasi: null,
+      nilai_antara: null,
+      nilai_batas_bawah: null,
+      feedback: null,
+    };
+  }
+
+  const bobot = Number(item.bobot || 0);
+  const target = Number(item.target || 0);
+  const polaritas = String(item.polaritas || '');
+  const formulaMode = String(item.formula_mode || '');
+  const zeroEqualsBobot = Boolean(item.zero_equals_bobot);
+
+  if (zeroEqualsBobot && num === 0) {
+    return {
+      ...item,
+      realisasi: 0,
+      nilai_antara: null,
+      nilai_batas_bawah: null,
+      feedback: null,
+    };
+  }
+
+  let rawAntara = 0;
+  let rawBatas = 0;
+  let feedback = '';
+
+  if (polaritas === 'Positif' || formulaMode === 'positive_ratio') {
+    rawAntara = target > 0 ? (num / target) * bobot : bobot;
+    rawBatas = Math.min(Math.max(rawAntara, 0), bobot);
+    feedback = num >= target ? 'Sudah tercapai' : 'Belum tercapai';
+  } else {
+    if (target <= 0) {
+      rawAntara = num <= 0 ? bobot : 0;
+    } else {
+      rawAntara = bobot - (((num - target) / target) * bobot);
+    }
+    rawBatas = Math.min(Math.max(rawAntara, 0), bobot);
+    feedback = num <= target ? 'Sudah tercapai' : 'Belum tercapai';
+  }
+
+  return {
+    ...item,
+    realisasi: num,
+    nilai_antara: Number(rawAntara.toFixed(2)),
+    nilai_batas_bawah: Number(rawBatas.toFixed(2)),
+    feedback,
+  };
+}
+
+const displayPaSections = computed(() => {
+  return paSections.value.map((section) => ({
+    ...section,
+    items: (section.items || []).map((item) => computeLiveRow(item)),
+  }));
+});
+
+const displayPaTotals = computed(() => {
+  let bobot = 0;
+  let activeBobot = 0;
+  let nilaiAntara = 0;
+  let nilaiBatasBawah = 0;
+  let filled = 0;
+  let scored = 0;
+  let total = 0;
+
+  for (const section of displayPaSections.value) {
+    for (const item of section.items) {
+      total++;
+      const itemBobot = Number(item.bobot || 0);
+      bobot += itemBobot;
+
+      const excludedFromDenominator = Boolean(item.zero_equals_bobot)
+        && (item.realisasi === null || item.realisasi === undefined || item.realisasi === '' || Number(item.realisasi) === 0);
+      if (!excludedFromDenominator) {
+        activeBobot += itemBobot;
+      }
+
+      if (item.nilai_antara !== null && item.nilai_antara !== undefined) {
+        nilaiAntara += Number(item.nilai_antara);
+        scored++;
+      }
+      if (item.nilai_batas_bawah !== null && item.nilai_batas_bawah !== undefined) {
+        nilaiBatasBawah += Number(item.nilai_batas_bawah);
+      }
+      if (item.realisasi !== null && item.realisasi !== undefined && item.realisasi !== '' && !excludedFromDenominator) {
+        filled++;
+      }
+    }
+  }
+
+  const finalAntara = scored > 0 && activeBobot > 0
+    ? Number(((nilaiAntara / activeBobot) * 100).toFixed(2))
+    : null;
+  const finalBatas = scored > 0 && activeBobot > 0
+    ? Number(((nilaiBatasBawah / activeBobot) * 100).toFixed(2))
+    : null;
+
+  return {
+    bobot: Number(bobot.toFixed(2)),
+    active_bobot: Number(activeBobot.toFixed(2)),
+    nilai_antara: finalAntara,
+    nilai_batas_bawah: finalBatas,
+    filled_indicators: filled,
+    total_indicators: total,
+  };
+});
+
+function toDraftString(value) {
+  if (value === null || value === undefined || value === '') return '';
+  if (typeof value === 'string') return value;
+  const num = Number(value);
+  if (Number.isNaN(num)) return String(value);
+  return Number.isInteger(num) ? String(num) : String(num).replace('.', ',');
+}
+
+function syncDraftFromProfile() {
+  const next = {};
+  const sections = props.profile?.pa_table?.sections || [];
+  for (const section of sections) {
+    for (const item of (section.items || [])) {
+      if (isLockedIndicator(item.code)) continue;
+      next[item.code] = toDraftString(item.realisasi);
+    }
+  }
+  draftValues.value = { ...next };
+  initialValues.value = { ...next };
+}
+
+watch(
+  () => props.profile,
+  () => {
+    syncDraftFromProfile();
+  },
+  { immediate: true, deep: false }
+);
+
+const dirtyCodes = computed(() => {
+  const changed = [];
+  for (const key of Object.keys(draftValues.value)) {
+    const curr = String(draftValues.value[key] ?? '').trim();
+    const init = String(initialValues.value[key] ?? '').trim();
+    if (curr !== init) {
+      changed.push(key);
+    }
+  }
+  return changed;
+});
+
+const hasDirtyChanges = computed(() => dirtyCodes.value.length > 0);
+
+function setDraftNa(code) {
+  draftValues.value = {
+    ...draftValues.value,
+    [code]: 'N/A',
+  };
+}
+
+function resetDraft() {
+  draftValues.value = { ...initialValues.value };
+}
+
+function emitSave() {
+  if (!hasDirtyChanges.value || props.saving) return;
+  const payload = {};
+  for (const code of dirtyCodes.value) {
+    payload[code] = draftValues.value[code];
+  }
+  emit('save-realisasi', payload);
+}
 
 const user = computed(() => props.profile?.user || {});
 const kedisiplinan = computed(() => props.profile?.categories?.kedisiplinan || {});
@@ -296,6 +522,26 @@ function clampPct(value) {
           <div><span class="sheet-lbl">Jabatan &amp; Layanan</span><span class="sheet-val">{{ jabatanLayananLabel }}</span></div>
           <div><span class="sheet-lbl">Team Leader / Atasan</span><span class="sheet-val">{{ user.team_leader || '-' }}</span></div>
         </div>
+
+        <div v-if="editable" class="pa-edit-toolbar">
+          <button
+            v-if="hasDirtyChanges"
+            type="button"
+            class="btn-pa-reset"
+            :disabled="saving"
+            @click="resetDraft"
+          >
+            Batal
+          </button>
+          <button
+            type="button"
+            class="btn-pa-save"
+            :disabled="!hasDirtyChanges || saving"
+            @click="emitSave"
+          >
+            {{ saving ? 'Menyimpan...' : (hasDirtyChanges ? `Simpan (${dirtyCodes.length})` : 'Simpan Realisasi') }}
+          </button>
+        </div>
       </div>
 
       <div class="pa-sheet-table-wrap">
@@ -315,7 +561,7 @@ function clampPct(value) {
             </tr>
           </thead>
           <tbody>
-            <template v-for="section in paSections" :key="section.key">
+            <template v-for="section in displayPaSections" :key="section.key">
               <tr class="section-row">
                 <td colspan="10">{{ section.title }}</td>
               </tr>
@@ -328,8 +574,27 @@ function clampPct(value) {
                 <td class="col-center">{{ item.polaritas }}</td>
                 <td class="col-center">{{ formatIndicatorValue(item.target, item.satuan, item.display_as_pct) }}</td>
                 <td class="col-center">{{ formatPct(item.bobot) }}</td>
-                <td class="col-center cell-realisasi">
-                  <strong>{{ formatIndicatorValue(item.realisasi, item.satuan, item.display_as_pct) }}</strong>
+                <td class="col-center cell-realisasi" :class="{ 'is-locked': editable && isLockedIndicator(item.code) }">
+                  <template v-if="editable && !isLockedIndicator(item.code)">
+                    <div class="realisasi-edit-wrap">
+                      <div class="realisasi-input-group">
+                        <input
+                          v-model="draftValues[item.code]"
+                          type="text"
+                          inputmode="decimal"
+                          class="realisasi-input"
+                          :class="{ 'is-dirty': String(draftValues[item.code] ?? '').trim() !== String(initialValues[item.code] ?? '').trim() }"
+                          :placeholder="getInputPlaceholder(item)"
+                          :aria-label="`Realisasi ${item.indikator}`"
+                          @keydown.enter.prevent="emitSave"
+                        />
+                        <span v-if="getInputUnitSuffix(item)" class="realisasi-unit">
+                          {{ getInputUnitSuffix(item) }}
+                        </span>
+                      </div>
+                    </div>
+                  </template>
+                  <strong v-else>{{ formatIndicatorValue(item.realisasi, item.satuan, item.display_as_pct) }}</strong>
                 </td>
                 <td class="col-center">
                   {{ item.nilai_antara !== null ? formatPct(item.nilai_antara) : '' }}
@@ -352,26 +617,19 @@ function clampPct(value) {
           </tbody>
           <tfoot>
             <tr class="total-row">
-              <td colspan="5" class="total-label">Total Sementara (dari indikator yang sudah terisi)</td>
-              <td class="col-center">{{ formatPct(paTotals.bobot) }}</td>
-              <td class="col-center">{{ paTotals.filled_indicators }}/{{ paTotals.total_indicators }}</td>
-              <td class="col-center">
-                {{ paTotals.nilai_antara !== null ? formatPct(paTotals.nilai_antara) : '' }}
+              <td colspan="7" class="total-label">Total Nilai PA</td>
+              <td class="col-center total-excel-green">
+                {{ displayPaTotals.nilai_antara !== null ? formatPct(displayPaTotals.nilai_antara) : '' }}
               </td>
-              <td class="col-center">
-                {{ paTotals.nilai_batas_bawah !== null ? formatPct(paTotals.nilai_batas_bawah) : '' }}
+              <td class="col-center total-excel-green">
+                {{ displayPaTotals.nilai_batas_bawah !== null ? formatPct(displayPaTotals.nilai_batas_bawah) : '' }}
               </td>
-              <td class="col-center total-note">
-                <span v-if="paTotals.filled_indicators < paTotals.total_indicators">
-                  Menunggu data lainnya
-                </span>
-                <span v-else>Lengkap</span>
-              </td>
+              <td class="col-center total-note"></td>
             </tr>
             <tr class="target-row">
               <td colspan="7" class="total-label">Target PA {{ templateLabel ? `(${templateLabel})` : '' }}</td>
               <td colspan="2" class="col-center target-val">{{ formatPct(targetPa) }}</td>
-              <td class="col-center total-note">Batas lulus minimal</td>
+              <td class="col-center total-note"></td>
             </tr>
           </tfoot>
         </table>
@@ -749,12 +1007,18 @@ function clampPct(value) {
 }
 
 .target-row td {
-  background: #fef9c3;
+  background: #fef08a;
   font-weight: 800;
 }
 
 .target-val {
-  color: #854d0e !important;
+  color: #0f172a !important;
+}
+
+.total-excel-green {
+  background: #22c55e !important;
+  color: #052e16 !important;
+  font-weight: 800;
 }
 
 .doc-code {
@@ -855,6 +1119,127 @@ function clampPct(value) {
 
 .cell-realisasi {
   background: #fcfdff;
+}
+
+.cell-realisasi.is-locked {
+  background: #f1f5f9;
+  color: #334155;
+}
+
+.pa-edit-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.btn-pa-save,
+.btn-pa-reset {
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 8px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn-pa-save {
+  border: none;
+  background: #2563eb;
+  color: #ffffff;
+}
+
+.btn-pa-save:hover:not(:disabled) {
+  background: #1d4ed8;
+}
+
+.btn-pa-save:disabled {
+  background: #94a3b8;
+  cursor: not-allowed;
+}
+
+.btn-pa-reset {
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+}
+
+.btn-pa-reset:hover:not(:disabled) {
+  background: #f1f5f9;
+}
+
+.realisasi-edit-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+
+.realisasi-input-group {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  max-width: 92px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.realisasi-input-group:focus-within {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.14);
+}
+
+.realisasi-input {
+  width: 100%;
+  min-width: 0;
+  height: 26px;
+  padding: 0 5px;
+  border: none !important;
+  outline: none !important;
+  background: transparent;
+  text-align: center;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: #0f172a;
+  box-sizing: border-box;
+}
+
+.realisasi-input.is-dirty {
+  background: #fefce8;
+}
+
+.realisasi-unit {
+  padding: 0 4px 0 2px;
+  font-size: 0.63rem;
+  font-weight: 700;
+  color: #64748b;
+  background: #f8fafc;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  border-left: 1px solid #e2e8f0;
+  flex-shrink: 0;
+}
+
+.btn-na-chip {
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #475569;
+  font-size: 0.6rem;
+  font-weight: 700;
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.btn-na-chip.is-selected,
+.btn-na-chip:hover {
+  background: #dbeafe;
+  border-color: #93c5fd;
+  color: #1d4ed8;
 }
 
 .fb-good {

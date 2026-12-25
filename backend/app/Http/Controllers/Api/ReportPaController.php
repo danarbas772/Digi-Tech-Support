@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\CutiKuota;
 use App\Models\CutiLabulEntry;
+use App\Models\ReportPaValue;
 use App\Models\User;
 use App\Services\PaFormulaService;
 use Illuminate\Http\JsonResponse;
@@ -45,6 +46,111 @@ class ReportPaController extends Controller
         [$tahun, $bulan, $availablePeriods] = $this->resolvePeriod($request);
 
         return response()->json($this->buildProfilePayload($user, $tahun, $bulan, $availablePeriods));
+    }
+
+    /**
+     * Simpan perubahan manual nilai kolom Realisasi per indikator (khusus Admin, SPV, DC, Management).
+     * Indikator 'kehadiran' dan 'ketepatan_hadir' tidak dapat diubah karena bersumber dari Labul.
+     */
+    public function updateValues(Request $request, User $user): JsonResponse
+    {
+        $validated = $request->validate([
+            'tahun' => ['required', 'integer', 'min:2020', 'max:2100'],
+            'bulan' => ['required', 'integer', 'min:1', 'max:12'],
+            'values' => ['required', 'array'],
+        ]);
+
+        $tahun = (int) $validated['tahun'];
+        $bulan = (int) $validated['bulan'];
+        $incomingValues = $validated['values'];
+        $actorId = $request->user()?->id;
+
+        // Tentukan indikator valid sesuai template layanan user
+        $kuota = CutiKuota::query()
+            ->where('user_id', $user->id)
+            ->where('tahun', $tahun)
+            ->first();
+        $userLayanan = $this->resolveUserLayanan($user, $kuota, null);
+        $templateKey = $this->formulaService->resolveTemplateKey($userLayanan);
+        $catalog = $this->formulaService->getTemplateCatalog();
+        $template = $catalog[$templateKey] ?? $catalog['digilive'];
+
+        $allowedDefs = [];
+        foreach ($template['sections'] as $section) {
+            foreach ($section['items'] as $item) {
+                $allowedDefs[$item['code']] = $item;
+            }
+        }
+
+        $lockedCodes = ['kehadiran', 'ketepatan_hadir'];
+        $savedCount = 0;
+
+        foreach ($incomingValues as $code => $rawVal) {
+            if (!isset($allowedDefs[$code]) || in_array($code, $lockedCodes, true)) {
+                continue;
+            }
+
+            $def = $allowedDefs[$code];
+            $allowNa = (bool) ($def['na_equals_bobot'] ?? false);
+
+            $trimmed = is_string($rawVal) ? trim($rawVal) : $rawVal;
+            if ($trimmed === null || $trimmed === '') {
+                ReportPaValue::query()
+                    ->where('user_id', $user->id)
+                    ->where('tahun', $tahun)
+                    ->where('bulan', $bulan)
+                    ->where('indicator_code', $code)
+                    ->delete();
+                continue;
+            }
+
+            if (is_string($trimmed) && in_array(strtoupper($trimmed), ['N/A', 'NA'], true)) {
+                return response()->json([
+                    'message' => "Indikator \"{$def['indikator']}\" menggunakan angka (default 0 untuk Pembinaan).",
+                ], 422);
+            }
+
+            // Normalisasi format angka Indonesia (koma -> titik, buang simbol %)
+            $normalized = is_string($trimmed)
+                ? str_replace(['%', ' '], '', str_replace(',', '.', $trimmed))
+                : $trimmed;
+
+            if (!is_numeric($normalized)) {
+                return response()->json([
+                    'message' => "Nilai untuk \"{$def['indikator']}\" harus berupa angka yang valid.",
+                ], 422);
+            }
+
+            $numVal = (float) $normalized;
+            if ($numVal < 0) {
+                return response()->json([
+                    'message' => "Nilai untuk \"{$def['indikator']}\" tidak boleh negatif.",
+                ], 422);
+            }
+
+            ReportPaValue::updateOrCreate(
+                [
+                    'user_id' => $user->id,
+                    'tahun' => $tahun,
+                    'bulan' => $bulan,
+                    'indicator_code' => $code,
+                ],
+                [
+                    'value_numeric' => $numVal,
+                    'value_text' => null,
+                    'updated_by' => $actorId,
+                ]
+            );
+            $savedCount++;
+        }
+
+        [, , $availablePeriods] = $this->resolvePeriod($request);
+
+        return response()->json([
+            'message' => 'Realisasi PA berhasil disimpan.',
+            'saved_count' => $savedCount,
+            'profile' => $this->buildProfilePayload($user, $tahun, $bulan, $availablePeriods),
+        ]);
     }
 
     /**
@@ -367,10 +473,26 @@ class ReportPaController extends Controller
             $sourcesByCode['ketepatan_hadir'] = 'Labul';
         }
 
-        // Bulan November: tidak ada pembinaan -> N/A (nilai antara & batas bawah = bobot)
-        if ($bulan === 11) {
-            $valuesByCode['pembinaan'] = 'N/A';
-            $sourcesByCode['pembinaan'] = 'N/A (=Bobot)';
+        // Timpa / isi indikator manual dari tabel report_pa_values
+        // (kehadiran & ketepatan_hadir tetap terkunci dari Labul)
+        $savedValues = ReportPaValue::query()
+            ->where('user_id', $user->id)
+            ->where('tahun', $tahun)
+            ->where('bulan', $bulan)
+            ->get();
+
+        foreach ($savedValues as $sv) {
+            $code = (string) $sv->indicator_code;
+            if (in_array($code, ['kehadiran', 'ketepatan_hadir'], true)) {
+                continue;
+            }
+            if ($sv->value_text !== null && $sv->value_text !== '') {
+                $valuesByCode[$code] = $sv->value_text;
+                $sourcesByCode[$code] = 'Manual';
+            } elseif ($sv->value_numeric !== null) {
+                $valuesByCode[$code] = (float) $sv->value_numeric;
+                $sourcesByCode[$code] = 'Manual';
+            }
         }
 
         $paTable = $this->formulaService->buildPaTable($templateKey, $valuesByCode, $sourcesByCode);

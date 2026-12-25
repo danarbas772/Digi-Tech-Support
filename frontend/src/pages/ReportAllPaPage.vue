@@ -46,6 +46,8 @@ const detailOpen = ref(false);
 const detailLoading = ref(false);
 const detailError = ref('');
 const detailProfile = ref(null);
+const detailSaving = ref(false);
+const detailNotice = ref('');
 
 let searchTimer = null;
 
@@ -113,6 +115,7 @@ async function openUserProfile(row) {
   detailOpen.value = true;
   detailLoading.value = true;
   detailError.value = '';
+  detailNotice.value = '';
   detailProfile.value = null;
   try {
     const params = {};
@@ -129,10 +132,35 @@ async function openUserProfile(row) {
   }
 }
 
+async function saveDetailRealisasi(changedValues) {
+  const userId = detailProfile.value?.user?.id;
+  if (!userId) return;
+  detailSaving.value = true;
+  detailError.value = '';
+  detailNotice.value = '';
+  try {
+    const payload = {
+      tahun: Number(selectedYear.value || detailProfile.value?.period?.tahun),
+      bulan: Number(selectedMonth.value || detailProfile.value?.period?.bulan),
+      values: changedValues,
+    };
+    const { data } = await api.put(`/report-pa/users/${userId}`, payload);
+    if (data?.profile) {
+      detailProfile.value = data.profile;
+    }
+    detailNotice.value = data?.message || 'Realisasi PA berhasil disimpan.';
+  } catch (err) {
+    detailError.value = err?.response?.data?.message || 'Gagal menyimpan realisasi PA.';
+  } finally {
+    detailSaving.value = false;
+  }
+}
+
 function closeDetail() {
   detailOpen.value = false;
   detailProfile.value = null;
   detailError.value = '';
+  detailNotice.value = '';
 }
 
 function resetFilters() {
@@ -373,13 +401,19 @@ onMounted(() => {
 
         <div class="pa-modal-body">
           <div v-if="detailLoading" class="loading-box">Memuat profil PA user...</div>
+          <template v-else-if="detailProfile">
+            <div v-if="detailNotice" class="success-banner">{{ detailNotice }}</div>
+            <div v-if="detailError" class="error-banner" style="margin-bottom: 12px;">{{ detailError }}</div>
+            <PaProfileCards
+              :profile="detailProfile"
+              :period-label="selectedPeriodLabel"
+              compact
+              editable
+              :saving="detailSaving"
+              @save-realisasi="saveDetailRealisasi"
+            />
+          </template>
           <div v-else-if="detailError" class="error-banner">{{ detailError }}</div>
-          <PaProfileCards
-            v-else-if="detailProfile"
-            :profile="detailProfile"
-            :period-label="selectedPeriodLabel"
-            compact
-          />
         </div>
       </div>
     </div>
@@ -731,6 +765,17 @@ onMounted(() => {
   background: #f8fafc;
   color: #64748b;
   font-size: 0.88rem;
+}
+
+.success-banner {
+  margin-bottom: 12px;
+  padding: 11px 14px;
+  border-radius: 10px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #065f46;
+  font-size: 0.85rem;
+  font-weight: 700;
 }
 
 .error-banner {
