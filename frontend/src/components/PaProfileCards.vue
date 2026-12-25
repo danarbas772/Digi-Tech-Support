@@ -793,56 +793,77 @@ function clampPct(value) {
 
 .pa-sheet-table {
   width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
-  font-size: 0.83rem;
+  font-size: 0.77rem;
 }
 
 .pa-sheet-table thead th {
   background: #0a1f66;
   color: #ffffff;
   font-weight: 700;
-  padding: 11px 10px;
+  padding: 8px 6px;
   border: 1px solid #1e3a8a;
   text-align: center;
   vertical-align: middle;
-  font-size: 0.79rem;
+  font-size: 0.71rem;
+  line-height: 1.25;
+  white-space: normal;
+  word-break: break-word;
 }
 
 .pa-sheet-table tbody td,
 .pa-sheet-table tfoot td {
   border: 1px solid #cbd5e1;
-  padding: 9px 10px;
+  padding: 7px 6px;
   color: #0f172a;
   vertical-align: middle;
+  line-height: 1.3;
+  word-break: break-word;
 }
 
 .section-row td {
   background: #bfdbfe;
   color: #0f172a;
   font-weight: 800;
-  font-size: 0.84rem;
-  padding: 8px 12px !important;
+  font-size: 0.8rem;
+  padding: 6px 10px !important;
 }
 
 .data-row:hover td {
   background: #f8fafc;
 }
 
-.col-no { width: 46px; text-align: center; font-weight: 600; }
-.col-indikator { min-width: 230px; text-align: left; }
-.col-center { text-align: center; white-space: nowrap; }
-.col-feedback { min-width: 150px; text-align: center; font-weight: 700; }
+.col-no { width: 4%; text-align: center; font-weight: 600; }
+.col-indikator { width: 25%; text-align: left; }
+.col-center { text-align: center; white-space: normal; }
+.pa-sheet-table thead th:nth-child(3),
+.pa-sheet-table tbody td:nth-child(3) { width: 7%; }
+.pa-sheet-table thead th:nth-child(4),
+.pa-sheet-table tbody td:nth-child(4) { width: 7.5%; }
+.pa-sheet-table thead th:nth-child(5),
+.pa-sheet-table tbody td:nth-child(5) { width: 7.5%; }
+.pa-sheet-table thead th:nth-child(6),
+.pa-sheet-table tbody td:nth-child(6) { width: 7%; }
+.pa-sheet-table thead th:nth-child(7),
+.pa-sheet-table tbody td:nth-child(7) { width: 8.5%; }
+.pa-sheet-table thead th:nth-child(8),
+.pa-sheet-table tbody td:nth-child(8) { width: 9%; }
+.pa-sheet-table thead th:nth-child(9),
+.pa-sheet-table tbody td:nth-child(9) { width: 9.5%; }
+.col-feedback { width: 15%; text-align: center; font-weight: 700; white-space: normal; }
 
 .source-tag {
   display: inline-block;
-  margin-left: 8px;
-  padding: 1px 7px;
+  margin-left: 5px;
+  padding: 1px 6px;
   border-radius: 999px;
-  font-size: 0.67rem;
+  font-size: 0.63rem;
   font-weight: 700;
   background: #dbeafe;
   color: #1d4ed8;
   vertical-align: middle;
+  white-space: nowrap;
 }
 
 .cell-realisasi {
@@ -894,6 +915,10 @@ function clampPct(value) {
   }
   .pa-sheet-info > div {
     grid-template-columns: 135px minmax(0, 1fr);
+  }
+  .pa-sheet-table {
+    table-layout: auto;
+    min-width: 760px;
   }
 }
 </style>

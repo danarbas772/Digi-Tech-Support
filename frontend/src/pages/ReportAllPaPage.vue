@@ -692,7 +692,7 @@ onMounted(() => {
 
 .pa-modal-dialog {
   width: 100%;
-  max-width: 1120px;
+  max-width: 1220px;
   max-height: 90vh;
   background: #f8fafc;
   border-radius: 16px;
