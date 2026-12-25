@@ -106,39 +106,39 @@ onMounted(() => {
           Ringkasan penilaian PA pribadi Anda berdasarkan kategori <strong>Kedisiplinan</strong>, <strong>Produktivitas</strong>, dan <strong>Kinerja Layanan</strong>.
         </p>
       </div>
-
-      <div class="report-pa-filters">
-        <select v-model="selectedMonth" class="filter-select" aria-label="Pilih Bulan">
-          <option v-for="m in months" :key="m.value" :value="m.value">
-            {{ m.label }}
-          </option>
-        </select>
-
-        <select v-model="selectedYear" class="filter-select" aria-label="Pilih Tahun">
-          <option v-for="y in years" :key="y" :value="y">
-            {{ y }}
-          </option>
-        </select>
-
-        <button type="button" class="btn-refresh" :disabled="loading" @click="fetchMyPa(true)">
-          {{ loading ? 'Memuat...' : 'Refresh' }}
-        </button>
-      </div>
     </div>
 
-    <!-- Quick Period Chips from DB Labul -->
-    <div v-if="availablePeriods.length" class="quick-periods">
-      <span class="quick-label">Periode Data Tersedia:</span>
-      <button
-        v-for="p in availablePeriods"
-        :key="`${p.tahun}-${p.bulan}`"
-        type="button"
-        class="period-chip"
-        :class="{ 'is-active': Number(selectedYear) === p.tahun && Number(selectedMonth) === p.bulan }"
-        @click="selectQuickPeriod(p)"
-      >
-        {{ formatPeriodLabel(p.tahun, p.bulan) }}
-      </button>
+    <!-- Period Filter Card (Style matching Import File Labul) -->
+    <div class="period-filter-card">
+      <div class="period-card-grid">
+        <div class="period-field">
+          <label for="pa-bulan-select" class="period-field-label">BULAN PA <span class="req-star">*</span></label>
+          <select id="pa-bulan-select" v-model="selectedMonth" class="period-field-control">
+            <option v-for="m in months" :key="m.value" :value="m.value">
+              {{ m.label }}
+            </option>
+          </select>
+        </div>
+
+        <div class="period-field">
+          <label for="pa-tahun-select" class="period-field-label">TAHUN <span class="req-star">*</span></label>
+          <select id="pa-tahun-select" v-model="selectedYear" class="period-field-control">
+            <option v-for="y in years" :key="y" :value="y">
+              {{ y }}
+            </option>
+          </select>
+        </div>
+
+        <div class="period-field period-field-action">
+          <button type="button" class="btn-search" :disabled="loading" @click="fetchMyPa(true)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <span>{{ loading ? 'Searching...' : 'Search' }}</span>
+          </button>
+        </div>
+      </div>
     </div>
 
     <!-- Error State -->
@@ -231,38 +231,93 @@ onMounted(() => {
   font-size: 0.9rem;
 }
 
-.report-pa-filters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
+.period-filter-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  padding: 16px 18px;
 }
 
-.filter-select,
-.btn-refresh {
-  height: 38px;
+.period-card-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 14px;
+  align-items: end;
+}
+
+.period-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.period-field-label {
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #334155;
+}
+
+.req-star {
+  color: #dc2626;
+}
+
+.period-field-control {
+  width: 100%;
+  height: 40px;
   padding: 0 12px;
   border: 1px solid #cbd5e1;
-  border-radius: 8px;
+  border-radius: 9px;
   background: #ffffff;
   color: #0f172a;
-  font-size: 0.85rem;
+  font-size: 0.88rem;
+  font-weight: 500;
   outline: none;
+  box-sizing: border-box;
 }
 
-.filter-select:focus {
+.period-field-control:focus {
   border-color: #2563eb;
   box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
 }
 
-.btn-refresh {
+.btn-search {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 40px;
+  width: auto !important;
+  padding: 0 20px;
+  border: none;
+  border-radius: 9px;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 0.86rem;
   font-weight: 700;
   cursor: pointer;
-  background: #f8fafc;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.15s ease;
 }
 
-.btn-refresh:hover:not(:disabled) {
-  background: #e2e8f0;
+.btn-search:hover:not(:disabled) {
+  background: #1d4ed8;
+}
+
+.btn-search:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+@media (max-width: 768px) {
+  .period-card-grid {
+    grid-template-columns: 1fr;
+  }
+  .btn-search {
+    width: 100% !important;
+  }
 }
 
 .quick-periods {

@@ -186,20 +186,24 @@ onMounted(() => {
       </div>
 
       <div class="report-all-pa-filters">
-        <select v-model="selectedMonth" class="filter-select" aria-label="Pilih Bulan">
+        <select v-model="selectedMonth" class="filter-select filter-month" aria-label="Pilih Bulan">
           <option v-for="m in months" :key="m.value" :value="m.value">
             {{ m.label }}
           </option>
         </select>
 
-        <select v-model="selectedYear" class="filter-select" aria-label="Pilih Tahun">
+        <select v-model="selectedYear" class="filter-select filter-year" aria-label="Pilih Tahun">
           <option v-for="y in years" :key="y" :value="y">
             {{ y }}
           </option>
         </select>
 
-        <button type="button" class="btn-refresh" :disabled="loading" @click="fetchAllPa(true)">
-          {{ loading ? 'Memuat...' : 'Refresh' }}
+        <button type="button" class="btn-search" :disabled="loading" @click="fetchAllPa(true)">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <span>{{ loading ? 'Searching...' : 'Search' }}</span>
         </button>
       </div>
     </div>
@@ -238,12 +242,12 @@ onMounted(() => {
           placeholder="Cari nama, email/SIP, Finger ID, TL, atau layanan..."
         />
 
-        <select v-model="selectedTl" class="filter-select" aria-label="Filter Under TL">
+        <select v-model="selectedTl" class="filter-select toolbar-select" aria-label="Filter Under TL">
           <option value="">Semua Under TL</option>
           <option v-for="tl in teamLeaders" :key="tl" :value="tl">{{ tl }}</option>
         </select>
 
-        <select v-model="selectedLayanan" class="filter-select" aria-label="Filter Layanan">
+        <select v-model="selectedLayanan" class="filter-select toolbar-select" aria-label="Filter Layanan">
           <option value="">Semua Layanan</option>
           <option v-for="lay in layanans" :key="lay" :value="lay">{{ lay }}</option>
         </select>
@@ -440,40 +444,90 @@ onMounted(() => {
 }
 
 .report-all-pa-filters {
-  display: flex;
-  flex-wrap: wrap;
+  display: inline-flex;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 8px;
+  padding: 6px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  flex-shrink: 0;
 }
 
 .filter-select,
 .search-input,
-.btn-refresh,
 .btn-reset {
-  height: 38px;
+  height: 36px;
   padding: 0 12px;
   border: 1px solid #cbd5e1;
   border-radius: 8px;
-  background: #ffffff;
+  background: #f8fafc;
   color: #0f172a;
-  font-size: 0.85rem;
+  font-size: 0.84rem;
+  font-weight: 600;
   outline: none;
+}
+
+.filter-select {
+  width: auto !important;
+  flex-shrink: 0;
+}
+
+.filter-month {
+  min-width: 138px;
+}
+
+.filter-year {
+  min-width: 88px;
 }
 
 .filter-select:focus,
 .search-input:focus {
   border-color: #2563eb;
+  background: #ffffff;
   box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
 }
 
-.btn-refresh,
+.btn-search {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  width: auto !important;
+  padding: 0 16px;
+  border: none;
+  border-radius: 8px;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 0.84rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.15s ease;
+}
+
+.btn-search:hover:not(:disabled) {
+  background: #1d4ed8;
+}
+
+.btn-search:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
 .btn-reset {
+  width: auto !important;
   font-weight: 700;
   cursor: pointer;
   background: #f8fafc;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
-.btn-refresh:hover:not(:disabled),
 .btn-reset:hover {
   background: #e2e8f0;
 }
@@ -530,12 +584,23 @@ onMounted(() => {
 .toolbar-row {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 10px;
 }
 
 .search-input {
-  flex: 1;
-  min-width: 240px;
+  flex: 1 1 260px;
+  width: auto !important;
+  min-width: 220px;
+  background: #ffffff;
+  font-weight: 500;
+}
+
+.toolbar-select {
+  flex: 0 1 220px;
+  width: 220px !important;
+  min-width: 170px;
+  background: #ffffff;
 }
 
 .table-wrap {
