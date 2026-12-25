@@ -69,8 +69,8 @@ class ReportPaController extends Controller
             ->where('bulan', $bulan)
             ->get();
 
-        $labulByUserId = $labulEntries->whereNotNull('user_id')->keyBy('user_id');
-        $labulByNormName = $labulEntries->keyBy(fn ($e) => $this->normalizeName($e->norm_nama ?: $e->nama));
+        $labulByUserId = $labulEntries->whereNotNull('user_id')->groupBy('user_id');
+        $labulByNormName = $labulEntries->groupBy(fn ($e) => $this->normalizeName($e->norm_nama ?: $e->nama));
 
         $users = User::query()
             ->with('roles')
@@ -94,11 +94,13 @@ class ReportPaController extends Controller
             }
 
             $normName = $this->normalizeName($user->name);
-            $labul = $labulByUserId->get($user->id) ?? $labulByNormName->get($normName);
+            $userMasterLayanan = trim((string) ($user->jabatan ?: ($kuota?->layanan ?? '')));
+            $candidateLabuls = $labulByUserId->get($user->id) ?? $labulByNormName->get($normName) ?? collect();
+            $labul = $this->pickBestLabulEntry($candidateLabuls, $userMasterLayanan);
 
             $userTl = trim((string) ($user->team_leader ?: ($kuota?->team_leader ?? '')));
-            $userLayanan = trim((string) ($labul?->layanan ?: ($kuota?->layanan ?? '')));
-            $userSite = trim((string) ($labul?->site ?: ($kuota?->site ?? 'SMG')));
+            $userLayanan = $this->resolveUserLayanan($user, $kuota, $labul);
+            $userSite = trim((string) ($kuota?->site ?: ($labul?->site ?? 'SMG')));
             $userEmailLower = strtolower(trim((string) $user->email));
             $userJabatan = trim((string) ($user->jabatan ?? ''));
 
@@ -112,7 +114,9 @@ class ReportPaController extends Controller
             }
 
             if ($labul) {
-                $matchedLabulIds[$labul->id] = true;
+                foreach ($candidateLabuls as $cEntry) {
+                    $matchedLabulIds[$cEntry->id] = true;
+                }
             }
 
             if ($userTl !== '') {
@@ -328,7 +332,8 @@ class ReportPaController extends Controller
             ->first();
 
         $normName = $this->normalizeName($user->name);
-        $labul = CutiLabulEntry::query()
+        $userMasterLayanan = trim((string) ($user->jabatan ?: ($kuota?->layanan ?? '')));
+        $candidateLabuls = CutiLabulEntry::query()
             ->where('tahun', $tahun)
             ->where('bulan', $bulan)
             ->where(function ($q) use ($user, $normName) {
@@ -337,17 +342,18 @@ class ReportPaController extends Controller
                     $q->orWhere('norm_nama', $normName);
                 }
             })
-            ->first();
+            ->get();
+        $labul = $this->pickBestLabulEntry($candidateLabuls, $userMasterLayanan);
 
         $userTl = trim((string) ($user->team_leader ?: ($kuota?->team_leader ?? '')));
-        $userLayanan = trim((string) ($labul?->layanan ?: ($kuota?->layanan ?? '')));
-        $userSite = trim((string) ($labul?->site ?: ($kuota?->site ?? 'SMG')));
+        $userLayanan = $this->resolveUserLayanan($user, $kuota, $labul);
+        $userSite = trim((string) ($kuota?->site ?: ($labul?->site ?? 'SMG')));
 
         $kehadiranPct = $labul ? (float) $labul->kehadiran_pct : null;
         $ketepatanPct = $labul ? (float) $labul->ketepatan_hadir_pct : null;
 
-        // Tentukan template PA sesuai layanan / jabatan akun
-        $templateKey = $this->formulaService->resolveTemplateKey($userLayanan, $user->jabatan);
+        // Tentukan template PA strictly dari layanan master data naker terbaru
+        $templateKey = $this->formulaService->resolveTemplateKey($userLayanan);
 
         $valuesByCode = [];
         $sourcesByCode = [];
@@ -470,6 +476,47 @@ class ReportPaController extends Controller
             ],
             'pa_table' => $paTable,
         ];
+    }
+
+    /**
+     * Sinkronkan layanan PA selalu mengikuti master data naker terbaru:
+     * users.jabatan -> cuti_kuotas.layanan -> cuti_labul_entries.layanan
+     */
+    private function resolveUserLayanan(User $user, ?CutiKuota $kuota, ?CutiLabulEntry $labul): string
+    {
+        $jabatan = trim((string) ($user->jabatan ?? ''));
+        if ($jabatan !== '') {
+            return $jabatan;
+        }
+        $kuotaLayanan = trim((string) ($kuota?->layanan ?? ''));
+        if ($kuotaLayanan !== '') {
+            return $kuotaLayanan;
+        }
+        return trim((string) ($labul?->layanan ?? ''));
+    }
+
+    /**
+     * Jika 1 user punya lebih dari 1 baris Labul di periode yang sama,
+     * prioritaskan baris yang template layanannya cocok dengan layanan aktif naker.
+     */
+    private function pickBestLabulEntry($entries, string $masterLayanan): ?CutiLabulEntry
+    {
+        if (!$entries || $entries->isEmpty()) {
+            return null;
+        }
+        if ($entries->count() === 1) {
+            return $entries->first();
+        }
+        if ($masterLayanan !== '') {
+            $targetKey = $this->formulaService->resolveTemplateKey($masterLayanan);
+            $matched = $entries->first(function (CutiLabulEntry $entry) use ($targetKey) {
+                return $this->formulaService->resolveTemplateKey($entry->layanan) === $targetKey;
+            });
+            if ($matched) {
+                return $matched;
+            }
+        }
+        return $entries->sortByDesc('id')->first();
     }
 
     private function normalizeName(?string $value): string

@@ -45,10 +45,7 @@ const roleText = computed(() => {
 });
 
 const jabatanLayananLabel = computed(() => {
-  const parts = [user.value?.jabatan, user.value?.layanan].filter(Boolean);
-  if (!parts.length) return '-';
-  if (parts.length === 2 && parts[0].toLowerCase() === parts[1].toLowerCase()) return parts[0];
-  return parts.join(' - ');
+  return user.value?.layanan || user.value?.jabatan || '-';
 });
 
 function formatPct(value) {

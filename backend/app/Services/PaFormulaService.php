@@ -450,22 +450,23 @@ class PaFormulaService
     ];
 
     /**
-     * Tentukan key template PA berdasarkan nama layanan / jabatan akun.
+     * Tentukan key template PA berdasarkan layanan utama akun (tanpa menggabungkan layanan lama).
      */
     public function resolveTemplateKey(?string $layanan, ?string $jabatan = null): string
     {
-        $combined = strtoupper(trim(($layanan ?? '') . ' ' . ($jabatan ?? '')));
+        $primary = strtoupper(trim((string) $layanan));
+        $source = $primary !== '' ? $primary : strtoupper(trim((string) $jabatan));
 
-        if (str_contains($combined, 'EMAIL')) {
+        if (str_contains($source, 'EMAIL')) {
             return 'email';
         }
-        if (str_contains($combined, 'BACK OFFICE') || preg_match('/\bBO\b/', $combined)) {
+        if (str_contains($source, 'BACK OFFICE') || preg_match('/\bBO\b/', $source)) {
             return 'back_office';
         }
-        if (str_contains($combined, 'OUTBOUND')) {
+        if (str_contains($source, 'OUTBOUND')) {
             return 'outbound';
         }
-        if (str_contains($combined, 'INBOUND')) {
+        if (str_contains($source, 'INBOUND')) {
             return 'inbound';
         }
         return 'digilive';
