@@ -29,6 +29,8 @@ const paTotals = computed(() => props.profile?.pa_table?.totals || {
   total_indicators: 11,
 });
 const docNumber = computed(() => props.profile?.doc_number || '');
+const templateLabel = computed(() => props.profile?.pa_table?.template_label || props.profile?.template_label || '');
+const targetPa = computed(() => props.profile?.pa_table?.target_pa ?? 85);
 
 const initials = computed(() => {
   const name = String(user.value?.name || 'U').trim();
@@ -55,11 +57,13 @@ function formatPct(value) {
   return `${Number(value).toFixed(2).replace('.', ',')}%`;
 }
 
-function formatIndicatorValue(value, satuan) {
-  if (value === null || value === undefined || Number.isNaN(Number(value))) return '';
+function formatIndicatorValue(value, satuan, displayAsPct = false) {
+  if (value === null || value === undefined || value === '') return '';
+  if (typeof value === 'string' && ['N/A', 'NA'].includes(value.trim().toUpperCase())) return 'N/A';
+  if (Number.isNaN(Number(value))) return String(value);
   const unit = String(satuan || '').toLowerCase();
   const num = Number(value);
-  if (unit === 'persen') {
+  if (displayAsPct || unit === 'persen') {
     return `${num.toFixed(2).replace('.', ',')}%`;
   }
   if (Number.isInteger(num)) {
@@ -224,7 +228,7 @@ function clampPct(value) {
             </div>
             <div>
               <h4 class="pa-cat-title">II. Produktivitas</h4>
-              <p class="pa-cat-sub">Bobot 35,00% • Handling &amp; Respon Time</p>
+              <p class="pa-cat-sub">Bobot {{ formatPct(produktivitas.bobot ?? 35) }} • Sesuai Layanan</p>
             </div>
           </div>
           <span class="pa-source-badge is-pending">
@@ -261,7 +265,7 @@ function clampPct(value) {
             </div>
             <div>
               <h4 class="pa-cat-title">III. Kinerja Layanan</h4>
-              <p class="pa-cat-sub">Bobot 30,00% • CA, FCR &amp; Kuis</p>
+              <p class="pa-cat-sub">Bobot {{ formatPct(kinerjaLayanan.bobot ?? 30) }} • Sesuai Layanan</p>
             </div>
           </div>
           <span class="pa-source-badge is-pending">
@@ -298,8 +302,11 @@ function clampPct(value) {
           <div><span class="sheet-lbl">Team Leader / Atasan</span><span class="sheet-val">{{ user.team_leader || '-' }}</span></div>
         </div>
         <div class="pa-sheet-doc">
-          <span v-if="docNumber" class="doc-code">{{ docNumber }}</span>
-          <span class="doc-note">Nilai realisasi yang belum ada di database dikosongkan sementara.</span>
+          <div class="doc-badges">
+            <span v-if="templateLabel" class="doc-template-badge">Template: {{ templateLabel }}</span>
+            <span v-if="docNumber" class="doc-code">{{ docNumber }}</span>
+          </div>
+          <span class="doc-note">Indikator N/A dihitung sama dengan bobot. Nilai yang belum ada di database dikosongkan sementara.</span>
         </div>
       </div>
 
@@ -332,10 +339,10 @@ function clampPct(value) {
                 </td>
                 <td class="col-center">{{ item.satuan }}</td>
                 <td class="col-center">{{ item.polaritas }}</td>
-                <td class="col-center">{{ formatIndicatorValue(item.target, item.satuan) }}</td>
+                <td class="col-center">{{ formatIndicatorValue(item.target, item.satuan, item.display_as_pct) }}</td>
                 <td class="col-center">{{ formatPct(item.bobot) }}</td>
                 <td class="col-center cell-realisasi">
-                  <strong>{{ formatIndicatorValue(item.realisasi, item.satuan) }}</strong>
+                  <strong>{{ formatIndicatorValue(item.realisasi, item.satuan, item.display_as_pct) }}</strong>
                 </td>
                 <td class="col-center">
                   {{ item.nilai_antara !== null ? formatPct(item.nilai_antara) : '' }}
@@ -373,6 +380,11 @@ function clampPct(value) {
                 </span>
                 <span v-else>Lengkap</span>
               </td>
+            </tr>
+            <tr class="target-row">
+              <td colspan="7" class="total-label">Target PA {{ templateLabel ? `(${templateLabel})` : '' }}</td>
+              <td colspan="2" class="col-center target-val">{{ formatPct(targetPa) }}</td>
+              <td class="col-center total-note">Batas lulus minimal</td>
             </tr>
           </tfoot>
         </table>
@@ -730,6 +742,32 @@ function clampPct(value) {
   flex-direction: column;
   align-items: flex-end;
   gap: 4px;
+}
+
+.doc-badges {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.doc-template-badge {
+  font-size: 0.72rem;
+  font-weight: 800;
+  color: #1d4ed8;
+  background: #dbeafe;
+  border: 1px solid #bfdbfe;
+  padding: 3px 9px;
+  border-radius: 6px;
+}
+
+.target-row td {
+  background: #fef9c3;
+  font-weight: 800;
+}
+
+.target-val {
+  color: #854d0e !important;
 }
 
 .doc-code {

@@ -60,6 +60,7 @@ Route::middleware('auth:sanctum')->group(function () {
 
         // Profile PA per akun (semua role)
         Route::get('/report-pa/me', [\App\Http\Controllers\Api\ReportPaController::class, 'me']);
+        Route::get('/report-pa/templates', [\App\Http\Controllers\Api\ReportPaController::class, 'templates']);
     });
 
     Route::middleware('role:Admin|SPV|DC|Management,sanctum')->group(function () {
