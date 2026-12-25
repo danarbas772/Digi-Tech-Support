@@ -28,7 +28,6 @@ const paTotals = computed(() => props.profile?.pa_table?.totals || {
   filled_indicators: 0,
   total_indicators: 11,
 });
-const docNumber = computed(() => props.profile?.doc_number || '');
 const templateLabel = computed(() => props.profile?.pa_table?.template_label || props.profile?.template_label || '');
 const targetPa = computed(() => props.profile?.pa_table?.target_pa ?? 85);
 
@@ -298,15 +297,7 @@ function clampPct(value) {
         <div class="pa-sheet-info">
           <div><span class="sheet-lbl">Nama</span><span class="sheet-val">{{ user.name || '-' }}</span></div>
           <div><span class="sheet-lbl">Jabatan &amp; Layanan</span><span class="sheet-val">{{ jabatanLayananLabel }}</span></div>
-          <div><span class="sheet-lbl">NIK</span><span class="sheet-val">{{ user.nik || '-' }}</span></div>
           <div><span class="sheet-lbl">Team Leader / Atasan</span><span class="sheet-val">{{ user.team_leader || '-' }}</span></div>
-        </div>
-        <div class="pa-sheet-doc">
-          <div class="doc-badges">
-            <span v-if="templateLabel" class="doc-template-badge">Template: {{ templateLabel }}</span>
-            <span v-if="docNumber" class="doc-code">{{ docNumber }}</span>
-          </div>
-          <span class="doc-note">Indikator N/A dihitung sama dengan bobot. Nilai yang belum ada di database dikosongkan sementara.</span>
         </div>
       </div>
 
@@ -335,7 +326,6 @@ function clampPct(value) {
                 <td class="col-no">{{ item.no }}</td>
                 <td class="col-indikator">
                   <span>{{ item.indikator }}</span>
-                  <span v-if="item.source" class="source-tag">{{ item.source }}</span>
                 </td>
                 <td class="col-center">{{ item.satuan }}</td>
                 <td class="col-center">{{ item.polaritas }}</td>
