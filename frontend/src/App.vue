@@ -40,6 +40,7 @@ const openDcGroups = ref({
   monitoring: true,
   approval: true,
   history: true,
+  report_pa: true,
 });
 
 const MONITORING_TABS = [
@@ -134,6 +135,10 @@ watch(
     }
     if (route.path.startsWith('/report-pa')) {
       openReportPaMenu.value = true;
+      if (isDcOrAdmin.value) {
+        openDigiDcMenu.value = true;
+        openDcGroups.value.report_pa = true;
+      }
     }
   },
   { immediate: true }
@@ -146,14 +151,12 @@ const navItems = computed(() => {
     { to: '/gangguan',  label: 'Gangguan',           mobileLabel: 'Gangguan',  icon: 'gangguan', sectionLabel: 'OPERASIONAL' },
     { to: '/gangguan/create', label: 'Input Gangguan', mobileLabel: 'Tambah', icon: 'create', isPrimary: true },
     { to: '/settings',  label: 'Settings',           mobileLabel: 'Settings',  icon: 'settings'  },
-    { key: 'report-pa', to: '/report-pa', label: 'Report PA', mobileLabel: 'Report PA', icon: 'report', hasReportPaSubmenu: true, sectionLabel: 'REPORTING' },
   ];
   if (auth.hasRole('DC')) return [
     { to: '/digi-dc',   label: 'Digi DC',            mobileLabel: 'Digi DC',   icon: 'monitor', hasSubmenu: true, sectionLabel: 'MODUL CUTI & JADWAL' },
     { to: '/dashboard', label: 'Dashboard Analitik', mobileLabel: 'Dashboard', icon: 'dashboard', sectionLabel: 'DASHBOARD' },
     { to: '/gangguan',  label: 'Gangguan',           mobileLabel: 'Gangguan',  icon: 'gangguan', sectionLabel: 'OPERASIONAL' },
     { to: '/gangguan/create', label: 'Input Gangguan', mobileLabel: 'Tambah', icon: 'create', isPrimary: true },
-    { key: 'report-pa', to: '/report-pa', label: 'Report PA', mobileLabel: 'Report PA', icon: 'report', hasReportPaSubmenu: true, sectionLabel: 'REPORTING' },
   ];
   if (auth.hasRole('TS')) return [
     { key: 'dashboard', to: '/dashboard', label: 'Dashboard Analitik', mobileLabel: 'Dashboard', icon: 'dashboard', sectionLabel: 'DASHBOARD' },
@@ -342,7 +345,7 @@ function goReportPaPath(path) {
             <button
               type="button"
               class="sb-item sb-parent-btn"
-              :class="{ 'is-active': route.path === '/digi-dc' }"
+              :class="{ 'is-active': route.path === '/digi-dc' || route.path.startsWith('/report-pa') }"
               @click="handleDigiDcParentClick"
             >
               <span class="sb-item-left">
@@ -403,6 +406,44 @@ function goReportPaPath(path) {
                     class="sb-leaf-btn"
                     :class="{ 'is-leaf-active': currentDcTab === sub.tab }"
                     @click="goDcTab(sub.tab)"
+                  >
+                    <span class="sb-leaf-dot"></span>
+                    <span>{{ sub.label }}</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Report PA di dalam sub Digi DC (di bawah History Naker) -->
+              <div class="sb-subgroup sb-subgroup-divided">
+                <button
+                  type="button"
+                  class="sb-subgroup-btn"
+                  :class="{ 'is-group-active': route.path.startsWith('/report-pa') }"
+                  @click="openDcGroups.report_pa = !openDcGroups.report_pa"
+                >
+                  <span>📈 Report PA</span>
+                  <svg
+                    class="sb-chevron-sm"
+                    :class="{ 'is-open': openDcGroups.report_pa }"
+                    width="13"
+                    height="13"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2.2"
+                  >
+                    <polyline points="15 18 9 12 15 6"></polyline>
+                  </svg>
+                </button>
+
+                <div v-show="openDcGroups.report_pa" class="sb-leaf-list">
+                  <button
+                    v-for="sub in REPORT_PA_SUBMENU"
+                    :key="sub.to"
+                    type="button"
+                    class="sb-leaf-btn"
+                    :class="{ 'is-leaf-active': route.path === sub.to }"
+                    @click="goReportPaPath(sub.to)"
                   >
                     <span class="sb-leaf-dot"></span>
                     <span>{{ sub.label }}</span>

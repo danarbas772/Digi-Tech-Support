@@ -800,6 +800,10 @@ class ReportPaController extends Controller
             $sourcesByCode['ketepatan_hadir'] = 'Labul';
         }
 
+        // Default Interactive Briefing (IB) = 100% untuk semua layanan
+        $valuesByCode['interactive_briefing'] = 100.0;
+        $sourcesByCode['interactive_briefing'] = 'Default';
+
         // Timpa / isi indikator manual dari tabel report_pa_values
         // (kehadiran & ketepatan_hadir tetap terkunci dari Labul)
         $savedValues = ReportPaValue::query()
