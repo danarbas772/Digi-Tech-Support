@@ -1,0 +1,1016 @@
+<script setup>
+import { ref, computed, onMounted, watch } from 'vue';
+import api from '../services/api';
+import { useAuthStore } from '../stores/auth';
+
+const auth = useAuthStore();
+
+const months = [
+  { value: 1, label: 'Januari' },
+  { value: 2, label: 'Februari' },
+  { value: 3, label: 'Maret' },
+  { value: 4, label: 'April' },
+  { value: 5, label: 'Mei' },
+  { value: 6, label: 'Juni' },
+  { value: 7, label: 'Juli' },
+  { value: 8, label: 'Agustus' },
+  { value: 9, label: 'September' },
+  { value: 10, label: 'Oktober' },
+  { value: 11, label: 'November' },
+  { value: 12, label: 'Desember' },
+];
+
+const now = new Date();
+const selectedMonth = ref(null);
+const selectedYear = ref(null);
+const availablePeriods = ref([]);
+
+const activeTab = ref('service'); // 'service' | 'user'
+const services = ref([]);
+const userOverrides = ref([]);
+const allUsers = ref([]);
+
+const serviceDrafts = ref({}); // { [templateKey]: { [code]: string } }
+const savingServiceKey = ref('');
+
+// Per-user override form
+const userSearch = ref('');
+const selectedUserId = ref('');
+const userDrafts = ref({}); // { [code]: string }
+const savingUser = ref(false);
+
+const loading = ref(false);
+const errorMsg = ref('');
+const noticeMsg = ref('');
+
+const years = computed(() => {
+  const current = now.getFullYear();
+  const list = new Set([current - 1, current, current + 1]);
+  availablePeriods.value.forEach((p) => {
+    if (p?.tahun) list.add(Number(p.tahun));
+  });
+  return Array.from(list).sort((a, b) => b - a);
+});
+
+const selectedPeriodLabel = computed(() => {
+  const m = Number(selectedMonth.value || now.getMonth() + 1);
+  const y = Number(selectedYear.value || now.getFullYear());
+  const monthName = months.find((item) => item.value === m)?.label || '';
+  return `${monthName} ${y}`;
+});
+
+const filteredUsers = computed(() => {
+  const q = userSearch.value.trim().toLowerCase();
+  if (!q) return allUsers.value.slice(0, 60);
+  return allUsers.value.filter((u) => {
+    const hay = `${u.name} ${u.email} ${u.layanan} ${u.team_leader || ''}`.toLowerCase();
+    return hay.includes(q);
+  }).slice(0, 60);
+});
+
+const selectedUser = computed(() => {
+  if (!selectedUserId.value) return null;
+  return allUsers.value.find((u) => Number(u.id) === Number(selectedUserId.value)) || null;
+});
+
+const selectedUserService = computed(() => {
+  if (!selectedUser.value) return null;
+  return services.value.find((s) => s.key === selectedUser.value.template_key) || null;
+});
+
+function toInputStr(val) {
+  if (val === null || val === undefined || val === '') return '';
+  const n = Number(val);
+  if (Number.isNaN(n)) return String(val);
+  return Number.isInteger(n) ? String(n) : String(n).replace('.', ',');
+}
+
+function formatNum(val) {
+  if (val === null || val === undefined || val === '') return '-';
+  const n = Number(val);
+  if (Number.isNaN(n)) return String(val);
+  return Number.isInteger(n) ? String(n) : n.toFixed(2).replace('.', ',');
+}
+
+function syncServiceDrafts() {
+  const next = {};
+  for (const svc of services.value) {
+    const map = {};
+    for (const ind of svc.indicators || []) {
+      map[ind.code] = toInputStr(ind.effective_target);
+    }
+    next[svc.key] = map;
+  }
+  serviceDrafts.value = next;
+}
+
+function syncUserDrafts() {
+  const svc = selectedUserService.value;
+  if (!svc || !selectedUser.value) {
+    userDrafts.value = {};
+    return;
+  }
+  const existing = userOverrides.value.find((o) => Number(o.user_id) === Number(selectedUser.value.id));
+  const existingMap = {};
+  if (existing && Array.isArray(existing.targets)) {
+    for (const t of existing.targets) {
+      existingMap[t.code] = t.target_value;
+    }
+  }
+  const next = {};
+  for (const ind of svc.indicators || []) {
+    next[ind.code] = Object.prototype.hasOwnProperty.call(existingMap, ind.code)
+      ? toInputStr(existingMap[ind.code])
+      : '';
+  }
+  userDrafts.value = next;
+}
+
+async function fetchSettings(useExplicitPeriod = false) {
+  loading.value = true;
+  errorMsg.value = '';
+  try {
+    const params = {};
+    if (useExplicitPeriod && selectedYear.value && selectedMonth.value) {
+      params.tahun = selectedYear.value;
+      params.bulan = selectedMonth.value;
+    }
+    const { data } = await api.get('/report-pa/settings', { params });
+    availablePeriods.value = Array.isArray(data?.available_periods) ? data.available_periods : [];
+    services.value = Array.isArray(data?.services) ? data.services : [];
+    userOverrides.value = Array.isArray(data?.user_overrides) ? data.user_overrides : [];
+    allUsers.value = Array.isArray(data?.users) ? data.users : [];
+    if (!useExplicitPeriod && data?.period) {
+      selectedYear.value = Number(data.period.tahun);
+      selectedMonth.value = Number(data.period.bulan);
+    }
+    syncServiceDrafts();
+    syncUserDrafts();
+  } catch (err) {
+    errorMsg.value = err?.response?.data?.message || 'Gagal memuat konfigurasi Setting PA.';
+  } finally {
+    loading.value = false;
+  }
+}
+
+async function saveServiceTargets(svc) {
+  savingServiceKey.value = svc.key;
+  errorMsg.value = '';
+  noticeMsg.value = '';
+  try {
+    const payload = {
+      template_key: svc.key,
+      tahun: Number(selectedYear.value),
+      bulan: Number(selectedMonth.value),
+      targets: serviceDrafts.value[svc.key] || {},
+    };
+    const { data } = await api.put('/report-pa/targets', payload);
+    noticeMsg.value = data?.message || `Target layanan ${svc.label} berhasil disimpan.`;
+    await fetchSettings(true);
+  } catch (err) {
+    errorMsg.value = err?.response?.data?.message || `Gagal menyimpan target layanan ${svc.label}.`;
+  } finally {
+    savingServiceKey.value = '';
+  }
+}
+
+async function resetServiceTargets(svc) {
+  savingServiceKey.value = svc.key;
+  errorMsg.value = '';
+  noticeMsg.value = '';
+  try {
+    const emptyTargets = {};
+    for (const ind of svc.indicators || []) {
+      emptyTargets[ind.code] = '';
+    }
+    await api.put('/report-pa/targets', {
+      template_key: svc.key,
+      tahun: Number(selectedYear.value),
+      bulan: Number(selectedMonth.value),
+      targets: emptyTargets,
+    });
+    noticeMsg.value = `Target layanan ${svc.label} dikembalikan ke nilai default.`;
+    await fetchSettings(true);
+  } catch (err) {
+    errorMsg.value = err?.response?.data?.message || 'Gagal mereset target layanan.';
+  } finally {
+    savingServiceKey.value = '';
+  }
+}
+
+function selectUserForOverride(uid) {
+  selectedUserId.value = uid ? String(uid) : '';
+  activeTab.value = 'user';
+  syncUserDrafts();
+}
+
+async function saveUserOverride() {
+  if (!selectedUser.value) return;
+  savingUser.value = true;
+  errorMsg.value = '';
+  noticeMsg.value = '';
+  try {
+    const payload = {
+      user_id: Number(selectedUser.value.id),
+      tahun: Number(selectedYear.value),
+      bulan: Number(selectedMonth.value),
+      targets: userDrafts.value || {},
+    };
+    const { data } = await api.put('/report-pa/user-targets', payload);
+    noticeMsg.value = data?.message || 'Target khusus naker berhasil disimpan.';
+    await fetchSettings(true);
+  } catch (err) {
+    errorMsg.value = err?.response?.data?.message || 'Gagal menyimpan target khusus naker.';
+  } finally {
+    savingUser.value = false;
+  }
+}
+
+async function deleteUserOverride(overrideRow) {
+  savingUser.value = true;
+  errorMsg.value = '';
+  noticeMsg.value = '';
+  try {
+    const { data } = await api.delete(`/report-pa/user-targets/${overrideRow.user_id}`, {
+      params: {
+        tahun: Number(selectedYear.value),
+        bulan: Number(selectedMonth.value),
+      },
+    });
+    noticeMsg.value = data?.message || 'Target khusus naker berhasil direset.';
+    await fetchSettings(true);
+  } catch (err) {
+    errorMsg.value = err?.response?.data?.message || 'Gagal mereset target khusus naker.';
+  } finally {
+    savingUser.value = false;
+  }
+}
+
+watch(selectedUserId, () => {
+  syncUserDrafts();
+});
+
+watch([selectedMonth, selectedYear], ([newM, newY], [oldM, oldY]) => {
+  if (oldM === null || oldY === null) return;
+  if (newM && newY && (newM !== oldM || newY !== oldY)) {
+    noticeMsg.value = '';
+    fetchSettings(true);
+  }
+});
+
+onMounted(() => {
+  fetchSettings(false);
+});
+</script>
+
+<template>
+  <section class="setting-pa-page">
+    <!-- Header -->
+    <div class="page-head">
+      <div class="page-head-left">
+        <div class="badges-row">
+          <span class="badge-pill badge-primary">REPORTING</span>
+          <span class="badge-pill badge-neutral">Periode: {{ selectedPeriodLabel }}</span>
+          <span class="badge-pill badge-role">{{ auth.displayRoleLabel }}</span>
+        </div>
+        <h2 class="page-title">Setting PA</h2>
+        <p class="page-desc">
+          Atur <strong>TARGET</strong> per layanan (berlaku untuk seluruh naker pada layanan tersebut) atau override khusus per <strong>akun naker</strong>.
+        </p>
+      </div>
+    </div>
+
+    <!-- Period Filter Card -->
+    <div class="period-filter-card">
+      <div class="period-card-grid">
+        <div class="period-field">
+          <label for="sp-bulan" class="period-field-label">BULAN PA <span class="req-star">*</span></label>
+          <select id="sp-bulan" v-model="selectedMonth" class="period-field-control">
+            <option v-for="m in months" :key="m.value" :value="m.value">{{ m.label }}</option>
+          </select>
+        </div>
+
+        <div class="period-field">
+          <label for="sp-tahun" class="period-field-label">TAHUN <span class="req-star">*</span></label>
+          <select id="sp-tahun" v-model="selectedYear" class="period-field-control">
+            <option v-for="y in years" :key="y" :value="y">{{ y }}</option>
+          </select>
+        </div>
+
+        <div class="period-field">
+          <button type="button" class="btn-search" :disabled="loading" @click="fetchSettings(true)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <span>{{ loading ? 'Searching...' : 'Search' }}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Notices -->
+    <div v-if="noticeMsg" class="success-banner">{{ noticeMsg }}</div>
+    <div v-if="errorMsg" class="error-banner">{{ errorMsg }}</div>
+
+    <!-- Tabs -->
+    <div class="tabs-bar">
+      <button
+        type="button"
+        class="tab-btn"
+        :class="{ 'is-active': activeTab === 'service' }"
+        @click="activeTab = 'service'"
+      >
+        Target per Layanan ({{ services.length }})
+      </button>
+      <button
+        type="button"
+        class="tab-btn"
+        :class="{ 'is-active': activeTab === 'user' }"
+        @click="activeTab = 'user'"
+      >
+        Target per Akun Naker ({{ userOverrides.length }} custom)
+      </button>
+    </div>
+
+    <!-- TAB 1: Target per Layanan -->
+    <div v-if="activeTab === 'service'" class="services-grid">
+      <article
+        v-for="svc in services"
+        :key="svc.key"
+        class="service-card"
+        :class="`svc-${svc.key}`"
+      >
+        <div class="svc-card-head">
+          <div>
+            <h3 class="svc-title">{{ svc.label }}</h3>
+            <p class="svc-sub">Berlaku otomatis untuk seluruh <strong>{{ svc.naker_count }}</strong> naker layanan ini</p>
+          </div>
+          <span class="svc-badge">{{ svc.naker_count }} naker</span>
+        </div>
+
+        <div class="ind-list">
+          <div v-for="ind in svc.indicators" :key="ind.code" class="ind-row">
+            <div class="ind-info">
+              <div class="ind-name">
+                {{ ind.indikator }}
+                <span v-if="ind.has_override" class="custom-pill">Custom</span>
+              </div>
+              <div class="ind-meta">
+                Satuan: <strong>{{ ind.satuan }}</strong> &bull; Default: <strong>{{ formatNum(ind.default_target) }}</strong>
+              </div>
+            </div>
+
+            <div class="ind-input-wrap">
+              <input
+                v-if="serviceDrafts[svc.key]"
+                v-model="serviceDrafts[svc.key][ind.code]"
+                type="text"
+                inputmode="decimal"
+                class="target-input"
+                :aria-label="`Target ${ind.indikator}`"
+                @keydown.enter.prevent="saveServiceTargets(svc)"
+              />
+              <span class="unit-tag">{{ ind.satuan }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="svc-card-foot">
+          <button
+            v-if="svc.indicators.some((i) => i.has_override)"
+            type="button"
+            class="btn-outline"
+            :disabled="savingServiceKey === svc.key"
+            @click="resetServiceTargets(svc)"
+          >
+            Reset Default
+          </button>
+          <button
+            type="button"
+            class="btn-primary"
+            :disabled="savingServiceKey === svc.key"
+            @click="saveServiceTargets(svc)"
+          >
+            {{ savingServiceKey === svc.key ? 'Menyimpan...' : 'Simpan Target Layanan' }}
+          </button>
+        </div>
+      </article>
+    </div>
+
+    <!-- TAB 2: Target per Akun Naker -->
+    <div v-else class="user-tab-wrap">
+      <div class="content-card">
+        <h3 class="card-title">Atur Target Khusus per Akun Naker</h3>
+        <p class="card-sub">
+          Prioritas perhitungan: <strong>Target Khusus Akun</strong> &rarr; <strong>Target Layanan</strong> &rarr; <strong>Default</strong>.
+          Kosongkan kolom untuk kembali mengikuti target layanan.
+        </p>
+
+        <div class="user-picker-grid">
+          <div class="period-field">
+            <label for="sp-user-search" class="period-field-label">CARI NAMA / EMAIL / LAYANAN</label>
+            <input
+              id="sp-user-search"
+              v-model="userSearch"
+              type="search"
+              class="period-field-control"
+              placeholder="Ketik nama naker..."
+            />
+          </div>
+
+          <div class="period-field">
+            <label for="sp-user-select" class="period-field-label">PILIH AKUN NAKER <span class="req-star">*</span></label>
+            <select id="sp-user-select" v-model="selectedUserId" class="period-field-control">
+              <option value="">-- Pilih Akun Naker --</option>
+              <option v-for="u in filteredUsers" :key="u.id" :value="String(u.id)">
+                {{ u.name }} — {{ u.layanan }}
+              </option>
+            </select>
+          </div>
+        </div>
+
+        <div v-if="selectedUser && selectedUserService" class="selected-user-panel">
+          <div class="sel-user-head">
+            <div>
+              <strong>{{ selectedUser.name }}</strong>
+              <span class="sel-user-meta">{{ selectedUser.email }} &bull; {{ selectedUser.layanan }}<template v-if="selectedUser.team_leader"> &bull; TL: {{ selectedUser.team_leader }}</template></span>
+            </div>
+            <span class="svc-badge">{{ selectedUserService.label }}</span>
+          </div>
+
+          <div class="ind-list">
+            <div v-for="ind in selectedUserService.indicators" :key="ind.code" class="ind-row">
+              <div class="ind-info">
+                <div class="ind-name">{{ ind.indikator }}</div>
+                <div class="ind-meta">
+                  Satuan: <strong>{{ ind.satuan }}</strong> &bull;
+                  Target Layanan Aktif: <strong>{{ formatNum(ind.effective_target) }}</strong>
+                  (Default: {{ formatNum(ind.default_target) }})
+                </div>
+              </div>
+
+              <div class="ind-input-wrap">
+                <input
+                  v-model="userDrafts[ind.code]"
+                  type="text"
+                  inputmode="decimal"
+                  class="target-input"
+                  :placeholder="formatNum(ind.effective_target)"
+                  @keydown.enter.prevent="saveUserOverride"
+                />
+                <span class="unit-tag">{{ ind.satuan }}</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="svc-card-foot">
+            <button type="button" class="btn-primary" :disabled="savingUser" @click="saveUserOverride">
+              {{ savingUser ? 'Menyimpan...' : 'Simpan Target Khusus Akun' }}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- List of Existing User Overrides -->
+      <div class="content-card">
+        <div class="list-head">
+          <div>
+            <h3 class="card-title">Daftar Akun dengan Target Khusus ({{ selectedPeriodLabel }})</h3>
+            <p class="card-sub">Akun yang targetnya diubah berbeda dari settingan layanannya.</p>
+          </div>
+        </div>
+
+        <div v-if="!userOverrides.length" class="empty-box">
+          Belum ada akun naker dengan target khusus pada periode {{ selectedPeriodLabel }}.
+        </div>
+
+        <div v-else class="table-wrap">
+          <table class="override-table">
+            <thead>
+              <tr>
+                <th>Nama Naker</th>
+                <th>Layanan</th>
+                <th>Under TL</th>
+                <th>Target Khusus</th>
+                <th class="center">Aksi</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in userOverrides" :key="row.user_id">
+                <td>
+                  <strong>{{ row.name }}</strong>
+                  <div class="u-email">{{ row.email }}</div>
+                </td>
+                <td>{{ row.layanan || '-' }}</td>
+                <td>{{ row.team_leader || '-' }}</td>
+                <td>
+                  <div class="override-chips">
+                    <span v-for="t in row.targets" :key="t.code" class="override-chip">
+                      {{ t.indikator }}: <strong>{{ formatNum(t.target_value) }}</strong> {{ t.satuan }}
+                    </span>
+                  </div>
+                </td>
+                <td class="center">
+                  <div class="row-actions">
+                    <button type="button" class="btn-sm btn-edit" @click="selectUserForOverride(row.user_id)">
+                      Edit
+                    </button>
+                    <button type="button" class="btn-sm btn-del" :disabled="savingUser" @click="deleteUserOverride(row)">
+                      Reset
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.setting-pa-page {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.page-head-left {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.badges-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.badge-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.badge-primary { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; }
+.badge-neutral { background: #f1f5f9; color: #334155; border: 1px solid #e2e8f0; }
+.badge-role { background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; }
+
+.page-title {
+  margin: 0;
+  font-size: 1.5rem;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.page-desc {
+  margin: 0;
+  color: #64748b;
+  font-size: 0.9rem;
+}
+
+.period-filter-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  padding: 16px 18px;
+}
+
+.period-card-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 14px;
+  align-items: end;
+}
+
+.period-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.period-field-label {
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #334155;
+}
+
+.req-star { color: #dc2626; }
+
+.period-field-control {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid #cbd5e1;
+  border-radius: 9px;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 0.88rem;
+  outline: none;
+  box-sizing: border-box;
+}
+
+.period-field-control:focus {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.btn-search {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 40px;
+  padding: 0 20px;
+  border: none;
+  border-radius: 9px;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 0.86rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn-search:hover:not(:disabled) { background: #1d4ed8; }
+
+.success-banner {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #065f46;
+  font-size: 0.86rem;
+  font-weight: 700;
+}
+
+.error-banner {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #b91c1c;
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+.tabs-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tab-btn {
+  height: 38px;
+  padding: 0 16px;
+  border-radius: 9px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  font-size: 0.84rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.tab-btn.is-active {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+
+.services-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.service-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-top: 4px solid #cbd5e1;
+  border-radius: 14px;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.svc-digilive { border-top-color: #0891b2; }
+.svc-inbound { border-top-color: #059669; }
+.svc-outbound { border-top-color: #d97706; }
+.svc-back_office { border-top-color: #2563eb; }
+.svc-email { border-top-color: #7c3aed; }
+
+.svc-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.svc-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.svc-sub {
+  margin: 3px 0 0;
+  font-size: 0.78rem;
+  color: #64748b;
+}
+
+.svc-badge {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 0.72rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.ind-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ind-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+
+.ind-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 180px;
+}
+
+.ind-name {
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: #0f172a;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.custom-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #fef08a;
+  color: #854d0e;
+  font-size: 0.65rem;
+  font-weight: 800;
+}
+
+.ind-meta {
+  font-size: 0.74rem;
+  color: #64748b;
+}
+
+.ind-input-wrap {
+  display: flex;
+  align-items: center;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.ind-input-wrap:focus-within {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.14);
+}
+
+.target-input {
+  width: 105px;
+  height: 36px;
+  padding: 0 10px;
+  border: none !important;
+  outline: none !important;
+  font-size: 0.88rem;
+  font-weight: 800;
+  color: #0f172a;
+  text-align: right;
+  background: transparent;
+}
+
+.unit-tag {
+  height: 36px;
+  padding: 0 9px;
+  display: inline-flex;
+  align-items: center;
+  background: #f1f5f9;
+  border-left: 1px solid #e2e8f0;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #475569;
+  white-space: nowrap;
+}
+
+.svc-card-foot {
+  margin-top: auto;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.btn-primary,
+.btn-outline {
+  height: 36px;
+  padding: 0 15px;
+  border-radius: 8px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.btn-primary {
+  border: none;
+  background: #2563eb;
+  color: #ffffff;
+}
+
+.btn-primary:hover:not(:disabled) { background: #1d4ed8; }
+.btn-primary:disabled { opacity: 0.6; cursor: not-allowed; }
+
+.btn-outline {
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+}
+
+.btn-outline:hover:not(:disabled) { background: #f1f5f9; }
+
+.user-tab-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.content-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.card-title {
+  margin: 0;
+  font-size: 1.02rem;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.card-sub {
+  margin: 2px 0 0;
+  font-size: 0.82rem;
+  color: #64748b;
+}
+
+.user-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.selected-user-panel {
+  border: 1px solid #bfdbfe;
+  background: #f8fbff;
+  border-radius: 12px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sel-user-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sel-user-meta {
+  display: block;
+  font-size: 0.78rem;
+  color: #64748b;
+  margin-top: 2px;
+}
+
+.empty-box {
+  padding: 28px 16px;
+  text-align: center;
+  border: 1px dashed #cbd5e1;
+  border-radius: 10px;
+  background: #f8fafc;
+  color: #64748b;
+  font-size: 0.85rem;
+}
+
+.table-wrap { width: 100%; overflow-x: auto; }
+
+.override-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.83rem;
+}
+
+.override-table th {
+  text-align: left;
+  padding: 10px 12px;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+  font-size: 0.72rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  color: #475569;
+}
+
+.override-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid #f1f5f9;
+  color: #1e293b;
+  vertical-align: middle;
+}
+
+.override-table .center { text-align: center; white-space: nowrap; }
+.u-email { font-size: 0.74rem; color: #64748b; }
+
+.override-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.override-chip {
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  font-size: 0.75rem;
+  color: #1e3a8a;
+}
+
+.row-actions {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.btn-sm {
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 7px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.btn-edit {
+  border: 1px solid #bfdbfe;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.btn-del {
+  border: 1px solid #fecaca;
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+@media (max-width: 1024px) {
+  .services-grid { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 768px) {
+  .period-card-grid,
+  .user-picker-grid { grid-template-columns: 1fr; }
+}
+</style>

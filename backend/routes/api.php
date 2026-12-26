@@ -64,8 +64,12 @@ Route::middleware('auth:sanctum')->group(function () {
     });
 
     Route::middleware('role:Admin|SPV|DC|Management,sanctum')->group(function () {
-        // Report All PA (lihat & cari PA user lain + edit realisasi)
+        // Report All PA & Setting PA (khusus Admin, SPV, DC, Management)
         Route::get('/report-pa/all', [\App\Http\Controllers\Api\ReportPaController::class, 'all']);
+        Route::get('/report-pa/settings', [\App\Http\Controllers\Api\ReportPaController::class, 'settings']);
+        Route::put('/report-pa/targets', [\App\Http\Controllers\Api\ReportPaController::class, 'updateTargets']);
+        Route::put('/report-pa/user-targets', [\App\Http\Controllers\Api\ReportPaController::class, 'updateUserTargets']);
+        Route::delete('/report-pa/user-targets/{user}', [\App\Http\Controllers\Api\ReportPaController::class, 'deleteUserTargets']);
         Route::get('/report-pa/users/{user}', [\App\Http\Controllers\Api\ReportPaController::class, 'show']);
         Route::put('/report-pa/users/{user}', [\App\Http\Controllers\Api\ReportPaController::class, 'updateValues']);
     });

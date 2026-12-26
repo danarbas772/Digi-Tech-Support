@@ -5,6 +5,8 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\CutiKuota;
 use App\Models\CutiLabulEntry;
+use App\Models\ReportPaTarget;
+use App\Models\ReportPaUserTarget;
 use App\Models\ReportPaValue;
 use App\Models\User;
 use App\Services\PaFormulaService;
@@ -150,6 +152,331 @@ class ReportPaController extends Controller
             'message' => 'Realisasi PA berhasil disimpan.',
             'saved_count' => $savedCount,
             'profile' => $this->buildProfilePayload($user, $tahun, $bulan, $availablePeriods),
+        ]);
+    }
+
+    /**
+     * Data konfigurasi Setting PA (target per layanan & override per akun naker) untuk periode terpilih.
+     */
+    public function settings(Request $request): JsonResponse
+    {
+        [$tahun, $bulan, $availablePeriods] = $this->resolvePeriod($request);
+
+        $serviceOverrides = ReportPaTarget::query()
+            ->where('tahun', $tahun)
+            ->where('bulan', $bulan)
+            ->get()
+            ->groupBy('template_key');
+
+        $kuotaMap = CutiKuota::query()
+            ->where('tahun', $tahun)
+            ->get()
+            ->keyBy('user_id');
+
+        $users = User::query()
+            ->orderBy('name')
+            ->get();
+
+        $serviceCounts = [
+            'digilive' => 0,
+            'inbound' => 0,
+            'outbound' => 0,
+            'back_office' => 0,
+            'email' => 0,
+        ];
+
+        $selectableUsers = [];
+        foreach ($users as $user) {
+            $emailLower = strtolower(trim((string) $user->email));
+            $kuota = $kuotaMap->get($user->id);
+            $layanan = $this->resolveUserLayanan($user, $kuota, null);
+
+            if (
+                str_ends_with($emailLower, '@example.com')
+                || $emailLower === 'agent@ts.internal'
+                || $layanan === ''
+            ) {
+                continue;
+            }
+
+            if ($user->isResignedForPeriod($tahun, $bulan) || ($kuota && $kuota->isResignedForPeriod($tahun, $bulan))) {
+                continue;
+            }
+
+            $tplKey = $this->formulaService->resolveTemplateKey($layanan);
+            if (isset($serviceCounts[$tplKey])) {
+                $serviceCounts[$tplKey]++;
+            }
+
+            $selectableUsers[] = [
+                'id' => $user->id,
+                'name' => $user->name,
+                'email' => $user->email,
+                'layanan' => $layanan,
+                'team_leader' => trim((string) ($user->team_leader ?: ($kuota?->team_leader ?? ''))) ?: null,
+                'template_key' => $tplKey,
+            ];
+        }
+
+        $catalog = $this->formulaService->getTemplateCatalog();
+        $orderedKeys = ['digilive', 'inbound', 'outbound', 'back_office', 'email'];
+        $servicesPayload = [];
+
+        foreach ($orderedKeys as $tplKey) {
+            $tpl = $catalog[$tplKey] ?? null;
+            if (!$tpl) continue;
+
+            $overridesMap = ($serviceOverrides->get($tplKey) ?? collect())
+                ->pluck('target_value', 'indicator_code')
+                ->map(fn ($v) => (float) $v)
+                ->all();
+
+            $indicators = array_map(function (array $def) use ($overridesMap) {
+                $code = $def['code'];
+                $hasOverride = array_key_exists($code, $overridesMap);
+                return [
+                    'code' => $code,
+                    'no' => (int) $def['no'],
+                    'indikator' => $def['indikator'],
+                    'satuan' => $def['satuan'],
+                    'polaritas' => $def['polaritas'],
+                    'bobot' => (float) $def['bobot'],
+                    'default_target' => (float) $def['target'],
+                    'override_target' => $hasOverride ? $overridesMap[$code] : null,
+                    'effective_target' => $hasOverride ? $overridesMap[$code] : (float) $def['target'],
+                    'has_override' => $hasOverride,
+                ];
+            }, $this->formulaService->getEditableTargetDefinitions($tplKey));
+
+            $servicesPayload[] = [
+                'key' => $tplKey,
+                'label' => $tpl['label'],
+                'naker_count' => $serviceCounts[$tplKey] ?? 0,
+                'indicators' => $indicators,
+            ];
+        }
+
+        // Ambil daftar akun naker yang memiliki override target khusus pada periode ini
+        $userOverridesRaw = ReportPaUserTarget::query()
+            ->with('user')
+            ->where('tahun', $tahun)
+            ->where('bulan', $bulan)
+            ->get()
+            ->groupBy('user_id');
+
+        $userOverrides = [];
+        foreach ($userOverridesRaw as $uid => $items) {
+            $u = $items->first()?->user;
+            if (!$u) continue;
+            $kuota = $kuotaMap->get($u->id);
+            $layanan = $this->resolveUserLayanan($u, $kuota, null);
+            $tplKey = $this->formulaService->resolveTemplateKey($layanan);
+            $defs = collect($this->formulaService->getEditableTargetDefinitions($tplKey))->keyBy('code');
+
+            $targets = [];
+            foreach ($items as $it) {
+                $def = $defs->get($it->indicator_code);
+                $targets[] = [
+                    'code' => $it->indicator_code,
+                    'indikator' => $def['indikator'] ?? $it->indicator_code,
+                    'satuan' => $def['satuan'] ?? 'Satuan',
+                    'target_value' => (float) $it->target_value,
+                    'default_target' => $def ? (float) $def['target'] : null,
+                ];
+            }
+
+            $userOverrides[] = [
+                'user_id' => $u->id,
+                'name' => $u->name,
+                'email' => $u->email,
+                'layanan' => $layanan ?: null,
+                'team_leader' => trim((string) ($u->team_leader ?: ($kuota?->team_leader ?? ''))) ?: null,
+                'template_key' => $tplKey,
+                'template_label' => $catalog[$tplKey]['label'] ?? $tplKey,
+                'targets' => $targets,
+            ];
+        }
+
+        usort($userOverrides, fn ($a, $b) => strcasecmp($a['name'], $b['name']));
+
+        return response()->json([
+            'period' => [
+                'tahun' => $tahun,
+                'bulan' => $bulan,
+            ],
+            'available_periods' => $availablePeriods,
+            'services' => $servicesPayload,
+            'user_overrides' => $userOverrides,
+            'users' => $selectableUsers,
+        ]);
+    }
+
+    /**
+     * Simpan override manual kolom TARGET per layanan & periode (khusus Admin, SPV, DC, Management).
+     */
+    public function updateTargets(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'template_key' => ['required', 'string', 'in:digilive,email,back_office,outbound,inbound'],
+            'tahun' => ['required', 'integer', 'min:2020', 'max:2100'],
+            'bulan' => ['required', 'integer', 'min:1', 'max:12'],
+            'targets' => ['required', 'array'],
+            'user_id' => ['nullable', 'integer', 'exists:users,id'],
+        ]);
+
+        $templateKey = (string) $validated['template_key'];
+        $tahun = (int) $validated['tahun'];
+        $bulan = (int) $validated['bulan'];
+        $actorId = $request->user()?->id;
+        $allowedCodes = $this->formulaService->getEditableTargetCodes($templateKey);
+
+        $savedCount = 0;
+        foreach ($validated['targets'] as $code => $rawVal) {
+            if (!in_array($code, $allowedCodes, true)) {
+                continue;
+            }
+
+            $trimmed = is_string($rawVal) ? trim($rawVal) : $rawVal;
+            if ($trimmed === null || $trimmed === '') {
+                ReportPaTarget::query()
+                    ->where('template_key', $templateKey)
+                    ->where('tahun', $tahun)
+                    ->where('bulan', $bulan)
+                    ->where('indicator_code', $code)
+                    ->delete();
+                continue;
+            }
+
+            $normalized = is_string($trimmed)
+                ? str_replace(['%', ' '], '', str_replace(',', '.', $trimmed))
+                : $trimmed;
+
+            if (!is_numeric($normalized) || (float) $normalized <= 0) {
+                return response()->json([
+                    'message' => 'Nilai target harus berupa angka lebih besar dari 0.',
+                ], 422);
+            }
+
+            ReportPaTarget::updateOrCreate(
+                [
+                    'template_key' => $templateKey,
+                    'tahun' => $tahun,
+                    'bulan' => $bulan,
+                    'indicator_code' => $code,
+                ],
+                [
+                    'target_value' => (float) $normalized,
+                    'updated_by' => $actorId,
+                ]
+            );
+            $savedCount++;
+        }
+
+        $profile = null;
+        if (!empty($validated['user_id'])) {
+            $user = User::find($validated['user_id']);
+            if ($user) {
+                [, , $availablePeriods] = $this->resolvePeriod($request);
+                $profile = $this->buildProfilePayload($user, $tahun, $bulan, $availablePeriods);
+            }
+        }
+
+        return response()->json([
+            'message' => 'Target PA layanan berhasil disimpan dan otomatis berlaku untuk seluruh naker pada layanan ini.',
+            'saved_count' => $savedCount,
+            'profile' => $profile,
+        ]);
+    }
+
+    /**
+     * Simpan override manual TARGET khusus untuk 1 akun naker & periode (mengalahkan target layanan).
+     */
+    public function updateUserTargets(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'user_id' => ['required', 'integer', 'exists:users,id'],
+            'tahun' => ['required', 'integer', 'min:2020', 'max:2100'],
+            'bulan' => ['required', 'integer', 'min:1', 'max:12'],
+            'targets' => ['required', 'array'],
+        ]);
+
+        $user = User::findOrFail((int) $validated['user_id']);
+        $tahun = (int) $validated['tahun'];
+        $bulan = (int) $validated['bulan'];
+        $actorId = $request->user()?->id;
+
+        $kuota = CutiKuota::query()
+            ->where('user_id', $user->id)
+            ->where('tahun', $tahun)
+            ->first();
+        $layanan = $this->resolveUserLayanan($user, $kuota, null);
+        $templateKey = $this->formulaService->resolveTemplateKey($layanan);
+        $allowedCodes = $this->formulaService->getEditableTargetCodes($templateKey);
+
+        $savedCount = 0;
+        foreach ($validated['targets'] as $code => $rawVal) {
+            if (!in_array($code, $allowedCodes, true)) {
+                continue;
+            }
+
+            $trimmed = is_string($rawVal) ? trim($rawVal) : $rawVal;
+            if ($trimmed === null || $trimmed === '') {
+                ReportPaUserTarget::query()
+                    ->where('user_id', $user->id)
+                    ->where('tahun', $tahun)
+                    ->where('bulan', $bulan)
+                    ->where('indicator_code', $code)
+                    ->delete();
+                continue;
+            }
+
+            $normalized = is_string($trimmed)
+                ? str_replace(['%', ' '], '', str_replace(',', '.', $trimmed))
+                : $trimmed;
+
+            if (!is_numeric($normalized) || (float) $normalized <= 0) {
+                return response()->json([
+                    'message' => 'Nilai target harus berupa angka lebih besar dari 0.',
+                ], 422);
+            }
+
+            ReportPaUserTarget::updateOrCreate(
+                [
+                    'user_id' => $user->id,
+                    'tahun' => $tahun,
+                    'bulan' => $bulan,
+                    'indicator_code' => $code,
+                ],
+                [
+                    'target_value' => (float) $normalized,
+                    'updated_by' => $actorId,
+                ]
+            );
+            $savedCount++;
+        }
+
+        return response()->json([
+            'message' => "Target khusus untuk {$user->name} berhasil disimpan.",
+            'saved_count' => $savedCount,
+        ]);
+    }
+
+    /**
+     * Hapus semua override target khusus 1 akun naker pada periode tertentu (kembali ikut target layanan).
+     */
+    public function deleteUserTargets(Request $request, User $user): JsonResponse
+    {
+        $tahun = (int) $request->query('tahun', now()->year);
+        $bulan = (int) $request->query('bulan', now()->month);
+
+        ReportPaUserTarget::query()
+            ->where('user_id', $user->id)
+            ->where('tahun', $tahun)
+            ->where('bulan', $bulan)
+            ->delete();
+
+        return response()->json([
+            'message' => "Target khusus untuk {$user->name} telah direset mengikuti setting layanan.",
         ]);
     }
 
@@ -495,7 +822,26 @@ class ReportPaController extends Controller
             }
         }
 
-        $paTable = $this->formulaService->buildPaTable($templateKey, $valuesByCode, $sourcesByCode);
+        // Prioritas target: 1) Override per akun naker -> 2) Setting per layanan -> 3) Default template
+        $serviceTargetOverrides = ReportPaTarget::query()
+            ->where('template_key', $templateKey)
+            ->where('tahun', $tahun)
+            ->where('bulan', $bulan)
+            ->pluck('target_value', 'indicator_code')
+            ->map(fn ($v) => (float) $v)
+            ->all();
+
+        $userTargetOverrides = ReportPaUserTarget::query()
+            ->where('user_id', $user->id)
+            ->where('tahun', $tahun)
+            ->where('bulan', $bulan)
+            ->pluck('target_value', 'indicator_code')
+            ->map(fn ($v) => (float) $v)
+            ->all();
+
+        $effectiveTargetOverrides = array_merge($serviceTargetOverrides, $userTargetOverrides);
+
+        $paTable = $this->formulaService->buildPaTable($templateKey, $valuesByCode, $sourcesByCode, $effectiveTargetOverrides);
 
         $prodSection = collect($paTable['sections'])->firstWhere('key', 'produktivitas');
         $kinerjaSection = collect($paTable['sections'])->firstWhere('key', 'kinerja_layanan');

@@ -68,12 +68,16 @@ function computeLiveRow(item) {
   }
   const raw = draftValues.value[item.code];
   const num = parseDraftNumber(raw);
+  const zeroEqualsBobot = Boolean(item.zero_equals_bobot);
+
   if (num === null) {
     return {
       ...item,
       realisasi: null,
       nilai_antara: null,
       nilai_batas_bawah: null,
+      nilai_antara_label: zeroEqualsBobot ? 'N/A' : null,
+      nilai_batas_bawah_label: zeroEqualsBobot ? 'N/A' : null,
       feedback: null,
     };
   }
@@ -82,7 +86,6 @@ function computeLiveRow(item) {
   const target = Number(item.target || 0);
   const polaritas = String(item.polaritas || '');
   const formulaMode = String(item.formula_mode || '');
-  const zeroEqualsBobot = Boolean(item.zero_equals_bobot);
 
   if (zeroEqualsBobot && num === 0) {
     return {
@@ -90,6 +93,8 @@ function computeLiveRow(item) {
       realisasi: 0,
       nilai_antara: null,
       nilai_batas_bawah: null,
+      nilai_antara_label: 'N/A',
+      nilai_batas_bawah_label: 'N/A',
       feedback: null,
     };
   }
@@ -117,6 +122,8 @@ function computeLiveRow(item) {
     realisasi: num,
     nilai_antara: Number(rawAntara.toFixed(2)),
     nilai_batas_bawah: Number(rawBatas.toFixed(2)),
+    nilai_antara_label: null,
+    nilai_batas_bawah_label: null,
     feedback,
   };
 }
@@ -597,10 +604,10 @@ function clampPct(value) {
                   <strong v-else>{{ formatIndicatorValue(item.realisasi, item.satuan, item.display_as_pct) }}</strong>
                 </td>
                 <td class="col-center">
-                  {{ item.nilai_antara !== null ? formatPct(item.nilai_antara) : '' }}
+                  {{ item.nilai_antara_label || (item.nilai_antara !== null ? formatPct(item.nilai_antara) : '') }}
                 </td>
                 <td class="col-center">
-                  {{ item.nilai_batas_bawah !== null ? formatPct(item.nilai_batas_bawah) : '' }}
+                  {{ item.nilai_batas_bawah_label || (item.nilai_batas_bawah !== null ? formatPct(item.nilai_batas_bawah) : '') }}
                 </td>
                 <td
                   class="col-feedback"

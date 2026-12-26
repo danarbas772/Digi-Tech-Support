@@ -402,15 +402,10 @@ onMounted(() => {
         <div class="pa-modal-body">
           <div v-if="detailLoading" class="loading-box">Memuat profil PA user...</div>
           <template v-else-if="detailProfile">
-            <div v-if="detailNotice" class="success-banner">{{ detailNotice }}</div>
-            <div v-if="detailError" class="error-banner" style="margin-bottom: 12px;">{{ detailError }}</div>
             <PaProfileCards
               :profile="detailProfile"
               :period-label="selectedPeriodLabel"
               compact
-              editable
-              :saving="detailSaving"
-              @save-realisasi="saveDetailRealisasi"
             />
           </template>
           <div v-else-if="detailError" class="error-banner">{{ detailError }}</div>

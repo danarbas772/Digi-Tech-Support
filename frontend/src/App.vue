@@ -24,6 +24,7 @@ const REPORT_PA_SUBMENU = [
   { to: '/report-pa', label: 'Report PA' },
   { to: '/report-pa/all', label: 'Report All PA' },
   { to: '/report-pa/upload', label: 'Upload Data Tarikan' },
+  { to: '/report-pa/settings', label: 'Setting PA' },
 ];
 
 // Desktop sidebar & mobile drawer state
@@ -218,6 +219,7 @@ const pageBreadcrumb = computed(() => {
   if (route.path === '/report-pa') return 'Reporting  /  Report PA';
   if (route.path === '/report-pa/all') return 'Reporting  /  Report PA  /  Report All PA';
   if (route.path === '/report-pa/upload') return 'Reporting  /  Report PA  /  Upload Data Tarikan';
+  if (route.path === '/report-pa/settings') return 'Reporting  /  Report PA  /  Setting PA';
   return 'WORKHUB';
 });
 

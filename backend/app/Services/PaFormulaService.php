@@ -7,6 +7,41 @@ class PaFormulaService
     public const TARGET_PA_TOTAL = 85.00;
 
     /**
+     * Daftar indikator per layanan yang kolom TARGET-nya dapat diubah manual
+     * (per layanan maupun per akun naker pada periode tahun & bulan).
+     */
+    public const EDITABLE_TARGET_CODES = [
+        'digilive' => ['total_handling_chat'],
+        'inbound' => ['total_call'],
+        'outbound' => ['handling_ticket_outbound'],
+        'back_office' => ['monitoring_tiket_division', 'monitoring_eskalasi'],
+        'email' => ['total_handling_email'],
+    ];
+
+    public function getEditableTargetCodes(string $templateKey): array
+    {
+        return self::EDITABLE_TARGET_CODES[$templateKey] ?? [];
+    }
+
+    public function getEditableTargetDefinitions(string $templateKey): array
+    {
+        $template = self::TEMPLATES[$templateKey] ?? null;
+        if (!$template) {
+            return [];
+        }
+        $allowed = $this->getEditableTargetCodes($templateKey);
+        $defs = [];
+        foreach ($template['sections'] as $section) {
+            foreach ($section['items'] as $item) {
+                if (in_array($item['code'], $allowed, true)) {
+                    $defs[] = $item;
+                }
+            }
+        }
+        return $defs;
+    }
+
+    /**
      * Rumus & konfigurasi indikator PA per layanan.
      * Disimpan terpusat agar dapat dipakai ulang oleh Report PA, Report All PA,
      * dan proses parsing / perhitungan Upload Data Tarikan (import Excel/CSV).
@@ -238,7 +273,7 @@ class PaFormulaService
                             'code' => 'monitoring_eskalasi',
                             'no' => 8,
                             'indikator' => 'Monitoring Eskalasi',
-                            'satuan' => 'Persen',
+                            'satuan' => 'Satuan',
                             'polaritas' => 'Positif',
                             'target' => 2835.0,
                             'bobot' => 15.00,
@@ -506,36 +541,40 @@ class PaFormulaService
 
         $nilaiAntara = null;
         $nilaiBatasBawah = null;
+        $nilaiAntaraLabel = null;
+        $nilaiBatasBawahLabel = null;
         $feedback = null;
         $normalizedRealisasi = null;
 
-        if ($realisasi !== null && $realisasi !== '' && is_numeric($realisasi)) {
+        // Pembinaan kosong / 0 -> Nilai Antara & Batas Bawah ditampilkan "N/A"
+        // dan tidak diikutkan ke pembagi Total Nilai PA (=SUM(...)/97.5*100)
+        if ($zeroEqualsBobot && ($realisasi === null || $realisasi === '' || (is_numeric($realisasi) && (float) $realisasi == 0.0))) {
+            $normalizedRealisasi = ($realisasi !== null && $realisasi !== '' && is_numeric($realisasi)) ? 0.0 : null;
+            $nilaiAntara = null;
+            $nilaiBatasBawah = null;
+            $nilaiAntaraLabel = 'N/A';
+            $nilaiBatasBawahLabel = 'N/A';
+            $feedback = null;
+        } elseif ($realisasi !== null && $realisasi !== '' && is_numeric($realisasi)) {
             $num = (float) $realisasi;
             $normalizedRealisasi = $num;
 
-            // Khusus Pembinaan: jika 0 / belum ada kegiatan, biarkan Nilai Antara, Batas Bawah & Feedback kosong
-            if ($zeroEqualsBobot && $num == 0.0) {
-                $nilaiAntara = null;
-                $nilaiBatasBawah = null;
-                $feedback = null;
+            if ($polaritas === 'Positif' || $formulaMode === 'positive_ratio') {
+                $rawAntara = $target > 0 ? ($num / $target) * $bobot : $bobot;
+                $rawBatas = min(max($rawAntara, 0.0), $bobot);
+                $feedback = $num >= $target ? 'Sudah tercapai' : 'Belum tercapai';
             } else {
-                if ($polaritas === 'Positif' || $formulaMode === 'positive_ratio') {
-                    $rawAntara = $target > 0 ? ($num / $target) * $bobot : $bobot;
-                    $rawBatas = min(max($rawAntara, 0.0), $bobot);
-                    $feedback = $num >= $target ? 'Sudah tercapai' : 'Belum tercapai';
+                if ($target <= 0) {
+                    $rawAntara = $num <= 0 ? $bobot : 0.0;
                 } else {
-                    if ($target <= 0) {
-                        $rawAntara = $num <= 0 ? $bobot : 0.0;
-                    } else {
-                        $rawAntara = $bobot - ((($num - $target) / $target) * $bobot);
-                    }
-                    $rawBatas = min(max($rawAntara, 0.0), $bobot);
-                    $feedback = $num <= $target ? 'Sudah tercapai' : 'Belum tercapai';
+                    $rawAntara = $bobot - ((($num - $target) / $target) * $bobot);
                 }
-
-                $nilaiAntara = round($rawAntara, 2);
-                $nilaiBatasBawah = round($rawBatas, 2);
+                $rawBatas = min(max($rawAntara, 0.0), $bobot);
+                $feedback = $num <= $target ? 'Sudah tercapai' : 'Belum tercapai';
             }
+
+            $nilaiAntara = round($rawAntara, 2);
+            $nilaiBatasBawah = round($rawBatas, 2);
         }
 
         return [
@@ -550,20 +589,27 @@ class PaFormulaService
             'target' => $target,
             'bobot' => $bobot,
             'realisasi' => $normalizedRealisasi,
-            'is_na' => false,
+            'is_na' => $nilaiAntaraLabel === 'N/A',
             'nilai_antara' => $nilaiAntara,
             'nilai_batas_bawah' => $nilaiBatasBawah,
+            'nilai_antara_label' => $nilaiAntaraLabel,
+            'nilai_batas_bawah_label' => $nilaiBatasBawahLabel,
             'feedback' => $feedback,
             'source' => $source,
         ];
     }
 
     /**
-     * Bangun struktur lengkap `pa_table` berdasarkan template layanan dan map nilai realisasi per `code`.
+     * Bangun struktur lengkap `pa_table` berdasarkan template layanan, nilai realisasi, dan override target.
      */
-    public function buildPaTable(string $templateKey, array $valuesByCode = [], array $sourcesByCode = []): array
-    {
+    public function buildPaTable(
+        string $templateKey,
+        array $valuesByCode = [],
+        array $sourcesByCode = [],
+        array $targetOverrides = []
+    ): array {
         $template = self::TEMPLATES[$templateKey] ?? self::TEMPLATES['digilive'];
+        $editableTargetCodes = $this->getEditableTargetCodes($template['key']);
 
         $sections = [];
         $totalBobot = 0.0;
@@ -586,7 +632,14 @@ class PaFormulaService
                 $rawValue = $valuesByCode[$code] ?? null;
                 $source = $sourcesByCode[$code] ?? null;
 
-                $calc = $this->calculateIndicator($itemDef, $rawValue, $source);
+                $effectiveDef = $itemDef;
+                if (array_key_exists($code, $targetOverrides) && $targetOverrides[$code] !== null) {
+                    $effectiveDef['target'] = (float) $targetOverrides[$code];
+                }
+
+                $calc = $this->calculateIndicator($effectiveDef, $rawValue, $source);
+                $calc['editable_target'] = in_array($code, $editableTargetCodes, true);
+                $calc['default_target'] = (float) $itemDef['target'];
                 $calculatedItems[] = $calc;
 
                 $totalIndicators++;
