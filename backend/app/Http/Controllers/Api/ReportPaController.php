@@ -6,9 +6,11 @@ use App\Http\Controllers\Controller;
 use App\Models\CutiKuota;
 use App\Models\CutiLabulEntry;
 use App\Models\ReportPaTarget;
+use App\Models\ReportPaUpload;
 use App\Models\ReportPaUserTarget;
 use App\Models\ReportPaValue;
 use App\Models\User;
+use App\Services\PaEmailImportService;
 use App\Services\PaFormulaService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -17,6 +19,161 @@ class ReportPaController extends Controller
 {
     public function __construct(private PaFormulaService $formulaService)
     {
+    }
+
+    /**
+     * Riwayat upload data tarikan per periode (khusus Admin, SPV, DC, Management).
+     */
+    public function uploads(Request $request): JsonResponse
+    {
+        $tahun = (int) $request->query('tahun', now()->year);
+        $bulan = (int) $request->query('bulan', now()->month);
+
+        $rows = ReportPaUpload::query()
+            ->with('uploader:id,name')
+            ->where('tahun', $tahun)
+            ->where('bulan', $bulan)
+            ->orderByDesc('created_at')
+            ->get()
+            ->map(fn (ReportPaUpload $u) => [
+                'id' => $u->id,
+                'slot_key' => $u->slot_key,
+                'tahun' => $u->tahun,
+                'bulan' => $u->bulan,
+                'original_filename' => $u->original_filename,
+                'file_size' => $u->file_size,
+                'status' => $u->status,
+                'total_rows' => $u->total_rows,
+                'matched_count' => $u->matched_count,
+                'unmatched_count' => $u->unmatched_count,
+                'saved_values_count' => $u->saved_values_count,
+                'summary' => $u->summary_json,
+                'uploaded_by' => $u->uploader?->name ?? 'System',
+                'created_at' => $u->created_at?->toIso8601String(),
+            ])
+            ->values();
+
+        return response()->json([
+            'period' => [
+                'tahun' => $tahun,
+                'bulan' => $bulan,
+            ],
+            'data' => $rows,
+        ]);
+    }
+
+    /**
+     * Preview (dry-run) file data tarikan Excel/CSV sebelum disimpan ke database.
+     */
+    public function previewUpload(Request $request, PaEmailImportService $emailImporter): JsonResponse
+    {
+        $validated = $request->validate([
+            'slot_key' => ['required', 'string', 'in:inbound,outbound,back_office,email,digilive,qa,kepatuhan'],
+            'tahun' => ['required', 'integer', 'min:2020', 'max:2100'],
+            'bulan' => ['required', 'integer', 'min:1', 'max:12'],
+            'file' => ['required', 'file', 'mimes:xlsx,xls,csv,txt', 'max:20480'],
+        ]);
+
+        $slotKey = (string) $validated['slot_key'];
+        $tahun = (int) $validated['tahun'];
+        $bulan = (int) $validated['bulan'];
+        $file = $request->file('file');
+
+        if ($slotKey !== 'email') {
+            return response()->json([
+                'message' => "Parser upload untuk layanan \"{$slotKey}\" belum dihubungkan. Saat ini yang aktif: Email.",
+            ], 422);
+        }
+
+        try {
+            $preview = $emailImporter->preview(
+                $file->getRealPath(),
+                $file->getClientOriginalName(),
+                (int) $file->getSize(),
+                $tahun,
+                $bulan
+            );
+        } catch (\Throwable $e) {
+            return response()->json([
+                'message' => 'Gagal membaca file PA Email: ' . $e->getMessage(),
+            ], 422);
+        }
+
+        return response()->json([
+            'message' => "Ditemukan {$preview['matched_count']} agent ({$preview['saved_values_count']} nilai indikator) siap diunggah.",
+            'preview' => $preview,
+        ]);
+    }
+
+    /**
+     * Upload & parse file data tarikan Excel/CSV ke Report PA (khusus Admin, SPV, DC, Management).
+     */
+    public function upload(Request $request, PaEmailImportService $emailImporter): JsonResponse
+    {
+        $validated = $request->validate([
+            'slot_key' => ['required', 'string', 'in:inbound,outbound,back_office,email,digilive,qa,kepatuhan'],
+            'tahun' => ['required', 'integer', 'min:2020', 'max:2100'],
+            'bulan' => ['required', 'integer', 'min:1', 'max:12'],
+            'file' => ['required', 'file', 'mimes:xlsx,xls,csv,txt', 'max:20480'],
+        ]);
+
+        $slotKey = (string) $validated['slot_key'];
+        $tahun = (int) $validated['tahun'];
+        $bulan = (int) $validated['bulan'];
+        $file = $request->file('file');
+        $actorId = $request->user()?->id;
+
+        if ($slotKey !== 'email') {
+            return response()->json([
+                'message' => "Parser upload untuk layanan \"{$slotKey}\" belum dihubungkan. Saat ini yang aktif: Email.",
+            ], 422);
+        }
+
+        try {
+            $result = $emailImporter->import(
+                $file->getRealPath(),
+                $file->getClientOriginalName(),
+                (int) $file->getSize(),
+                $tahun,
+                $bulan,
+                $actorId
+            );
+        } catch (\Throwable $e) {
+            return response()->json([
+                'message' => 'Gagal memproses file PA Email: ' . $e->getMessage(),
+            ], 422);
+        }
+
+        /** @var ReportPaUpload $upload */
+        $upload = $result['upload'];
+        $summary = $result['summary'];
+
+        $msg = "Berhasil mengimpor {$upload->matched_count} agent ({$upload->saved_values_count} nilai indikator)";
+        if ($upload->unmatched_count > 0) {
+            $msg .= ", {$upload->unmatched_count} nama tidak cocok di master akun.";
+        } else {
+            $msg .= '.';
+        }
+
+        return response()->json([
+            'message' => $msg,
+            'upload' => [
+                'id' => $upload->id,
+                'slot_key' => $upload->slot_key,
+                'tahun' => $upload->tahun,
+                'bulan' => $upload->bulan,
+                'original_filename' => $upload->original_filename,
+                'file_size' => $upload->file_size,
+                'status' => $upload->status,
+                'total_rows' => $upload->total_rows,
+                'matched_count' => $upload->matched_count,
+                'unmatched_count' => $upload->unmatched_count,
+                'saved_values_count' => $upload->saved_values_count,
+                'summary' => $summary,
+                'uploaded_by' => $request->user()?->name ?? 'System',
+                'created_at' => $upload->created_at?->toIso8601String(),
+            ],
+        ]);
     }
 
     /**
@@ -505,6 +662,43 @@ class ReportPaController extends Controller
         $labulByUserId = $labulEntries->whereNotNull('user_id')->groupBy('user_id');
         $labulByNormName = $labulEntries->groupBy(fn ($e) => $this->normalizeName($e->norm_nama ?: $e->nama));
 
+        $paValuesByUser = ReportPaValue::query()
+            ->where('tahun', $tahun)
+            ->where('bulan', $bulan)
+            ->get()
+            ->groupBy('user_id');
+
+        $serviceTargetsByTemplate = ReportPaTarget::query()
+            ->where('tahun', $tahun)
+            ->where('bulan', $bulan)
+            ->get()
+            ->groupBy('template_key');
+
+        $userTargetsByUser = ReportPaUserTarget::query()
+            ->where('tahun', $tahun)
+            ->where('bulan', $bulan)
+            ->get()
+            ->groupBy('user_id');
+
+        $serviceOrder = [
+            'digilive' => 'Digilive',
+            'back_office' => 'Back Office',
+            'outbound' => 'Outbound',
+            'inbound' => 'Inbound',
+            'email' => 'Email',
+        ];
+        $serviceBuckets = [];
+        foreach ($serviceOrder as $sKey => $sLabel) {
+            $serviceBuckets[$sKey] = [
+                'key' => $sKey,
+                'label' => $sLabel,
+                'total_naker' => 0,
+                'scored_naker' => 0,
+                'sum_pa_batas' => 0.0,
+                'sum_pa_antara' => 0.0,
+            ];
+        }
+
         $users = User::query()
             ->with('roles')
             ->orderBy('name')
@@ -557,6 +751,61 @@ class ReportPaController extends Controller
             }
             if ($userLayanan !== '') {
                 $layananSet[$userLayanan] = true;
+            }
+
+            // Hitung ringkasan PA agent (Produktivitas, Kinerja Layanan, Total PA) untuk tabel & dashboard layanan
+            $templateKey = $this->formulaService->resolveTemplateKey($userLayanan);
+            $valuesByCode = [];
+            if ($labul) {
+                $valuesByCode['kehadiran'] = (float) $labul->kehadiran_pct;
+                $valuesByCode['ketepatan_hadir'] = (float) $labul->ketepatan_hadir_pct;
+            }
+            $uPaValues = $paValuesByUser->get($user->id);
+            $hasNonLabulValue = false;
+            if ($uPaValues) {
+                foreach ($uPaValues as $pv) {
+                    if ($pv->value_numeric !== null) {
+                        $valuesByCode[$pv->indicator_code] = (float) $pv->value_numeric;
+                        $hasNonLabulValue = true;
+                    }
+                }
+            }
+
+            $effectiveTargets = [];
+            if ($svcTargets = $serviceTargetsByTemplate->get($templateKey)) {
+                foreach ($svcTargets as $st) {
+                    $effectiveTargets[$st->indicator_code] = (float) $st->target_value;
+                }
+            }
+            if ($uTargets = $userTargetsByUser->get($user->id)) {
+                foreach ($uTargets as $ut) {
+                    $effectiveTargets[$ut->indicator_code] = (float) $ut->target_value;
+                }
+            }
+
+            $paTable = $this->formulaService->buildPaTable($templateKey, $valuesByCode, [], $effectiveTargets);
+            $prodSection = null;
+            $kinerjaSection = null;
+            foreach ($paTable['sections'] as $sec) {
+                if ($sec['key'] === 'produktivitas') {
+                    $prodSection = $sec;
+                } elseif ($sec['key'] === 'kinerja_layanan') {
+                    $kinerjaSection = $sec;
+                }
+            }
+            $paProdPct = ($prodSection && $prodSection['filled_count'] > 0) ? $prodSection['subtotal_nilai_batas_bawah'] : null;
+            $paKinerjaPct = ($kinerjaSection && $kinerjaSection['filled_count'] > 0) ? $kinerjaSection['subtotal_nilai_batas_bawah'] : null;
+            $paTotalPct = $paTable['totals']['nilai_batas_bawah'];
+            $paTotalAntaraPct = $paTable['totals']['nilai_antara'];
+
+            // Masukkan ke statistik dashboard per layanan (berbasis master CSO layanan)
+            if (isset($serviceBuckets[$templateKey]) && stripos($userLayanan, 'NON CSO') === false) {
+                $serviceBuckets[$templateKey]['total_naker']++;
+                if ($hasNonLabulValue && $paTotalPct !== null) {
+                    $serviceBuckets[$templateKey]['scored_naker']++;
+                    $serviceBuckets[$templateKey]['sum_pa_batas'] += (float) $paTotalPct;
+                    $serviceBuckets[$templateKey]['sum_pa_antara'] += (float) ($paTotalAntaraPct ?? $paTotalPct);
+                }
             }
 
             if ($search !== '') {
@@ -615,8 +864,13 @@ class ReportPaController extends Controller
                     'ctsk_days' => (int) $labul->ctsk_days,
                     'ctd_days' => (int) $labul->ctd_days,
                 ] : null,
-                'produktivitas_status' => 'pending',
-                'kinerja_layanan_status' => 'pending',
+                'template_key' => $templateKey,
+                'pa_produktivitas_pct' => $paProdPct,
+                'pa_kinerja_layanan_pct' => $paKinerjaPct,
+                'pa_total_pct' => $paTotalPct,
+                'pa_total_antara_pct' => $paTotalAntaraPct,
+                'produktivitas_status' => $paProdPct !== null ? 'ready' : 'pending',
+                'kinerja_layanan_status' => $paKinerjaPct !== null ? 'ready' : 'pending',
             ];
         }
 
@@ -706,6 +960,22 @@ class ReportPaController extends Controller
         $layanans = array_keys($layananSet);
         sort($layanans, SORT_NATURAL | SORT_FLAG_CASE);
 
+        $serviceSummaries = [];
+        foreach ($serviceBuckets as $b) {
+            $serviceSummaries[] = [
+                'key' => $b['key'],
+                'label' => $b['label'],
+                'total_naker' => $b['total_naker'],
+                'scored_naker' => $b['scored_naker'],
+                'avg_pa_pct' => $b['scored_naker'] > 0
+                    ? round($b['sum_pa_batas'] / $b['scored_naker'], 2)
+                    : null,
+                'avg_pa_antara_pct' => $b['scored_naker'] > 0
+                    ? round($b['sum_pa_antara'] / $b['scored_naker'], 2)
+                    : null,
+            ];
+        }
+
         return response()->json([
             'period' => [
                 'tahun' => $tahun,
@@ -721,6 +991,7 @@ class ReportPaController extends Controller
                 'with_labul' => count($withLabul),
                 'avg_kehadiran_pct' => $avgKehadiran,
                 'avg_ketepatan_hadir_pct' => $avgKetepatan,
+                'service_summaries' => $serviceSummaries,
             ],
             'data' => $rows,
         ]);
@@ -748,10 +1019,7 @@ class ReportPaController extends Controller
             return [(int) $reqTahun, (int) $reqBulan, $availablePeriods];
         }
 
-        if (count($availablePeriods) > 0) {
-            return [$availablePeriods[0]['tahun'], $availablePeriods[0]['bulan'], $availablePeriods];
-        }
-
+        // Default selalu bulan & tahun saat ini (bukan bulan Labul terakhir)
         return [(int) now()->year, (int) now()->month, $availablePeriods];
     }
 

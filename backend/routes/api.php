@@ -70,6 +70,9 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::put('/report-pa/targets', [\App\Http\Controllers\Api\ReportPaController::class, 'updateTargets']);
         Route::put('/report-pa/user-targets', [\App\Http\Controllers\Api\ReportPaController::class, 'updateUserTargets']);
         Route::delete('/report-pa/user-targets/{user}', [\App\Http\Controllers\Api\ReportPaController::class, 'deleteUserTargets']);
+        Route::get('/report-pa/uploads', [\App\Http\Controllers\Api\ReportPaController::class, 'uploads']);
+        Route::post('/report-pa/uploads/preview', [\App\Http\Controllers\Api\ReportPaController::class, 'previewUpload']);
+        Route::post('/report-pa/uploads', [\App\Http\Controllers\Api\ReportPaController::class, 'upload']);
         Route::get('/report-pa/users/{user}', [\App\Http\Controllers\Api\ReportPaController::class, 'show']);
         Route::put('/report-pa/users/{user}', [\App\Http\Controllers\Api\ReportPaController::class, 'updateValues']);
     });

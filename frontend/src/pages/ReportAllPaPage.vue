@@ -22,8 +22,8 @@ const months = [
 ];
 
 const now = new Date();
-const selectedMonth = ref(null);
-const selectedYear = ref(null);
+const selectedMonth = ref(now.getMonth() + 1);
+const selectedYear = ref(now.getFullYear());
 const searchQuery = ref('');
 const selectedTl = ref('');
 const selectedLayanan = ref('');
@@ -36,6 +36,13 @@ const summary = ref({
   with_labul: 0,
   avg_kehadiran_pct: null,
   avg_ketepatan_hadir_pct: null,
+  service_summaries: [
+    { key: 'digilive', label: 'Digilive', total_naker: 0, scored_naker: 0, avg_pa_pct: null },
+    { key: 'back_office', label: 'Back Office', total_naker: 0, scored_naker: 0, avg_pa_pct: null },
+    { key: 'outbound', label: 'Outbound', total_naker: 0, scored_naker: 0, avg_pa_pct: null },
+    { key: 'inbound', label: 'Inbound', total_naker: 0, scored_naker: 0, avg_pa_pct: null },
+    { key: 'email', label: 'Email', total_naker: 0, scored_naker: 0, avg_pa_pct: null },
+  ],
 });
 const rows = ref([]);
 const loading = ref(false);
@@ -67,9 +74,26 @@ const selectedPeriodLabel = computed(() => {
   return `${monthName} ${y}`;
 });
 
+const serviceCards = computed(() => {
+  const list = summary.value?.service_summaries;
+  if (Array.isArray(list) && list.length > 0) return list;
+  return [
+    { key: 'digilive', label: 'Digilive', total_naker: 0, scored_naker: 0, avg_pa_pct: null },
+    { key: 'back_office', label: 'Back Office', total_naker: 0, scored_naker: 0, avg_pa_pct: null },
+    { key: 'outbound', label: 'Outbound', total_naker: 0, scored_naker: 0, avg_pa_pct: null },
+    { key: 'inbound', label: 'Inbound', total_naker: 0, scored_naker: 0, avg_pa_pct: null },
+    { key: 'email', label: 'Email', total_naker: 0, scored_naker: 0, avg_pa_pct: null },
+  ];
+});
+
 function formatPct(value) {
   if (value === null || value === undefined || Number.isNaN(Number(value))) return '-';
   return `${Number(value).toFixed(2)}%`;
+}
+
+function paComponentClass(value) {
+  if (value === null || value === undefined || Number.isNaN(Number(value))) return 'score-neutral';
+  return 'score-pa';
 }
 
 function scoreClass(value) {
@@ -149,6 +173,7 @@ async function saveDetailRealisasi(changedValues) {
       detailProfile.value = data.profile;
     }
     detailNotice.value = data?.message || 'Realisasi PA berhasil disimpan.';
+    await fetchAllPa(true);
   } catch (err) {
     detailError.value = err?.response?.data?.message || 'Gagal menyimpan realisasi PA.';
   } finally {
@@ -193,7 +218,7 @@ watch(searchQuery, () => {
 });
 
 onMounted(() => {
-  fetchAllPa(false);
+  fetchAllPa(true);
 });
 </script>
 
@@ -236,27 +261,21 @@ onMounted(() => {
       </div>
     </div>
 
-    <!-- Summary Cards -->
-    <div class="kpi-grid">
-      <div class="kpi-card">
-        <span class="kpi-label">TOTAL NAKER</span>
-        <strong class="kpi-value">{{ summary.total_naker }}</strong>
-        <span class="kpi-sub">Sesuai filter aktif</span>
-      </div>
-      <div class="kpi-card">
-        <span class="kpi-label">DATA LABUL TERSEDIA</span>
-        <strong class="kpi-value kpi-success">{{ summary.with_labul }}</strong>
-        <span class="kpi-sub">Periode {{ selectedPeriodLabel }}</span>
-      </div>
-      <div class="kpi-card">
-        <span class="kpi-label">RATA-RATA KEHADIRAN</span>
-        <strong class="kpi-value kpi-primary">{{ formatPct(summary.avg_kehadiran_pct) }}</strong>
-        <span class="kpi-sub">Tanpa cuti</span>
-      </div>
-      <div class="kpi-card">
-        <span class="kpi-label">RATA-RATA KETEPATAN HADIR</span>
-        <strong class="kpi-value kpi-warning">{{ formatPct(summary.avg_ketepatan_hadir_pct) }}</strong>
-        <span class="kpi-sub">Dari data Labul</span>
+    <!-- Summary Cards: Total PA per Layanan -->
+    <div class="kpi-grid kpi-grid-5">
+      <div
+        v-for="svc in serviceCards"
+        :key="svc.key"
+        class="kpi-card"
+        :class="`kpi-svc-${svc.key}`"
+      >
+        <span class="kpi-label">PA {{ svc.label.toUpperCase() }}</span>
+        <strong class="kpi-value" :class="svc.avg_pa_pct !== null ? scoreClass(svc.avg_pa_pct) : 'kpi-muted'">
+          {{ formatPct(svc.avg_pa_pct) }}
+        </strong>
+        <span class="kpi-sub">
+          {{ svc.scored_naker }}/{{ svc.total_naker }} agent terisi
+        </span>
       </div>
     </div>
 
@@ -312,8 +331,8 @@ onMounted(() => {
               <th>Site</th>
               <th class="num">Kehadiran</th>
               <th class="num">Ketepatan</th>
-              <th class="num">Telat</th>
-              <th class="num">SK/IZ/CTD</th>
+              <th class="num">PA Produktivitas</th>
+              <th class="num">PA Kinerja Layanan</th>
               <th class="center">Aksi</th>
             </tr>
           </thead>
@@ -357,16 +376,23 @@ onMounted(() => {
                 <span v-else class="muted">-</span>
               </td>
               <td class="num">
-                <template v-if="row.has_labul">
-                  {{ row.kedisiplinan.jumlah_telat }}x
-                  <span class="muted">({{ row.kedisiplinan.total_late_minutes }}m)</span>
-                </template>
+                <span
+                  v-if="row.pa_produktivitas_pct !== null && row.pa_produktivitas_pct !== undefined"
+                  class="score-pill"
+                  :class="paComponentClass(row.pa_produktivitas_pct)"
+                >
+                  {{ formatPct(row.pa_produktivitas_pct) }}
+                </span>
                 <span v-else class="muted">-</span>
               </td>
               <td class="num">
-                <template v-if="row.has_labul">
-                  {{ row.kedisiplinan.sk_days }} / {{ row.kedisiplinan.iz_days }} / {{ row.kedisiplinan.ctd_days }}
-                </template>
+                <span
+                  v-if="row.pa_kinerja_layanan_pct !== null && row.pa_kinerja_layanan_pct !== undefined"
+                  class="score-pill"
+                  :class="paComponentClass(row.pa_kinerja_layanan_pct)"
+                >
+                  {{ formatPct(row.pa_kinerja_layanan_pct) }}
+                </span>
                 <span v-else class="muted">-</span>
               </td>
               <td class="center">
@@ -416,6 +442,32 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.kpi-grid-5 {
+  grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
+}
+
+.kpi-svc-digilive { border-left: 4px solid #0891b2; }
+.kpi-svc-back_office { border-left: 4px solid #2563eb; }
+.kpi-svc-outbound { border-left: 4px solid #d97706; }
+.kpi-svc-inbound { border-left: 4px solid #059669; }
+.kpi-svc-email { border-left: 4px solid #7c3aed; }
+
+.kpi-muted { color: #94a3b8; }
+.kpi-value.score-good { color: #059669; }
+.kpi-value.score-warn { color: #d97706; }
+.kpi-value.score-bad { color: #dc2626; }
+
+.score-pill.score-pa {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+@media (max-width: 1120px) {
+  .kpi-grid-5 {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+}
+
 .report-all-pa-page {
   display: flex;
   flex-direction: column;

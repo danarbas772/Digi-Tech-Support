@@ -21,14 +21,33 @@ const months = [
 ];
 
 const now = new Date();
-const selectedMonth = ref(null);
-const selectedYear = ref(null);
+const selectedMonth = ref(now.getMonth() + 1);
+const selectedYear = ref(now.getFullYear());
 const availablePeriods = ref([]);
 
-const activeTab = ref('service'); // 'service' | 'user'
+const activeTab = ref('service'); // 'service' | 'user' | 'history'
+const historySearch = ref('');
+const historyServiceFilter = ref('all');
 const services = ref([]);
 const userOverrides = ref([]);
 const allUsers = ref([]);
+
+const filteredUserOverrides = computed(() => {
+  let list = userOverrides.value || [];
+  if (historyServiceFilter.value !== 'all') {
+    list = list.filter((r) => r.template_key === historyServiceFilter.value);
+  }
+  const q = historySearch.value.trim().toLowerCase();
+  if (q) {
+    list = list.filter((r) =>
+      String(r.name || '').toLowerCase().includes(q)
+      || String(r.email || '').toLowerCase().includes(q)
+      || String(r.layanan || '').toLowerCase().includes(q)
+      || String(r.team_leader || '').toLowerCase().includes(q)
+    );
+  }
+  return list;
+});
 
 const serviceDrafts = ref({}); // { [templateKey]: { [code]: string } }
 const savingServiceKey = ref('');
@@ -259,7 +278,7 @@ watch([selectedMonth, selectedYear], ([newM, newY], [oldM, oldY]) => {
 });
 
 onMounted(() => {
-  fetchSettings(false);
+  fetchSettings(true);
 });
 </script>
 
@@ -313,23 +332,34 @@ onMounted(() => {
     <div v-if="noticeMsg" class="success-banner">{{ noticeMsg }}</div>
     <div v-if="errorMsg" class="error-banner">{{ errorMsg }}</div>
 
-    <!-- Tabs -->
-    <div class="tabs-bar">
+    <!-- Tabs (Labul Style) -->
+    <div class="ulp-subtab-bar">
       <button
         type="button"
-        class="tab-btn"
-        :class="{ 'is-active': activeTab === 'service' }"
+        class="ulp-subtab-btn"
+        :class="{ active: activeTab === 'service' }"
         @click="activeTab = 'service'"
       >
-        Target per Layanan ({{ services.length }})
+        Target per Layanan
+        <span class="ulp-subtab-count">{{ services.length }}</span>
       </button>
       <button
         type="button"
-        class="tab-btn"
-        :class="{ 'is-active': activeTab === 'user' }"
+        class="ulp-subtab-btn"
+        :class="{ active: activeTab === 'user' }"
         @click="activeTab = 'user'"
       >
-        Target per Akun Naker ({{ userOverrides.length }} custom)
+        Target per Akun Naker
+        <span class="ulp-subtab-count">{{ allUsers.length }}</span>
+      </button>
+      <button
+        type="button"
+        class="ulp-subtab-btn"
+        :class="{ active: activeTab === 'history' }"
+        @click="activeTab = 'history'"
+      >
+        🕘 Riwayat Target Khusus
+        <span class="ulp-subtab-count">{{ userOverrides.length }}</span>
       </button>
     </div>
 
@@ -399,7 +429,7 @@ onMounted(() => {
     </div>
 
     <!-- TAB 2: Target per Akun Naker -->
-    <div v-else class="user-tab-wrap">
+    <div v-else-if="activeTab === 'user'" class="user-tab-wrap">
       <div class="content-card">
         <h3 class="card-title">Atur Target Khusus per Akun Naker</h3>
         <p class="card-sub">
@@ -471,60 +501,77 @@ onMounted(() => {
           </div>
         </div>
       </div>
+    </div>
 
-      <!-- List of Existing User Overrides -->
-      <div class="content-card">
-        <div class="list-head">
-          <div>
-            <h3 class="card-title">Daftar Akun dengan Target Khusus ({{ selectedPeriodLabel }})</h3>
-            <p class="card-sub">Akun yang targetnya diubah berbeda dari settingan layanannya.</p>
-          </div>
+    <!-- TAB 3: Riwayat Target Khusus (Labul Style) -->
+    <div v-else class="content-card">
+      <div class="ulp-card-head">
+        <div>
+          <h4>🕘 Riwayat &amp; Daftar Target Khusus ({{ filteredUserOverrides.length }})</h4>
+          <p>Akun yang targetnya diubah berbeda dari settingan layanannya pada periode <strong>{{ selectedPeriodLabel }}</strong>.</p>
         </div>
+        <div class="ulp-filter-bar">
+          <input
+            v-model="historySearch"
+            type="text"
+            placeholder="Cari nama, email, TL, layanan..."
+            class="ulp-search-sm"
+          />
+          <select v-model="historyServiceFilter" class="ulp-input-sm">
+            <option value="all">Semua Layanan</option>
+            <option v-for="svc in services" :key="svc.key" :value="svc.key">{{ svc.label }}</option>
+          </select>
+          <button type="button" class="ulp-btn-sm" :disabled="loading" @click="fetchSettings(true)">
+            ↻ Refresh
+          </button>
+        </div>
+      </div>
 
-        <div v-if="!userOverrides.length" class="empty-box">
-          Belum ada akun naker dengan target khusus pada periode {{ selectedPeriodLabel }}.
-        </div>
+      <div v-if="!filteredUserOverrides.length" class="empty-box">
+        Belum ada akun naker dengan target khusus pada filter periode {{ selectedPeriodLabel }}.
+      </div>
 
-        <div v-else class="table-wrap">
-          <table class="override-table">
-            <thead>
-              <tr>
-                <th>Nama Naker</th>
-                <th>Layanan</th>
-                <th>Under TL</th>
-                <th>Target Khusus</th>
-                <th class="center">Aksi</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="row in userOverrides" :key="row.user_id">
-                <td>
-                  <strong>{{ row.name }}</strong>
-                  <div class="u-email">{{ row.email }}</div>
-                </td>
-                <td>{{ row.layanan || '-' }}</td>
-                <td>{{ row.team_leader || '-' }}</td>
-                <td>
-                  <div class="override-chips">
-                    <span v-for="t in row.targets" :key="t.code" class="override-chip">
-                      {{ t.indikator }}: <strong>{{ formatNum(t.target_value) }}</strong> {{ t.satuan }}
-                    </span>
-                  </div>
-                </td>
-                <td class="center">
-                  <div class="row-actions">
-                    <button type="button" class="btn-sm btn-edit" @click="selectUserForOverride(row.user_id)">
-                      Edit
-                    </button>
-                    <button type="button" class="btn-sm btn-del" :disabled="savingUser" @click="deleteUserOverride(row)">
-                      Reset
-                    </button>
-                  </div>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+      <div v-else class="ulp-table-scroll">
+        <table class="ulp-table">
+          <thead>
+            <tr>
+              <th class="th-left">Nama Naker</th>
+              <th>Layanan</th>
+              <th class="th-left">Under TL</th>
+              <th class="th-left">Target Khusus</th>
+              <th class="th-right">Aksi</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="row in filteredUserOverrides" :key="row.user_id">
+              <td class="td-left">
+                <strong>{{ row.name }}</strong>
+                <div class="u-email">{{ row.email }}</div>
+              </td>
+              <td>
+                <span class="ua-period-badge">{{ row.layanan || '-' }}</span>
+              </td>
+              <td class="td-left">{{ row.team_leader || '-' }}</td>
+              <td class="td-left">
+                <div class="override-chips">
+                  <span v-for="t in row.targets" :key="t.code" class="override-chip">
+                    {{ t.indikator }}: <strong>{{ formatNum(t.target_value) }}</strong> {{ t.satuan }}
+                  </span>
+                </div>
+              </td>
+              <td>
+                <div class="row-actions" style="justify-content: flex-end;">
+                  <button type="button" class="ulp-btn-sm is-primary" @click="selectUserForOverride(row.user_id)">
+                    Edit
+                  </button>
+                  <button type="button" class="ulp-btn-sm is-danger" :disabled="savingUser" @click="deleteUserOverride(row)">
+                    Reset
+                  </button>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
       </div>
     </div>
   </section>
@@ -576,6 +623,176 @@ onMounted(() => {
   margin: 0;
   color: #64748b;
   font-size: 0.9rem;
+}
+
+/* Labul-style Sub-tabs & Riwayat Table */
+.ulp-subtab-bar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  background: #f1f5f9;
+  padding: 4px;
+  border-radius: 10px;
+  gap: 4px;
+  width: fit-content;
+}
+
+.ulp-subtab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: #475569;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.ulp-subtab-btn.active {
+  background: #ffffff;
+  color: #1d4ed8;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+}
+
+.ulp-subtab-count {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  background: #dbeafe;
+  color: #1e40af;
+}
+
+.ulp-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.ulp-card-head h4 {
+  margin: 0;
+  font-size: 0.96rem;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.ulp-card-head p {
+  margin: 3px 0 0;
+  font-size: 0.78rem;
+  color: #64748b;
+}
+
+.ulp-filter-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ulp-search-sm,
+.ulp-input-sm {
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 0.78rem;
+  outline: none;
+}
+
+.ulp-search-sm { min-width: 220px; }
+
+.ulp-search-sm:focus,
+.ulp-input-sm:focus {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
+}
+
+.ulp-table-scroll {
+  max-height: 460px;
+  overflow: auto;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #ffffff;
+}
+
+.ulp-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+  color: #0f172a;
+}
+
+.ulp-table th,
+.ulp-table td {
+  padding: 9px 11px;
+  border-bottom: 1px solid #e2e8f0;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.ulp-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #0f766e;
+  color: #ffffff;
+  font-weight: 800;
+  font-size: 0.75rem;
+}
+
+.ulp-table th.th-left,
+.ulp-table td.td-left {
+  text-align: left;
+  white-space: normal;
+}
+
+.ulp-table th.th-right {
+  text-align: right;
+}
+
+.ulp-table tbody tr:hover {
+  background: #f8fafc;
+}
+
+.ua-period-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #1d4ed8;
+  color: #ffffff;
+  font-size: 0.68rem;
+  font-weight: 800;
+}
+
+.ulp-btn-sm {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #1e293b;
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ulp-btn-sm.is-primary {
+  border-color: #bfdbfe;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.ulp-btn-sm.is-danger {
+  border-color: #fecaca;
+  background: #fef2f2;
+  color: #b91c1c;
 }
 
 .period-filter-card {

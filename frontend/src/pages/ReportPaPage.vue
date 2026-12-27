@@ -22,8 +22,8 @@ const months = [
 ];
 
 const now = new Date();
-const selectedMonth = ref(null);
-const selectedYear = ref(null);
+const selectedMonth = ref(now.getMonth() + 1);
+const selectedYear = ref(now.getFullYear());
 const availablePeriods = ref([]);
 const profile = ref(null);
 const loading = ref(false);
@@ -87,7 +87,7 @@ watch([selectedMonth, selectedYear], ([newM, newY], [oldM, oldY]) => {
 });
 
 onMounted(() => {
-  fetchMyPa(false);
+  fetchMyPa(true);
 });
 </script>
 
