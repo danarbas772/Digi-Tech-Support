@@ -108,6 +108,7 @@ class PaEmailImportService
 
             $userLayanan = trim((string) ($user->jabatan ?? ''));
             $isSameService = $this->formulaService->resolveTemplateKey($userLayanan) === 'email';
+            $isServiceMismatch = !$isSameService;
             $matchingCodes = [];
             $comparableCount = 0;
             $matchedCountForUser = 0;
@@ -178,10 +179,12 @@ class PaEmailImportService
                 'nilai_batas_bawah' => $paTable['totals']['nilai_batas_bawah'],
                 'is_duplicate' => $isDuplicate,
                 'duplicate_codes' => $isDuplicate ? $matchingCodes : [],
+                'is_service_mismatch' => $isServiceMismatch,
             ];
         }
 
         $duplicateCount = count(array_filter($matchedUsers, fn ($u) => !empty($u['is_duplicate'])));
+        $serviceMismatchCount = count(array_filter($matchedUsers, fn ($u) => !empty($u['is_service_mismatch'])));
 
         return [
             'slot_key' => 'email',
@@ -194,6 +197,8 @@ class PaEmailImportService
             'unmatched_count' => count($unmatchedNames),
             'duplicate_count' => $duplicateCount,
             'has_duplicates' => $duplicateCount > 0,
+            'service_mismatch_count' => $serviceMismatchCount,
+            'has_service_mismatch' => $serviceMismatchCount > 0,
             'saved_values_count' => $totalValues,
             'summary' => [
                 'source_sheets' => array_values(array_unique($sourceSheetsUsed)),

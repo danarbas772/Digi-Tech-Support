@@ -674,6 +674,12 @@ async function confirmUpload() {
       <div class="pa-modal-card" role="dialog" aria-modal="true" aria-label="Konfirmasi Data Upload PA">
         <div class="pa-modal-body">
           <div
+            v-if="previewModal.data?.has_service_mismatch"
+            class="slot-notice is-error"
+          >
+            terdapat data yang tidak sesuai dengan layanan upload
+          </div>
+          <div
             v-if="previewModal.data?.has_duplicates"
             class="slot-notice is-error"
           >
@@ -702,12 +708,19 @@ async function confirmUpload() {
                 <tr
                   v-for="(u, idx) in previewModal.data.summary.matched_users"
                   :key="u.user_id"
-                  :class="{ 'is-duplicate-row': u.is_duplicate }"
+                  :class="{ 'is-duplicate-row': u.is_duplicate || u.is_service_mismatch }"
                 >
                   <td class="col-no">{{ idx + 1 }}</td>
                   <td class="col-agent">
                     <strong>{{ u.name }}</strong>
-                    <span v-if="u.is_duplicate" class="dup-badge">Nilai sama</span>
+                    <span
+                      v-if="u.is_service_mismatch"
+                      class="dup-badge"
+                      :title="`Layanan di aplikasi: ${u.layanan || '-'}`"
+                    >
+                      Beda layanan ({{ u.layanan || '-' }})
+                    </span>
+                    <span v-else-if="u.is_duplicate" class="dup-badge">Nilai sama</span>
                   </td>
                   <td><span class="sheet-badge">{{ u.source_sheet || '-' }}</span></td>
                   <td class="num">{{ u.auxiliary !== null && u.auxiliary !== undefined ? `${u.auxiliary}%` : '-' }}</td>
@@ -770,7 +783,7 @@ async function confirmUpload() {
             <button
               type="button"
               class="btn-primary"
-              :disabled="confirmingUpload || !previewModal.data?.summary?.matched_users?.length || previewModal.data?.has_duplicates"
+              :disabled="confirmingUpload || !previewModal.data?.summary?.matched_users?.length || previewModal.data?.has_duplicates || previewModal.data?.has_service_mismatch"
               @click="confirmUpload"
             >
               {{ confirmingUpload ? 'Mengunggah...' : 'Upload' }}
@@ -1201,7 +1214,7 @@ async function confirmUpload() {
 }
 
 .pa-modal-card {
-  width: min(1080px, 94vw);
+  width: min(1160px, 95vw);
   max-height: 86vh;
   background: #ffffff;
   border: 1px solid #e2e8f0;

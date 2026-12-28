@@ -188,9 +188,12 @@ class ReportPaController extends Controller
             ], 422);
         }
 
-        $msg = !empty($preview['has_duplicates'])
-            ? 'terdapat nilai yang sama pada agent dibulan ini, hapus data sebelumnya'
-            : "Ditemukan {$preview['matched_count']} agent ({$preview['saved_values_count']} nilai indikator) siap diunggah.";
+        $msg = "Ditemukan {$preview['matched_count']} agent ({$preview['saved_values_count']} nilai indikator) siap diunggah.";
+        if (!empty($preview['has_service_mismatch'])) {
+            $msg = 'terdapat data yang tidak sesuai dengan layanan upload';
+        } elseif (!empty($preview['has_duplicates'])) {
+            $msg = 'terdapat nilai yang sama pada agent dibulan ini, hapus data sebelumnya';
+        }
 
         return response()->json([
             'message' => $msg,
@@ -230,6 +233,13 @@ class ReportPaController extends Controller
                 $tahun,
                 $bulan
             );
+
+            if (!empty($previewCheck['has_service_mismatch'])) {
+                return response()->json([
+                    'message' => 'terdapat data yang tidak sesuai dengan layanan upload',
+                    'preview' => $previewCheck,
+                ], 422);
+            }
 
             if (!empty($previewCheck['has_duplicates'])) {
                 return response()->json([
