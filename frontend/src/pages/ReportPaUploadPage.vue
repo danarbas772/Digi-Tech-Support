@@ -576,6 +576,7 @@ async function confirmUpload() {
                   <th class="col-no">No</th>
                   <th>Agent (Akun)</th>
                   <th>Sheet Sumber</th>
+                  <th class="num">Auxiliary</th>
                   <th class="num">Target Handling</th>
                   <th class="num">Handling</th>
                   <th class="num">Read-Time</th>
@@ -588,6 +589,7 @@ async function confirmUpload() {
                   <td class="col-no">{{ idx + 1 }}</td>
                   <td class="col-agent"><strong>{{ u.name }}</strong></td>
                   <td><span class="sheet-badge">{{ u.source_sheet || '-' }}</span></td>
+                  <td class="num">{{ u.auxiliary !== null && u.auxiliary !== undefined ? `${u.auxiliary}%` : '-' }}</td>
                   <td class="num">{{ u.target_handling ?? '-' }}</td>
                   <td class="num">{{ u.total_handling ?? '-' }}</td>
                   <td class="num">{{ u.read_time ?? '-' }}</td>
@@ -688,6 +690,7 @@ async function confirmUpload() {
                   <th class="col-no">No</th>
                   <th>Agent (Akun)</th>
                   <th>Sheet Sumber</th>
+                  <th class="num">Auxiliary</th>
                   <th class="num">Target Handling</th>
                   <th class="num">Handling</th>
                   <th class="num">Read-Time</th>
@@ -707,6 +710,7 @@ async function confirmUpload() {
                     <span v-if="u.is_duplicate" class="dup-badge">Nilai sama</span>
                   </td>
                   <td><span class="sheet-badge">{{ u.source_sheet || '-' }}</span></td>
+                  <td class="num">{{ u.auxiliary !== null && u.auxiliary !== undefined ? `${u.auxiliary}%` : '-' }}</td>
                   <td class="num">{{ u.target_handling ?? '-' }}</td>
                   <td class="num">{{ u.total_handling ?? '-' }}</td>
                   <td class="num">{{ u.read_time ?? '-' }}</td>

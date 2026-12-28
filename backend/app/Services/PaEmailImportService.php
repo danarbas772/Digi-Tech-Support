@@ -31,14 +31,18 @@ class PaEmailImportService
     ];
 
     /**
-     * Indikator yang disimpan ke report_pa_values dari file tarikan Email.
-     * `kehadiran` dan `ketepatan_hadir` dilewati karena otomatis berasal dari Labul.
+     * Hanya 3 indikator utama yang diimpor dari slot upload layanan Email.
+     * Indikator lain (kehadiran, ketepatan, kepatuhan, pembinaan, IB, CA, FCR, kuis)
+     * diabaikan karena bersumber dari slot upload masing-masing (Labul, QA, Kepatuhan, dll).
      */
+    private const ALLOWED_EMAIL_CODES = [
+        'auxiliary',
+        'total_handling_email',
+        'read_time_email',
+    ];
+
     private const PERCENT_INDICATORS = [
         'auxiliary',
-        'interactive_briefing',
-        'ca_individu',
-        'fcr_individu',
     ];
 
     public function __construct(private PaFormulaService $formulaService)
@@ -167,6 +171,7 @@ class PaEmailImportService
                 'source_sheet' => $agentData['source_sheet'] ?? null,
                 'saved_values_count' => $valuesCount,
                 'target_handling' => $targetOverride,
+                'auxiliary' => $agentData['values']['auxiliary'] ?? null,
                 'total_handling' => $agentData['values']['total_handling_email'] ?? null,
                 'read_time' => $agentData['values']['read_time_email'] ?? null,
                 'nilai_antara' => $paTable['totals']['nilai_antara'],
@@ -343,6 +348,7 @@ class PaEmailImportService
                     'source_sheet' => $agentData['source_sheet'] ?? null,
                     'saved_values_count' => $valuesSavedForUser,
                     'target_handling' => $targetOverride,
+                    'auxiliary' => $agentData['values']['auxiliary'] ?? null,
                     'total_handling' => $agentData['values']['total_handling_email'] ?? null,
                     'read_time' => $agentData['values']['read_time_email'] ?? null,
                     'nilai_antara' => $paTable['totals']['nilai_antara'],
@@ -504,14 +510,8 @@ class PaEmailImportService
                 }
             }
 
-            // Skip indikator otomatis dari Labul
-            if (in_array($code, ['kehadiran', 'ketepatan_hadir'], true)) {
-                continue;
-            }
-
-            if ($code === 'pembinaan') {
-                $val = $this->toNumeric($rawRealisasi);
-                $values[$code] = ($val !== null && $val > 0) ? $val : null;
+            // Hanya impor 3 indikator utama layanan Email: Auxiliary, Total Handling Email, Read-Time
+            if (!in_array($code, self::ALLOWED_EMAIL_CODES, true)) {
                 continue;
             }
 
@@ -587,7 +587,7 @@ class PaEmailImportService
                 continue;
             }
             $code = $this->mapIndicatorLabel($h5);
-            if ($code !== null && !in_array($code, ['kehadiran', 'ketepatan_hadir'], true)) {
+            if ($code !== null && in_array($code, self::ALLOWED_EMAIL_CODES, true)) {
                 $colMap[$code] = $colLetter;
             }
         }

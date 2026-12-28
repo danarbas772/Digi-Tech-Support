@@ -114,15 +114,9 @@ class ReportPaController extends Controller
         ) {
             if ($slotKey === 'email' && count($matchedUserIds) > 0) {
                 $emailCodes = [
-                    'kepatuhan',
                     'auxiliary',
-                    'pembinaan',
-                    'interactive_briefing',
                     'total_handling_email',
                     'read_time_email',
-                    'ca_individu',
-                    'fcr_individu',
-                    'pencapaian_kuis',
                 ];
 
                 $deletedValuesCount = ReportPaValue::query()
