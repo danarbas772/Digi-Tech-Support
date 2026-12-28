@@ -58,6 +58,8 @@ const activeTab = ref('upload'); // 'upload' | 'history'
 const historySearch = ref('');
 const historySlotFilter = ref('all');
 const historyDetailModal = ref({ open: false, row: null });
+const deleteModal = ref({ open: false, row: null, loading: false, error: '' });
+const historyNotice = ref({ text: '', type: '' });
 const draggingKey = ref('');
 const noticeMap = ref({});
 const statusMap = ref({});
@@ -105,6 +107,38 @@ function openHistoryDetail(row) {
 
 function closeHistoryDetail() {
   historyDetailModal.value = { open: false, row: null };
+}
+
+function promptDeleteHistory(row) {
+  if (!row?.can_delete) return;
+  deleteModal.value = { open: true, row, loading: false, error: '' };
+}
+
+function closeDeleteModal() {
+  if (deleteModal.value.loading) return;
+  deleteModal.value = { open: false, row: null, loading: false, error: '' };
+}
+
+async function confirmDeleteHistory() {
+  const row = deleteModal.value.row;
+  if (!row?.id || deleteModal.value.loading) return;
+
+  deleteModal.value = { ...deleteModal.value, loading: true, error: '' };
+  try {
+    const res = await api.delete(`/report-pa/uploads/${row.id}`);
+    historyNotice.value = {
+      text: res.data?.message || `Riwayat upload "${row.original_filename}" berhasil dihapus.`,
+      type: 'success',
+    };
+    deleteModal.value = { open: false, row: null, loading: false, error: '' };
+    await fetchHistory();
+  } catch (err) {
+    deleteModal.value = {
+      ...deleteModal.value,
+      loading: false,
+      error: err?.response?.data?.message || 'Gagal menghapus riwayat upload.',
+    };
+  }
 }
 
 function formatDateTime(iso) {
@@ -414,21 +448,45 @@ async function confirmUpload() {
           <h4>🕘 Riwayat &amp; Log Upload Data Tarikan ({{ filteredHistoryRows.length }})</h4>
           <p>Periode <strong>{{ selectedPeriodLabel }}</strong></p>
         </div>
-        <div class="ulp-filter-bar">
+      </div>
+
+      <div class="history-toolbar-grid">
+        <div class="history-field">
+          <label for="hist-search" class="history-field-label">CARI FILE / LAYANAN / PENGUNGGAH</label>
           <input
+            id="hist-search"
             v-model="historySearch"
-            type="text"
-            placeholder="Cari nama file, layanan, pengunggah..."
-            class="ulp-search-sm"
+            type="search"
+            placeholder="Ketik nama file, layanan, atau pengunggah..."
+            class="history-field-control"
           />
-          <select v-model="historySlotFilter" class="ulp-input-sm">
+        </div>
+
+        <div class="history-field">
+          <label for="hist-slot" class="history-field-label">LAYANAN</label>
+          <select id="hist-slot" v-model="historySlotFilter" class="history-field-control">
             <option value="all">Semua Layanan</option>
             <option v-for="s in UPLOAD_SLOTS" :key="s.key" :value="s.key">{{ s.label }}</option>
           </select>
-          <button type="button" class="ulp-btn-sm" :disabled="loadingHistory" @click="fetchHistory">
-            ↻ Refresh
+        </div>
+
+        <div class="history-field">
+          <button type="button" class="btn-hist-search" :disabled="loadingHistory" @click="fetchHistory">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="23 4 23 10 17 10"></polyline>
+              <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+            </svg>
+            <span>{{ loadingHistory ? 'Memuat...' : 'Refresh' }}</span>
           </button>
         </div>
+      </div>
+
+      <div
+        v-if="historyNotice.text"
+        class="slot-notice"
+        :class="historyNotice.type === 'success' ? 'is-success' : 'is-error'"
+      >
+        {{ historyNotice.text }}
       </div>
 
       <div v-if="loadingHistory && historyRows.length === 0" class="ulp-loading">
@@ -476,6 +534,14 @@ async function confirmUpload() {
                 <div class="ua-actions">
                   <button type="button" class="ulp-btn-sm is-primary" @click="openHistoryDetail(row)">
                     👁️ Detail
+                  </button>
+                  <button
+                    v-if="row.can_delete"
+                    type="button"
+                    class="ulp-btn-sm is-danger"
+                    @click="promptDeleteHistory(row)"
+                  >
+                    🗑️ Hapus
                   </button>
                 </div>
               </td>
@@ -568,10 +634,50 @@ async function confirmUpload() {
       </div>
     </div>
 
+    <!-- Popup Konfirmasi Hapus Riwayat Upload -->
+    <div v-if="deleteModal.open" class="pa-modal-backdrop" @click.self="closeDeleteModal">
+      <div class="pa-modal-card pa-modal-confirm" role="dialog" aria-modal="true" aria-label="Konfirmasi Hapus Riwayat Upload">
+        <div class="pa-modal-head">
+          <div>
+            <h4>Konfirmasi Hapus File Upload</h4>
+            <p>Tindakan ini akan menghapus riwayat upload beserta data PA yang terkait di Report All PA.</p>
+          </div>
+          <button type="button" class="pa-modal-close" :disabled="deleteModal.loading" @click="closeDeleteModal">&times;</button>
+        </div>
+        <div class="pa-modal-body">
+          <div class="confirm-text">
+            Apakah Anda yakin ingin menghapus riwayat upload
+            <strong>{{ deleteModal.row?.original_filename }}</strong>
+            ({{ slotLabelByKey(deleteModal.row?.slot_key) }} &bull; {{ selectedPeriodLabel }})?
+          </div>
+          <div v-if="deleteModal.error" class="slot-notice is-error">
+            {{ deleteModal.error }}
+          </div>
+        </div>
+        <div class="pa-modal-footer">
+          <div class="pa-modal-actions">
+            <button type="button" class="btn-outline" :disabled="deleteModal.loading" @click="closeDeleteModal">
+              Batal
+            </button>
+            <button type="button" class="btn-danger-solid" :disabled="deleteModal.loading" @click="confirmDeleteHistory">
+              {{ deleteModal.loading ? 'Menghapus...' : 'Ya, Hapus' }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- Popup Konfirmasi Preview Tabel Upload -->
     <div v-if="previewModal.open" class="pa-modal-backdrop" @click.self="closePreviewModal">
       <div class="pa-modal-card" role="dialog" aria-modal="true" aria-label="Konfirmasi Data Upload PA">
         <div class="pa-modal-body">
+          <div
+            v-if="previewModal.data?.has_duplicates"
+            class="slot-notice is-error"
+          >
+            terdapat nilai yang sama pada agent dibulan ini, hapus data sebelumnya
+          </div>
+
           <div
             v-if="previewModal.data?.summary?.matched_users?.length"
             class="preview-table-wrap"
@@ -590,9 +696,16 @@ async function confirmUpload() {
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="(u, idx) in previewModal.data.summary.matched_users" :key="u.user_id">
+                <tr
+                  v-for="(u, idx) in previewModal.data.summary.matched_users"
+                  :key="u.user_id"
+                  :class="{ 'is-duplicate-row': u.is_duplicate }"
+                >
                   <td class="col-no">{{ idx + 1 }}</td>
-                  <td class="col-agent"><strong>{{ u.name }}</strong></td>
+                  <td class="col-agent">
+                    <strong>{{ u.name }}</strong>
+                    <span v-if="u.is_duplicate" class="dup-badge">Nilai sama</span>
+                  </td>
                   <td><span class="sheet-badge">{{ u.source_sheet || '-' }}</span></td>
                   <td class="num">{{ u.target_handling ?? '-' }}</td>
                   <td class="num">{{ u.total_handling ?? '-' }}</td>
@@ -653,7 +766,7 @@ async function confirmUpload() {
             <button
               type="button"
               class="btn-primary"
-              :disabled="confirmingUpload || !previewModal.data?.summary?.matched_users?.length"
+              :disabled="confirmingUpload || !previewModal.data?.summary?.matched_users?.length || previewModal.data?.has_duplicates"
               @click="confirmUpload"
             >
               {{ confirmingUpload ? 'Mengunggah...' : 'Upload' }}
@@ -1175,6 +1288,29 @@ async function confirmUpload() {
   border-bottom: none;
 }
 
+.preview-table tbody tr.is-duplicate-row td {
+  background: #fee2e2 !important;
+  color: #991b1b;
+  border-bottom-color: #fecaca;
+}
+
+.preview-table tbody tr.is-duplicate-row:hover td {
+  background: #fecaca !important;
+}
+
+.dup-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 8px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #dc2626;
+  color: #ffffff;
+  font-size: 0.66rem;
+  font-weight: 700;
+  vertical-align: middle;
+}
+
 .col-no {
   width: 48px;
   text-align: center !important;
@@ -1490,6 +1626,127 @@ async function confirmUpload() {
   border-color: #bfdbfe;
   background: #eff6ff;
   color: #1d4ed8;
+}
+
+.ulp-btn-sm.is-danger {
+  border-color: #fecaca;
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.ulp-btn-sm.is-danger:hover {
+  background: #fee2e2;
+}
+
+/* Search Toolbar ala Setting PA */
+.history-toolbar-grid {
+  display: grid;
+  grid-template-columns: minmax(220px, 1.8fr) minmax(180px, 1fr) auto;
+  gap: 14px;
+  align-items: end;
+  padding: 14px 16px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+}
+
+.history-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.history-field-label {
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: #475569;
+}
+
+.history-field-control {
+  height: 40px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border: 1px solid #cbd5e1;
+  border-radius: 9px;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 0.85rem;
+  font-weight: 600;
+  outline: none;
+}
+
+.history-field-control:focus {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.btn-hist-search {
+  height: 40px;
+  padding: 0 18px;
+  border: none;
+  border-radius: 9px;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 0.84rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  width: auto !important;
+}
+
+.btn-hist-search:hover:not(:disabled) {
+  background: #1d4ed8;
+}
+
+.btn-hist-search:disabled {
+  opacity: 0.7;
+  cursor: not-allowed;
+}
+
+.pa-modal-confirm {
+  max-width: 500px;
+}
+
+.confirm-text {
+  font-size: 0.9rem;
+  color: #334155;
+  line-height: 1.5;
+}
+
+.btn-danger-solid {
+  height: 38px;
+  padding: 0 16px;
+  border: none;
+  border-radius: 8px;
+  background: #dc2626;
+  color: #ffffff;
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  width: auto !important;
+}
+
+.btn-danger-solid:hover:not(:disabled) {
+  background: #b91c1c;
+}
+
+.btn-danger-solid:disabled {
+  opacity: 0.7;
+  cursor: not-allowed;
+}
+
+@media (max-width: 780px) {
+  .history-toolbar-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .ulp-loading {

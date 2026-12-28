@@ -87,13 +87,26 @@ class PaEmailImportService
             }
 
             $valuesCount = 0;
-            $allValues = ReportPaValue::query()
+            $existingDbValues = ReportPaValue::query()
                 ->where('user_id', $user->id)
                 ->where('tahun', $tahun)
                 ->where('bulan', $bulan)
                 ->pluck('value_numeric', 'indicator_code')
-                ->map(fn ($v) => (float) $v)
+                ->map(fn ($v) => $v !== null ? (float) $v : null)
                 ->all();
+
+            $allValues = [];
+            foreach ($existingDbValues as $k => $v) {
+                if ($v !== null) {
+                    $allValues[$k] = $v;
+                }
+            }
+
+            $userLayanan = trim((string) ($user->jabatan ?? ''));
+            $isSameService = $this->formulaService->resolveTemplateKey($userLayanan) === 'email';
+            $matchingCodes = [];
+            $comparableCount = 0;
+            $matchedCountForUser = 0;
 
             foreach ($agentData['values'] as $code => $val) {
                 if ($code === 'pembinaan' && ($val === null || $val == 0.0)) {
@@ -103,10 +116,25 @@ class PaEmailImportService
                 if ($val === null) {
                     continue;
                 }
-                $allValues[$code] = (float) $val;
+                $numVal = (float) $val;
+                $allValues[$code] = $numVal;
                 $valuesCount++;
                 $totalValues++;
+
+                if ($isSameService && array_key_exists($code, $existingDbValues) && $existingDbValues[$code] !== null) {
+                    $comparableCount++;
+                    if (abs($existingDbValues[$code] - $numVal) < 0.0001) {
+                        $matchedCountForUser++;
+                        $matchingCodes[] = $code;
+                    }
+                }
             }
+
+            $hasCoreMatch = in_array('total_handling_email', $matchingCodes, true)
+                || in_array('read_time_email', $matchingCodes, true);
+            $isDuplicate = $isSameService && $comparableCount > 0 && (
+                $hasCoreMatch || $matchedCountForUser === $comparableCount
+            );
 
             $labul = CutiLabulEntry::query()
                 ->where('tahun', $tahun)
@@ -134,6 +162,7 @@ class PaEmailImportService
             $matchedUsers[] = [
                 'user_id' => $user->id,
                 'name' => $user->name,
+                'layanan' => $userLayanan !== '' ? $userLayanan : 'CSO EMAIL',
                 'excel_name' => $agentData['name'],
                 'source_sheet' => $agentData['source_sheet'] ?? null,
                 'saved_values_count' => $valuesCount,
@@ -142,8 +171,12 @@ class PaEmailImportService
                 'read_time' => $agentData['values']['read_time_email'] ?? null,
                 'nilai_antara' => $paTable['totals']['nilai_antara'],
                 'nilai_batas_bawah' => $paTable['totals']['nilai_batas_bawah'],
+                'is_duplicate' => $isDuplicate,
+                'duplicate_codes' => $isDuplicate ? $matchingCodes : [],
             ];
         }
+
+        $duplicateCount = count(array_filter($matchedUsers, fn ($u) => !empty($u['is_duplicate'])));
 
         return [
             'slot_key' => 'email',
@@ -154,6 +187,8 @@ class PaEmailImportService
             'total_rows' => count($parsedAgents),
             'matched_count' => count($matchedUsers),
             'unmatched_count' => count($unmatchedNames),
+            'duplicate_count' => $duplicateCount,
+            'has_duplicates' => $duplicateCount > 0,
             'saved_values_count' => $totalValues,
             'summary' => [
                 'source_sheets' => array_values(array_unique($sourceSheetsUsed)),

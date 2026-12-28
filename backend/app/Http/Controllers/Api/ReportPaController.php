@@ -23,18 +23,27 @@ class ReportPaController extends Controller
 
     /**
      * Riwayat upload data tarikan per periode (khusus Admin, SPV, DC, Management).
+     * - Role SPV dapat melihat semua riwayat upload dari akun/role manapun.
+     * - Akun selain SPV hanya dapat melihat riwayat upload miliknya sendiri.
      */
     public function uploads(Request $request): JsonResponse
     {
         $tahun = (int) $request->query('tahun', now()->year);
         $bulan = (int) $request->query('bulan', now()->month);
+        $user = $request->user();
+        $isSpv = $user && method_exists($user, 'hasRole') && $user->hasRole('SPV');
 
-        $rows = ReportPaUpload::query()
+        $query = ReportPaUpload::query()
             ->with('uploader:id,name')
             ->where('tahun', $tahun)
             ->where('bulan', $bulan)
-            ->orderByDesc('created_at')
-            ->get()
+            ->orderByDesc('created_at');
+
+        if (!$isSpv) {
+            $query->where('uploaded_by', $user?->id);
+        }
+
+        $rows = $query->get()
             ->map(fn (ReportPaUpload $u) => [
                 'id' => $u->id,
                 'slot_key' => $u->slot_key,
@@ -48,7 +57,9 @@ class ReportPaController extends Controller
                 'unmatched_count' => $u->unmatched_count,
                 'saved_values_count' => $u->saved_values_count,
                 'summary' => $u->summary_json,
+                'uploaded_by_id' => $u->uploaded_by,
                 'uploaded_by' => $u->uploader?->name ?? 'System',
+                'can_delete' => $user !== null && $u->uploaded_by !== null && (int) $u->uploaded_by === (int) $user->id,
                 'created_at' => $u->created_at?->toIso8601String(),
             ])
             ->values();
@@ -58,7 +69,91 @@ class ReportPaController extends Controller
                 'tahun' => $tahun,
                 'bulan' => $bulan,
             ],
+            'is_spv' => $isSpv,
             'data' => $rows,
+        ]);
+    }
+
+    /**
+     * Hapus riwayat upload data tarikan beserta nilai PA yang diimpor dari upload tersebut.
+     * Hanya akun pengunggah asli yang diizinkan menghapus (SPV tidak dapat menghapus milik akun lain).
+     */
+    public function deleteUpload(Request $request, ReportPaUpload $upload): JsonResponse
+    {
+        $user = $request->user();
+        if (!$user || $upload->uploaded_by === null || (int) $upload->uploaded_by !== (int) $user->id) {
+            return response()->json([
+                'message' => 'Hanya akun yang mengunggah dokumen ini yang dapat menghapus riwayat upload tersebut.',
+            ], 403);
+        }
+
+        $filename = $upload->original_filename;
+        $tahun = (int) $upload->tahun;
+        $bulan = (int) $upload->bulan;
+        $slotKey = (string) $upload->slot_key;
+        $summary = is_array($upload->summary_json) ? $upload->summary_json : [];
+        $matchedUserIds = collect($summary['matched_users'] ?? [])
+            ->pluck('user_id')
+            ->filter()
+            ->map(fn ($id) => (int) $id)
+            ->unique()
+            ->values()
+            ->all();
+
+        $deletedValuesCount = 0;
+        $deletedTargetsCount = 0;
+
+        \Illuminate\Support\Facades\DB::transaction(function () use (
+            $upload,
+            $slotKey,
+            $tahun,
+            $bulan,
+            $matchedUserIds,
+            &$deletedValuesCount,
+            &$deletedTargetsCount
+        ) {
+            if ($slotKey === 'email' && count($matchedUserIds) > 0) {
+                $emailCodes = [
+                    'kepatuhan',
+                    'auxiliary',
+                    'pembinaan',
+                    'interactive_briefing',
+                    'total_handling_email',
+                    'read_time_email',
+                    'ca_individu',
+                    'fcr_individu',
+                    'pencapaian_kuis',
+                ];
+
+                $deletedValuesCount = ReportPaValue::query()
+                    ->whereIn('user_id', $matchedUserIds)
+                    ->where('tahun', $tahun)
+                    ->where('bulan', $bulan)
+                    ->whereIn('indicator_code', $emailCodes)
+                    ->delete();
+
+                $deletedTargetsCount = ReportPaUserTarget::query()
+                    ->whereIn('user_id', $matchedUserIds)
+                    ->where('tahun', $tahun)
+                    ->where('bulan', $bulan)
+                    ->where('indicator_code', 'total_handling_email')
+                    ->delete();
+            }
+
+            $upload->delete();
+        });
+
+        $msg = "Riwayat upload \"{$filename}\" berhasil dihapus";
+        if ($deletedValuesCount > 0) {
+            $msg .= " beserta {$deletedValuesCount} nilai PA pada Report All PA.";
+        } else {
+            $msg .= '.';
+        }
+
+        return response()->json([
+            'message' => $msg,
+            'deleted_values_count' => $deletedValuesCount,
+            'deleted_targets_count' => $deletedTargetsCount,
         ]);
     }
 
@@ -99,8 +194,12 @@ class ReportPaController extends Controller
             ], 422);
         }
 
+        $msg = !empty($preview['has_duplicates'])
+            ? 'terdapat nilai yang sama pada agent dibulan ini, hapus data sebelumnya'
+            : "Ditemukan {$preview['matched_count']} agent ({$preview['saved_values_count']} nilai indikator) siap diunggah.";
+
         return response()->json([
-            'message' => "Ditemukan {$preview['matched_count']} agent ({$preview['saved_values_count']} nilai indikator) siap diunggah.",
+            'message' => $msg,
             'preview' => $preview,
         ]);
     }
@@ -130,6 +229,21 @@ class ReportPaController extends Controller
         }
 
         try {
+            $previewCheck = $emailImporter->preview(
+                $file->getRealPath(),
+                $file->getClientOriginalName(),
+                (int) $file->getSize(),
+                $tahun,
+                $bulan
+            );
+
+            if (!empty($previewCheck['has_duplicates'])) {
+                return response()->json([
+                    'message' => 'terdapat nilai yang sama pada agent dibulan ini, hapus data sebelumnya',
+                    'preview' => $previewCheck,
+                ], 409);
+            }
+
             $result = $emailImporter->import(
                 $file->getRealPath(),
                 $file->getClientOriginalName(),
@@ -170,7 +284,9 @@ class ReportPaController extends Controller
                 'unmatched_count' => $upload->unmatched_count,
                 'saved_values_count' => $upload->saved_values_count,
                 'summary' => $summary,
+                'uploaded_by_id' => $actorId,
                 'uploaded_by' => $request->user()?->name ?? 'System',
+                'can_delete' => $actorId !== null,
                 'created_at' => $upload->created_at?->toIso8601String(),
             ],
         ]);
