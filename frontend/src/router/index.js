@@ -21,6 +21,7 @@ import AgentShortcutsPage from '../pages/AgentShortcutsPage.vue';
 import ReportPaPage from '../pages/ReportPaPage.vue';
 import ReportAllPaPage from '../pages/ReportAllPaPage.vue';
 import ReportPaUploadPage from '../pages/ReportPaUploadPage.vue';
+import ReportPaPastePage from '../pages/ReportPaPastePage.vue';
 import ReportPaSettingsPage from '../pages/ReportPaSettingsPage.vue';
 
 const routes = [
@@ -36,6 +37,7 @@ const routes = [
   { path: '/report-pa', name: 'report-pa', component: ReportPaPage, meta: { roles: ['Admin', 'SPV', 'DC', 'Management', 'TS', 'Agent', 'Non-CSO'] } },
   { path: '/report-pa/all', name: 'report-all-pa', component: ReportAllPaPage, meta: { roles: ['Admin', 'SPV', 'DC', 'Management'] } },
   { path: '/report-pa/upload', name: 'report-pa-upload', component: ReportPaUploadPage, meta: { roles: ['Admin', 'SPV', 'DC', 'Management'] } },
+  { path: '/report-pa/alternative', name: 'report-pa-alternative', component: ReportPaPastePage, meta: { roles: ['Admin', 'SPV', 'DC', 'Management'] } },
   { path: '/report-pa/settings', name: 'report-pa-settings', component: ReportPaSettingsPage, meta: { roles: ['Admin', 'SPV', 'DC', 'Management'] } },
   { path: '/agent/laporan/:id', name: 'agent-laporan-detail', component: AgentLaporanDetailPage, meta: { roles: ['Agent'] } },
   { path: '/gangguan', name: 'gangguan-list', component: GangguanListPage, meta: { roles: ['Admin', 'SPV', 'TS', 'DC'] } },

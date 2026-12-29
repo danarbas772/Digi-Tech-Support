@@ -10,6 +10,7 @@ use App\Models\ReportPaUpload;
 use App\Models\ReportPaUserTarget;
 use App\Models\ReportPaValue;
 use App\Models\User;
+use App\Services\PaDigiliveImportService;
 use App\Services\PaEmailImportService;
 use App\Services\PaFormulaService;
 use Illuminate\Http\JsonResponse;
@@ -132,6 +133,18 @@ class ReportPaController extends Controller
                     ->where('bulan', $bulan)
                     ->where('indicator_code', 'total_handling_email')
                     ->delete();
+            } elseif ($slotKey === 'digilive' && count($matchedUserIds) > 0) {
+                $digiliveCodes = [
+                    'art_chat',
+                    'total_handling_chat',
+                ];
+
+                $deletedValuesCount = ReportPaValue::query()
+                    ->whereIn('user_id', $matchedUserIds)
+                    ->where('tahun', $tahun)
+                    ->where('bulan', $bulan)
+                    ->whereIn('indicator_code', $digiliveCodes)
+                    ->delete();
             }
 
             $upload->delete();
@@ -154,8 +167,11 @@ class ReportPaController extends Controller
     /**
      * Preview (dry-run) file data tarikan Excel/CSV sebelum disimpan ke database.
      */
-    public function previewUpload(Request $request, PaEmailImportService $emailImporter): JsonResponse
-    {
+    public function previewUpload(
+        Request $request,
+        PaEmailImportService $emailImporter,
+        PaDigiliveImportService $digiliveImporter
+    ): JsonResponse {
         $validated = $request->validate([
             'slot_key' => ['required', 'string', 'in:inbound,outbound,back_office,email,digilive,qa,kepatuhan'],
             'tahun' => ['required', 'integer', 'min:2020', 'max:2100'],
@@ -168,14 +184,20 @@ class ReportPaController extends Controller
         $bulan = (int) $validated['bulan'];
         $file = $request->file('file');
 
-        if ($slotKey !== 'email') {
+        $importer = match ($slotKey) {
+            'email' => $emailImporter,
+            'digilive' => $digiliveImporter,
+            default => null,
+        };
+
+        if (!$importer) {
             return response()->json([
-                'message' => "Parser upload untuk layanan \"{$slotKey}\" belum dihubungkan. Saat ini yang aktif: Email.",
+                'message' => "Parser upload untuk layanan \"{$slotKey}\" belum dihubungkan. Saat ini yang aktif: Email, Digilive Chat.",
             ], 422);
         }
 
         try {
-            $preview = $emailImporter->preview(
+            $preview = $importer->preview(
                 $file->getRealPath(),
                 $file->getClientOriginalName(),
                 (int) $file->getSize(),
@@ -184,7 +206,7 @@ class ReportPaController extends Controller
             );
         } catch (\Throwable $e) {
             return response()->json([
-                'message' => 'Gagal membaca file PA Email: ' . $e->getMessage(),
+                'message' => 'Gagal membaca file: ' . $e->getMessage(),
             ], 422);
         }
 
@@ -204,8 +226,11 @@ class ReportPaController extends Controller
     /**
      * Upload & parse file data tarikan Excel/CSV ke Report PA (khusus Admin, SPV, DC, Management).
      */
-    public function upload(Request $request, PaEmailImportService $emailImporter): JsonResponse
-    {
+    public function upload(
+        Request $request,
+        PaEmailImportService $emailImporter,
+        PaDigiliveImportService $digiliveImporter
+    ): JsonResponse {
         $validated = $request->validate([
             'slot_key' => ['required', 'string', 'in:inbound,outbound,back_office,email,digilive,qa,kepatuhan'],
             'tahun' => ['required', 'integer', 'min:2020', 'max:2100'],
@@ -219,14 +244,20 @@ class ReportPaController extends Controller
         $file = $request->file('file');
         $actorId = $request->user()?->id;
 
-        if ($slotKey !== 'email') {
+        $importer = match ($slotKey) {
+            'email' => $emailImporter,
+            'digilive' => $digiliveImporter,
+            default => null,
+        };
+
+        if (!$importer) {
             return response()->json([
-                'message' => "Parser upload untuk layanan \"{$slotKey}\" belum dihubungkan. Saat ini yang aktif: Email.",
+                'message' => "Parser upload untuk layanan \"{$slotKey}\" belum dihubungkan. Saat ini yang aktif: Email, Digilive Chat.",
             ], 422);
         }
 
         try {
-            $previewCheck = $emailImporter->preview(
+            $previewCheck = $importer->preview(
                 $file->getRealPath(),
                 $file->getClientOriginalName(),
                 (int) $file->getSize(),
@@ -248,7 +279,7 @@ class ReportPaController extends Controller
                 ], 409);
             }
 
-            $result = $emailImporter->import(
+            $result = $importer->import(
                 $file->getRealPath(),
                 $file->getClientOriginalName(),
                 (int) $file->getSize(),
@@ -258,7 +289,7 @@ class ReportPaController extends Controller
             );
         } catch (\Throwable $e) {
             return response()->json([
-                'message' => 'Gagal memproses file PA Email: ' . $e->getMessage(),
+                'message' => 'Gagal memproses file: ' . $e->getMessage(),
             ], 422);
         }
 

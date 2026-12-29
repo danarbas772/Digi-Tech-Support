@@ -576,10 +576,16 @@ async function confirmUpload() {
                   <th class="col-no">No</th>
                   <th>Agent (Akun)</th>
                   <th>Sheet Sumber</th>
-                  <th class="num">Auxiliary</th>
-                  <th class="num">Target Handling</th>
-                  <th class="num">Handling</th>
-                  <th class="num">Read-Time</th>
+                  <template v-if="historyDetailModal.row?.slot_key === 'digilive'">
+                    <th class="num">Ticket (Handling)</th>
+                    <th class="num">ART (detik)</th>
+                  </template>
+                  <template v-else>
+                    <th class="num">Auxiliary</th>
+                    <th class="num">Target Handling</th>
+                    <th class="num">Handling</th>
+                    <th class="num">Read-Time</th>
+                  </template>
                   <th class="num">Nilai Antara</th>
                   <th class="num">Batas Bawah</th>
                 </tr>
@@ -589,10 +595,16 @@ async function confirmUpload() {
                   <td class="col-no">{{ idx + 1 }}</td>
                   <td class="col-agent"><strong>{{ u.name }}</strong></td>
                   <td><span class="sheet-badge">{{ u.source_sheet || '-' }}</span></td>
-                  <td class="num">{{ u.auxiliary !== null && u.auxiliary !== undefined ? `${u.auxiliary}%` : '-' }}</td>
-                  <td class="num">{{ u.target_handling ?? '-' }}</td>
-                  <td class="num">{{ u.total_handling ?? '-' }}</td>
-                  <td class="num">{{ u.read_time ?? '-' }}</td>
+                  <template v-if="historyDetailModal.row?.slot_key === 'digilive'">
+                    <td class="num">{{ u.total_handling ?? '-' }}</td>
+                    <td class="num">{{ u.art_chat ?? '-' }}</td>
+                  </template>
+                  <template v-else>
+                    <td class="num">{{ u.auxiliary !== null && u.auxiliary !== undefined ? `${u.auxiliary}%` : '-' }}</td>
+                    <td class="num">{{ u.target_handling ?? '-' }}</td>
+                    <td class="num">{{ u.total_handling ?? '-' }}</td>
+                    <td class="num">{{ u.read_time ?? '-' }}</td>
+                  </template>
                   <td class="num">
                     <span v-if="u.nilai_antara !== null" class="score-pill score-antara">
                       {{ Number(u.nilai_antara).toFixed(2) }}%
@@ -696,10 +708,16 @@ async function confirmUpload() {
                   <th class="col-no">No</th>
                   <th>Agent (Akun)</th>
                   <th>Sheet Sumber</th>
-                  <th class="num">Auxiliary</th>
-                  <th class="num">Target Handling</th>
-                  <th class="num">Handling</th>
-                  <th class="num">Read-Time</th>
+                  <template v-if="previewModal.slot?.key === 'digilive'">
+                    <th class="num">Ticket (Handling)</th>
+                    <th class="num">ART (detik)</th>
+                  </template>
+                  <template v-else>
+                    <th class="num">Auxiliary</th>
+                    <th class="num">Target Handling</th>
+                    <th class="num">Handling</th>
+                    <th class="num">Read-Time</th>
+                  </template>
                   <th class="num">Nilai Antara</th>
                   <th class="num">Batas Bawah</th>
                 </tr>
@@ -723,10 +741,16 @@ async function confirmUpload() {
                     <span v-else-if="u.is_duplicate" class="dup-badge">Nilai sama</span>
                   </td>
                   <td><span class="sheet-badge">{{ u.source_sheet || '-' }}</span></td>
-                  <td class="num">{{ u.auxiliary !== null && u.auxiliary !== undefined ? `${u.auxiliary}%` : '-' }}</td>
-                  <td class="num">{{ u.target_handling ?? '-' }}</td>
-                  <td class="num">{{ u.total_handling ?? '-' }}</td>
-                  <td class="num">{{ u.read_time ?? '-' }}</td>
+                  <template v-if="previewModal.slot?.key === 'digilive'">
+                    <td class="num">{{ u.total_handling ?? '-' }}</td>
+                    <td class="num">{{ u.art_chat ?? '-' }}</td>
+                  </template>
+                  <template v-else>
+                    <td class="num">{{ u.auxiliary !== null && u.auxiliary !== undefined ? `${u.auxiliary}%` : '-' }}</td>
+                    <td class="num">{{ u.target_handling ?? '-' }}</td>
+                    <td class="num">{{ u.total_handling ?? '-' }}</td>
+                    <td class="num">{{ u.read_time ?? '-' }}</td>
+                  </template>
                   <td class="num">
                     <span v-if="u.nilai_antara !== null" class="score-pill score-antara">
                       {{ Number(u.nilai_antara).toFixed(2) }}%
