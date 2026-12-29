@@ -34,11 +34,18 @@ class ReportPaController extends Controller
         $user = $request->user();
         $isSpv = $user && method_exists($user, 'hasRole') && $user->hasRole('SPV');
 
+        $source = (string) $request->query('source', 'file');
         $query = ReportPaUpload::query()
             ->with('uploader:id,name')
             ->where('tahun', $tahun)
             ->where('bulan', $bulan)
             ->orderByDesc('created_at');
+
+        if ($source === 'paste') {
+            $query->where('slot_key', 'like', 'paste_%');
+        } elseif ($source === 'file') {
+            $query->where('slot_key', 'not like', 'paste_%');
+        }
 
         if (!$isSpv) {
             $query->where('uploaded_by', $user?->id);
@@ -145,6 +152,27 @@ class ReportPaController extends Controller
                     ->where('bulan', $bulan)
                     ->whereIn('indicator_code', $digiliveCodes)
                     ->delete();
+            } elseif (str_starts_with($slotKey, 'paste_')) {
+                $lockedCodes = ['kehadiran', 'ketepatan_hadir'];
+                foreach (($summary['matched_users'] ?? []) as $mu) {
+                    $uid = isset($mu['user_id']) ? (int) $mu['user_id'] : 0;
+                    if ($uid <= 0) {
+                        continue;
+                    }
+                    $codes = array_values(array_filter(
+                        is_array($mu['saved_codes'] ?? null) ? $mu['saved_codes'] : [],
+                        fn ($c) => is_string($c) && !in_array($c, $lockedCodes, true)
+                    ));
+                    $q = ReportPaValue::query()
+                        ->where('user_id', $uid)
+                        ->where('tahun', $tahun)
+                        ->where('bulan', $bulan)
+                        ->whereNotIn('indicator_code', $lockedCodes);
+                    if (count($codes) > 0) {
+                        $q->whereIn('indicator_code', $codes);
+                    }
+                    $deletedValuesCount += $q->delete();
+                }
             }
 
             $upload->delete();
@@ -325,6 +353,458 @@ class ReportPaController extends Controller
                 'created_at' => $upload->created_at?->toIso8601String(),
             ],
         ]);
+    }
+
+    /**
+     * Ambil daftar agent di bawah Team Leader (& opsional Layanan) beserta nilai PA saat ini
+     * untuk kebutuhan tab Edit PA pada halaman Setting PA.
+     */
+    public function teamValues(Request $request): JsonResponse
+    {
+        $tahun = (int) $request->query('tahun', now()->year);
+        $bulan = (int) $request->query('bulan', now()->month);
+        $teamLeader = trim((string) $request->query('team_leader', ''));
+        $layananFilter = trim((string) $request->query('layanan', ''));
+
+        if ($teamLeader === '') {
+            return response()->json([
+                'period' => ['tahun' => $tahun, 'bulan' => $bulan],
+                'template_key' => null,
+                'indicators' => [],
+                'agents' => [],
+            ]);
+        }
+
+        $kuotaMap = CutiKuota::query()
+            ->where('tahun', $tahun)
+            ->get()
+            ->keyBy('user_id');
+
+        $labulEntries = CutiLabulEntry::query()
+            ->where('tahun', $tahun)
+            ->where('bulan', $bulan)
+            ->get();
+        $labulByUserId = $labulEntries->whereNotNull('user_id')->groupBy('user_id');
+        $labulByNormName = $labulEntries->groupBy(fn ($e) => $this->normalizeName($e->norm_nama ?: $e->nama));
+
+        $users = User::query()
+            ->orderBy('name')
+            ->get();
+
+        $matchedUsers = [];
+        $templateKey = null;
+
+        foreach ($users as $user) {
+            $emailLower = strtolower(trim((string) $user->email));
+            if (str_ends_with($emailLower, '@example.com') || $emailLower === 'agent@ts.internal') {
+                continue;
+            }
+            $kuota = $kuotaMap->get($user->id);
+            if ($user->isResignedForPeriod($tahun, $bulan) || ($kuota && $kuota->isResignedForPeriod($tahun, $bulan))) {
+                continue;
+            }
+
+            $userTl = trim((string) ($user->team_leader ?: ($kuota?->team_leader ?? '')));
+            if (strcasecmp($userTl, $teamLeader) !== 0) {
+                continue;
+            }
+
+            $userLayanan = $this->resolveUserLayanan($user, $kuota, null);
+            if ($userLayanan === '') {
+                continue;
+            }
+            if ($layananFilter !== '' && strcasecmp($userLayanan, $layananFilter) !== 0) {
+                continue;
+            }
+
+            if ($templateKey === null) {
+                $templateKey = $this->formulaService->resolveTemplateKey($userLayanan);
+            }
+
+            $matchedUsers[] = [
+                'user' => $user,
+                'layanan' => $userLayanan,
+                'team_leader' => $userTl,
+                'kuota' => $kuota,
+            ];
+        }
+
+        $resolvedKey = $templateKey ?: 'digilive';
+        $catalog = $this->formulaService->getTemplateCatalog();
+        $template = $catalog[$resolvedKey] ?? $catalog['digilive'];
+
+        $indicators = [];
+        foreach ($template['sections'] as $section) {
+            foreach ($section['items'] as $item) {
+                if (in_array($item['code'], ['kehadiran', 'ketepatan_hadir'], true)) {
+                    continue;
+                }
+                $indicators[] = [
+                    'code' => $item['code'],
+                    'label' => $item['indikator'],
+                    'satuan' => $item['satuan'],
+                    'polaritas' => $item['polaritas'],
+                    'target' => (float) $item['target'],
+                    'bobot' => (float) $item['bobot'],
+                ];
+            }
+        }
+
+        $userIds = array_map(fn ($m) => $m['user']->id, $matchedUsers);
+        $paValuesByUser = ReportPaValue::query()
+            ->whereIn('user_id', $userIds)
+            ->where('tahun', $tahun)
+            ->where('bulan', $bulan)
+            ->get()
+            ->groupBy('user_id');
+
+        $agents = [];
+        foreach ($matchedUsers as $m) {
+            $u = $m['user'];
+            $normName = $this->normalizeName($u->name);
+            $candidateLabuls = $labulByUserId->get($u->id) ?? $labulByNormName->get($normName) ?? collect();
+            $labul = $this->pickBestLabulEntry($candidateLabuls, $m['layanan']);
+
+            $values = [];
+            foreach ($indicators as $ind) {
+                $values[$ind['code']] = null;
+            }
+            if ($uVals = $paValuesByUser->get($u->id)) {
+                foreach ($uVals as $pv) {
+                    if (array_key_exists($pv->indicator_code, $values)) {
+                        $values[$pv->indicator_code] = $pv->value_numeric !== null ? (float) $pv->value_numeric : null;
+                    }
+                }
+            }
+
+            $agents[] = [
+                'user_id' => $u->id,
+                'name' => $u->name,
+                'email' => $u->email,
+                'layanan' => $m['layanan'],
+                'team_leader' => $m['team_leader'],
+                'kehadiran_pct' => $labul ? (float) $labul->kehadiran_pct : null,
+                'ketepatan_hadir_pct' => $labul ? (float) $labul->ketepatan_hadir_pct : null,
+                'values' => $values,
+            ];
+        }
+
+        return response()->json([
+            'period' => ['tahun' => $tahun, 'bulan' => $bulan],
+            'template_key' => $resolvedKey,
+            'template_label' => $template['label'],
+            'indicators' => $indicators,
+            'agents' => $agents,
+        ]);
+    }
+
+    /**
+     * Simpan massal nilai PA dari Upload Alternatif (Copy-Paste) maupun tab Edit PA (Setting PA).
+     * Indikator 'kehadiran' dan 'ketepatan_hadir' selalu dikunci (otomatis dari Labul).
+     */
+    public function savePasteValues(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'tahun' => ['required', 'integer', 'min:2020', 'max:2100'],
+            'bulan' => ['required', 'integer', 'min:1', 'max:12'],
+            'rows' => ['required', 'array', 'min:1'],
+            'rows.*.user_id' => ['required', 'integer', 'exists:users,id'],
+            'rows.*.values' => ['required', 'array'],
+            'clear_empty' => ['nullable', 'boolean'],
+            'reject_existing' => ['nullable', 'boolean'],
+            'record_history' => ['nullable', 'boolean'],
+            'team_leader' => ['nullable', 'string', 'max:160'],
+            'layanan' => ['nullable', 'string', 'max:160'],
+            'template_key' => ['nullable', 'string', 'max:32'],
+        ]);
+
+        $tahun = (int) $validated['tahun'];
+        $bulan = (int) $validated['bulan'];
+        $clearEmpty = (bool) ($validated['clear_empty'] ?? false);
+        $rejectExisting = (bool) ($validated['reject_existing'] ?? false);
+        $recordHistory = (bool) ($validated['record_history'] ?? false);
+        $historyTl = trim((string) ($validated['team_leader'] ?? ''));
+        $historyLayanan = trim((string) ($validated['layanan'] ?? ''));
+        $historyTplKey = trim((string) ($validated['template_key'] ?? ''));
+        $actorId = $request->user()?->id;
+        $lockedCodes = ['kehadiran', 'ketepatan_hadir'];
+
+        $catalog = $this->formulaService->getTemplateCatalog();
+        $userIds = array_unique(array_map(fn ($r) => (int) $r['user_id'], $validated['rows']));
+
+        if ($rejectExisting && count($userIds) > 0) {
+            $existingUserIds = ReportPaValue::query()
+                ->whereIn('user_id', $userIds)
+                ->where('tahun', $tahun)
+                ->where('bulan', $bulan)
+                ->whereNotIn('indicator_code', $lockedCodes)
+                ->whereNotNull('value_numeric')
+                ->pluck('user_id')
+                ->unique()
+                ->values()
+                ->all();
+
+            if (count($existingUserIds) > 0) {
+                return response()->json([
+                    'message' => 'data agent sudah terdapat nilai, edit PA pada menu setting PA',
+                    'existing_user_ids' => $existingUserIds,
+                ], 409);
+            }
+        }
+        $usersMap = User::query()->whereIn('id', $userIds)->get()->keyBy('id');
+        $kuotaMap = CutiKuota::query()
+            ->whereIn('user_id', $userIds)
+            ->where('tahun', $tahun)
+            ->get()
+            ->keyBy('user_id');
+
+        $savedAgentsCount = 0;
+        $savedValuesCount = 0;
+        $deletedValuesCount = 0;
+        $historyMatchedUsers = [];
+        $resolvedHistoryTplKey = $historyTplKey;
+
+        \Illuminate\Support\Facades\DB::transaction(function () use (
+            $validated,
+            $usersMap,
+            $kuotaMap,
+            $catalog,
+            $lockedCodes,
+            $tahun,
+            $bulan,
+            $clearEmpty,
+            $recordHistory,
+            $actorId,
+            &$savedAgentsCount,
+            &$savedValuesCount,
+            &$deletedValuesCount,
+            &$historyMatchedUsers,
+            &$resolvedHistoryTplKey
+        ) {
+            foreach ($validated['rows'] as $row) {
+                $userId = (int) $row['user_id'];
+                $user = $usersMap->get($userId);
+                if (!$user) {
+                    continue;
+                }
+
+                $kuota = $kuotaMap->get($userId);
+                $userLayanan = $this->resolveUserLayanan($user, $kuota, null);
+                $tplKey = $this->formulaService->resolveTemplateKey($userLayanan);
+                if ($resolvedHistoryTplKey === '') {
+                    $resolvedHistoryTplKey = $tplKey;
+                }
+                $template = $catalog[$tplKey] ?? $catalog['digilive'];
+
+                $allowedCodes = [];
+                foreach ($template['sections'] as $section) {
+                    foreach ($section['items'] as $item) {
+                        if (!in_array($item['code'], $lockedCodes, true)) {
+                            $allowedCodes[$item['code']] = $item;
+                        }
+                    }
+                }
+
+                $agentTouched = false;
+                $savedCodesForAgent = [];
+                $savedValsForAgent = [];
+                foreach ($row['values'] as $code => $rawVal) {
+                    if (!isset($allowedCodes[$code])) {
+                        continue;
+                    }
+
+                    $trimmed = is_string($rawVal) ? trim($rawVal) : $rawVal;
+                    if ($trimmed === null || $trimmed === '' || $trimmed === '-') {
+                        if ($clearEmpty) {
+                            $deleted = ReportPaValue::query()
+                                ->where('user_id', $userId)
+                                ->where('tahun', $tahun)
+                                ->where('bulan', $bulan)
+                                ->where('indicator_code', $code)
+                                ->delete();
+                            if ($deleted > 0) {
+                                $deletedValuesCount += $deleted;
+                                $agentTouched = true;
+                            }
+                        }
+                        continue;
+                    }
+
+                    if (is_string($trimmed) && in_array(strtoupper($trimmed), ['N/A', 'NA'], true)) {
+                        continue;
+                    }
+
+                    $numVal = $this->parsePaNumeric($trimmed);
+                    if ($numVal === null || $numVal < 0) {
+                        continue;
+                    }
+
+                    ReportPaValue::updateOrCreate(
+                        [
+                            'user_id' => $userId,
+                            'tahun' => $tahun,
+                            'bulan' => $bulan,
+                            'indicator_code' => $code,
+                        ],
+                        [
+                            'value_numeric' => $numVal,
+                            'value_text' => null,
+                            'updated_by' => $actorId,
+                        ]
+                    );
+                    $savedValuesCount++;
+                    $savedCodesForAgent[] = $code;
+                    $savedValsForAgent[$code] = $numVal;
+                    $agentTouched = true;
+                }
+
+                if ($agentTouched) {
+                    $savedAgentsCount++;
+
+                    if ($recordHistory && count($savedCodesForAgent) > 0) {
+                        $normName = $this->normalizeName($user->name);
+                        $labul = CutiLabulEntry::query()
+                            ->where('tahun', $tahun)
+                            ->where('bulan', $bulan)
+                            ->where(function ($q) use ($userId, $normName) {
+                                $q->where('user_id', $userId)
+                                    ->orWhere('norm_nama', $normName);
+                            })
+                            ->first();
+
+                        $allValues = ReportPaValue::query()
+                            ->where('user_id', $userId)
+                            ->where('tahun', $tahun)
+                            ->where('bulan', $bulan)
+                            ->pluck('value_numeric', 'indicator_code')
+                            ->map(fn ($v) => (float) $v)
+                            ->all();
+
+                        if ($labul) {
+                            $allValues['kehadiran'] = (float) $labul->kehadiran_pct;
+                            $allValues['ketepatan_hadir'] = (float) $labul->ketepatan_hadir_pct;
+                        }
+
+                        $svcTargets = ReportPaTarget::query()
+                            ->where('template_key', $tplKey)
+                            ->where('tahun', $tahun)
+                            ->where('bulan', $bulan)
+                            ->pluck('target_value', 'indicator_code')
+                            ->map(fn ($v) => (float) $v)
+                            ->all();
+                        $usrTargets = ReportPaUserTarget::query()
+                            ->where('user_id', $userId)
+                            ->where('tahun', $tahun)
+                            ->where('bulan', $bulan)
+                            ->pluck('target_value', 'indicator_code')
+                            ->map(fn ($v) => (float) $v)
+                            ->all();
+                        $effectiveTargets = array_merge($svcTargets, $usrTargets);
+
+                        $paTable = $this->formulaService->buildPaTable($tplKey, $allValues, [], $effectiveTargets);
+
+                        $historyMatchedUsers[] = [
+                            'user_id' => $userId,
+                            'name' => $user->name,
+                            'layanan' => $userLayanan,
+                            'team_leader' => trim((string) ($user->team_leader ?: ($kuota?->team_leader ?? ''))),
+                            'saved_values_count' => count($savedCodesForAgent),
+                            'saved_codes' => $savedCodesForAgent,
+                            'values' => $savedValsForAgent,
+                            'nilai_antara' => $paTable['totals']['nilai_antara'],
+                            'nilai_batas_bawah' => $paTable['totals']['nilai_batas_bawah'],
+                        ];
+                    }
+                }
+            }
+        });
+
+        $createdUpload = null;
+        if ($recordHistory && count($historyMatchedUsers) > 0) {
+            $slotTpl = $resolvedHistoryTplKey !== '' ? $resolvedHistoryTplKey : 'digilive';
+            $slotKey = 'paste_' . $slotTpl;
+            $labelTitle = $historyTl !== ''
+                ? "Copy-Paste • {$historyTl}" . ($historyLayanan !== '' ? " ({$historyLayanan})" : '')
+                : 'Copy-Paste Manual' . ($historyLayanan !== '' ? " ({$historyLayanan})" : '');
+
+            $tplDef = $catalog[$slotTpl] ?? null;
+            $indicatorLabels = [];
+            if ($tplDef) {
+                foreach ($tplDef['sections'] as $section) {
+                    foreach ($section['items'] as $item) {
+                        if (!in_array($item['code'], $lockedCodes, true)) {
+                            $indicatorLabels[$item['code']] = $item['indikator'];
+                        }
+                    }
+                }
+            }
+
+            $createdUpload = ReportPaUpload::create([
+                'slot_key' => $slotKey,
+                'tahun' => $tahun,
+                'bulan' => $bulan,
+                'original_filename' => $labelTitle,
+                'file_size' => 0,
+                'status' => 'completed',
+                'total_rows' => count($validated['rows']),
+                'matched_count' => count($historyMatchedUsers),
+                'unmatched_count' => max(0, count($validated['rows']) - count($historyMatchedUsers)),
+                'saved_values_count' => $savedValuesCount,
+                'summary_json' => [
+                    'source_type' => 'paste',
+                    'team_leader' => $historyTl,
+                    'layanan' => $historyLayanan,
+                    'template_key' => $slotTpl,
+                    'indicator_labels' => $indicatorLabels,
+                    'matched_users' => $historyMatchedUsers,
+                    'unmatched_names' => [],
+                ],
+                'uploaded_by' => $actorId,
+            ]);
+        }
+
+        $msg = "Berhasil menyimpan {$savedValuesCount} nilai PA untuk {$savedAgentsCount} agent.";
+        if ($deletedValuesCount > 0) {
+            $msg .= " ({$deletedValuesCount} nilai dikosongkan.)";
+        }
+
+        return response()->json([
+            'message' => $msg,
+            'saved_agents_count' => $savedAgentsCount,
+            'saved_values_count' => $savedValuesCount,
+            'deleted_values_count' => $deletedValuesCount,
+            'upload_id' => $createdUpload?->id,
+        ]);
+    }
+
+    private function parsePaNumeric(mixed $raw): ?float
+    {
+        if (is_int($raw) || is_float($raw)) {
+            return (float) $raw;
+        }
+        if (!is_string($raw)) {
+            return null;
+        }
+        $s = str_replace(['%', ' '], '', trim($raw));
+        if ($s === '') {
+            return null;
+        }
+        $hasComma = str_contains($s, ',');
+        $hasDot = str_contains($s, '.');
+        if ($hasComma && $hasDot) {
+            if (strrpos($s, ',') > strrpos($s, '.')) {
+                $s = str_replace(',', '.', str_replace('.', '', $s));
+            } else {
+                $s = str_replace(',', '', $s);
+            }
+        } elseif ($hasComma) {
+            if (preg_match('/^-?\d{1,3}(,\d{3})+$/', $s)) {
+                $s = str_replace(',', '', $s);
+            } else {
+                $s = str_replace(',', '.', $s);
+            }
+        }
+        return is_numeric($s) ? (float) $s : null;
     }
 
     /**

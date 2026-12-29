@@ -25,12 +25,140 @@ const selectedMonth = ref(now.getMonth() + 1);
 const selectedYear = ref(now.getFullYear());
 const availablePeriods = ref([]);
 
-const activeTab = ref('service'); // 'service' | 'user' | 'history'
+const activeTab = ref('service'); // 'service' | 'user' | 'history' | 'edit_pa'
 const historySearch = ref('');
 const historyServiceFilter = ref('all');
 const services = ref([]);
 const userOverrides = ref([]);
 const allUsers = ref([]);
+
+// Edit PA per TL & Layanan state
+const editTl = ref('');
+const editLayanan = ref('');
+const editIndicators = ref([]);
+const editAgents = ref([]);
+const editLoading = ref(false);
+const editSaving = ref(false);
+const editNotice = ref('');
+const editNoticeType = ref('success');
+
+const editTeamLeaders = computed(() => {
+  const map = new Map();
+  for (const u of allUsers.value) {
+    const tl = String(u.team_leader || '').trim();
+    if (!tl) continue;
+    if (!map.has(tl)) {
+      map.set(tl, { name: tl, layanans: new Set(), count: 0 });
+    }
+    const entry = map.get(tl);
+    entry.count++;
+    if (u.layanan) entry.layanans.add(String(u.layanan).trim());
+  }
+  return Array.from(map.values())
+    .map((e) => ({
+      name: e.name,
+      count: e.count,
+      layanans: Array.from(e.layanans).sort((a, b) => a.localeCompare(b)),
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+});
+
+const editSelectedTlObj = computed(() => {
+  if (!editTl.value) return null;
+  return editTeamLeaders.value.find((t) => t.name === editTl.value) || null;
+});
+
+const editAvailableLayanans = computed(() => {
+  return editSelectedTlObj.value ? editSelectedTlObj.value.layanans : [];
+});
+
+const editHasMultipleLayanans = computed(() => editAvailableLayanans.value.length > 1);
+
+const editActiveLayanan = computed(() => {
+  if (!editTl.value) return '';
+  if (editHasMultipleLayanans.value) return editLayanan.value;
+  return editAvailableLayanans.value[0] || '';
+});
+
+async function fetchTeamPaValues() {
+  if (!editTl.value) {
+    editIndicators.value = [];
+    editAgents.value = [];
+    return;
+  }
+  editLoading.value = true;
+  editNotice.value = '';
+  try {
+    const params = {
+      tahun: Number(selectedYear.value),
+      bulan: Number(selectedMonth.value),
+      team_leader: editTl.value,
+    };
+    if (editActiveLayanan.value) {
+      params.layanan = editActiveLayanan.value;
+    }
+    const { data } = await api.get('/report-pa/team-values', { params });
+    editIndicators.value = Array.isArray(data?.indicators) ? data.indicators : [];
+    const agents = Array.isArray(data?.agents) ? data.agents : [];
+    editAgents.value = agents.map((a) => {
+      const drafts = {};
+      for (const ind of editIndicators.value) {
+        const val = a.values?.[ind.code];
+        drafts[ind.code] = val !== null && val !== undefined ? toInputStr(val) : '';
+      }
+      return {
+        ...a,
+        drafts,
+      };
+    });
+  } catch (err) {
+    editNotice.value = err?.response?.data?.message || 'Gagal memuat data PA agent.';
+    editNoticeType.value = 'error';
+  } finally {
+    editLoading.value = false;
+  }
+}
+
+async function saveTeamPaValues() {
+  if (!editAgents.value.length || editSaving.value) return;
+  editSaving.value = true;
+  editNotice.value = '';
+  try {
+    const payload = {
+      tahun: Number(selectedYear.value),
+      bulan: Number(selectedMonth.value),
+      clear_empty: true,
+      rows: editAgents.value.map((a) => ({
+        user_id: Number(a.user_id),
+        values: { ...a.drafts },
+      })),
+    };
+    const { data } = await api.post('/report-pa/paste-save', payload);
+    editNotice.value = data?.message || 'Perubahan nilai PA berhasil disimpan.';
+    editNoticeType.value = 'success';
+    await fetchTeamPaValues();
+  } catch (err) {
+    editNotice.value = err?.response?.data?.message || 'Gagal menyimpan perubahan PA.';
+    editNoticeType.value = 'error';
+  } finally {
+    editSaving.value = false;
+  }
+}
+
+watch(editTl, () => {
+  if (editHasMultipleLayanans.value) {
+    editLayanan.value = editAvailableLayanans.value[0] || '';
+  } else {
+    editLayanan.value = '';
+  }
+  fetchTeamPaValues();
+});
+
+watch(editLayanan, () => {
+  if (editTl.value) {
+    fetchTeamPaValues();
+  }
+});
 
 const filteredUserOverrides = computed(() => {
   let list = userOverrides.value || [];
@@ -274,6 +402,9 @@ watch([selectedMonth, selectedYear], ([newM, newY], [oldM, oldY]) => {
   if (newM && newY && (newM !== oldM || newY !== oldY)) {
     noticeMsg.value = '';
     fetchSettings(true);
+    if (activeTab.value === 'edit_pa' && editTl.value) {
+      fetchTeamPaValues();
+    }
   }
 });
 
@@ -360,6 +491,15 @@ onMounted(() => {
       >
         🕘 Riwayat Target Khusus
         <span class="ulp-subtab-count">{{ userOverrides.length }}</span>
+      </button>
+      <button
+        type="button"
+        class="ulp-subtab-btn"
+        :class="{ active: activeTab === 'edit_pa' }"
+        @click="activeTab = 'edit_pa'; if (editTl) fetchTeamPaValues();"
+      >
+        ✏️ Edit PA
+        <span class="ulp-subtab-count">{{ editAgents.length }}</span>
       </button>
     </div>
 
@@ -504,7 +644,7 @@ onMounted(() => {
     </div>
 
     <!-- TAB 3: Riwayat Target Khusus (Labul Style) -->
-    <div v-else class="content-card">
+    <div v-else-if="activeTab === 'history'" class="content-card">
       <div class="ulp-card-head">
         <div>
           <h4>🕘 Riwayat &amp; Daftar Target Khusus ({{ filteredUserOverrides.length }})</h4>
@@ -573,6 +713,121 @@ onMounted(() => {
           </tbody>
         </table>
       </div>
+    </div>
+
+    <!-- TAB 4: Edit PA per Team Leader & Layanan -->
+    <div v-else class="content-card">
+      <div class="ulp-card-head">
+        <div>
+          <h4>✏️ Edit Nilai PA per Team Leader ({{ editAgents.length }} agent)</h4>
+          <p>Pilih Team Leader (dan Layanan jika lebih dari 1) untuk mengedit nilai PA periode <strong>{{ selectedPeriodLabel }}</strong>. Kolom <strong>Kehadiran</strong> dan <strong>Ketepatan</strong> otomatis dari Labul.</p>
+        </div>
+        <button
+          v-if="editTl"
+          type="button"
+          class="ulp-btn-sm"
+          :disabled="editLoading"
+          @click="fetchTeamPaValues"
+        >
+          ↻ Refresh
+        </button>
+      </div>
+
+      <div class="edit-pa-picker-grid">
+        <div class="period-field">
+          <label for="ep-tl" class="period-field-label">TEAM LEADER (TL) <span class="req-star">*</span></label>
+          <select id="ep-tl" v-model="editTl" class="period-field-control">
+            <option value="">-- Pilih Team Leader --</option>
+            <option v-for="tl in editTeamLeaders" :key="tl.name" :value="tl.name">
+              {{ tl.name }} ({{ tl.count }} agent{{ tl.layanans.length > 1 ? ` • ${tl.layanans.length} layanan` : '' }})
+            </option>
+          </select>
+        </div>
+
+        <div v-if="editHasMultipleLayanans" class="period-field">
+          <label for="ep-layanan" class="period-field-label">PILIH LAYANAN <span class="req-star">*</span></label>
+          <select id="ep-layanan" v-model="editLayanan" class="period-field-control edit-layanan-highlight">
+            <option v-for="lay in editAvailableLayanans" :key="lay" :value="lay">{{ lay }}</option>
+          </select>
+        </div>
+
+        <div v-else-if="editTl && editActiveLayanan" class="period-field">
+          <label class="period-field-label">LAYANAN OTOMATIS</label>
+          <div class="single-service-box">{{ editActiveLayanan }}</div>
+        </div>
+      </div>
+
+      <div v-if="editNotice" :class="editNoticeType === 'error' ? 'error-banner' : 'success-banner'">
+        {{ editNotice }}
+      </div>
+
+      <div v-if="!editTl" class="empty-box">
+        Silakan pilih <strong>Team Leader</strong> terlebih dahulu untuk menampilkan tabel agent.
+      </div>
+      <div v-else-if="editLoading" class="empty-box">
+        Memuat daftar agent dan nilai PA...
+      </div>
+      <div v-else-if="!editAgents.length" class="empty-box">
+        Tidak ada agent terdaftar untuk Team Leader &amp; Layanan yang dipilih pada periode {{ selectedPeriodLabel }}.
+      </div>
+      <template v-else>
+        <div class="ulp-table-scroll">
+          <table class="ulp-table">
+            <thead>
+              <tr>
+                <th>No</th>
+                <th class="th-left">Nama Agent</th>
+                <th>Kehadiran</th>
+                <th>Ketepatan</th>
+                <th v-for="ind in editIndicators" :key="ind.code">{{ ind.label }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(agent, idx) in editAgents" :key="agent.user_id">
+                <td>{{ idx + 1 }}</td>
+                <td class="td-left edit-agent-col">
+                  <strong>{{ agent.name }}</strong>
+                  <div class="u-email">{{ agent.email }}</div>
+                </td>
+                <td>
+                  <span class="labul-ro-pill">{{ agent.kehadiran_pct !== null ? `${agent.kehadiran_pct}%` : '-' }}</span>
+                </td>
+                <td>
+                  <span class="labul-ro-pill">{{ agent.ketepatan_hadir_pct !== null ? `${agent.ketepatan_hadir_pct}%` : '-' }}</span>
+                </td>
+                <td v-for="ind in editIndicators" :key="ind.code">
+                  <input
+                    v-model="agent.drafts[ind.code]"
+                    type="text"
+                    inputmode="decimal"
+                    class="edit-pa-input"
+                    :placeholder="ind.satuan"
+                  />
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="svc-card-foot" style="margin-top: 12px;">
+          <button
+            type="button"
+            class="btn-outline"
+            :disabled="editSaving || editLoading"
+            @click="fetchTeamPaValues"
+          >
+            Reset Perubahan
+          </button>
+          <button
+            type="button"
+            class="btn-primary"
+            :disabled="editSaving"
+            @click="saveTeamPaValues"
+          >
+            {{ editSaving ? 'Menyimpan...' : 'Simpan Perubahan PA' }}
+          </button>
+        </div>
+      </template>
     </div>
   </section>
 </template>
@@ -793,6 +1048,69 @@ onMounted(() => {
   border-color: #fecaca;
   background: #fef2f2;
   color: #b91c1c;
+}
+
+.edit-pa-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 14px;
+}
+
+.edit-layanan-highlight {
+  border-color: #3b82f6 !important;
+  background: #eff6ff !important;
+}
+
+.single-service-box {
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 9px;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 0.84rem;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+}
+
+.edit-agent-col {
+  min-width: 190px;
+}
+
+.labul-ro-pill {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #475569;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.edit-pa-input {
+  width: 82px;
+  height: 30px;
+  padding: 0 6px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  text-align: right;
+  font-size: 0.78rem;
+  font-weight: 600;
+  background: #ffffff;
+}
+
+.edit-pa-input:focus {
+  border-color: #2563eb;
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.14);
+}
+
+@media (max-width: 780px) {
+  .edit-pa-picker-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .period-filter-card {

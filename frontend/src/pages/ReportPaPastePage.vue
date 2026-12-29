@@ -24,64 +24,226 @@ const now = new Date();
 const selectedMonth = ref(now.getMonth() + 1);
 const selectedYear = ref(now.getFullYear());
 
+const activeTab = ref('paste'); // 'paste' | 'history'
 const loadingUsers = ref(false);
 const allUsers = ref([]);
 const selectedTl = ref('');
 const selectedLayanan = ref('');
 const rawPasteText = ref('');
 const parsedRows = ref([]);
+const existingValuesByUserId = ref({}); // { [userId]: { [code]: number } }
 const uiNotice = ref('');
+const uiNoticeType = ref('info'); // 'info' | 'success' | 'error'
+const savingPaste = ref(false);
 const errorMsg = ref('');
 
-const KEDISIPLINAN_PA_COLUMNS = [
-  { key: 'kepatuhan', label: 'Kepatuhan', unit: 'Nilai', aliases: ['kepatuhan'] },
-  { key: 'auxiliary', label: 'Auxiliary (%)', unit: '%', aliases: ['auxiliary', 'aux'] },
-  { key: 'pembinaan', label: 'Pembinaan', unit: 'Kegiatan', aliases: ['pembinaan', 'kegiatan pembinaan', 'pelaksanaan kegiatan pembinaan'] },
-  { key: 'interactive_briefing', label: 'Interactive Briefing (%)', unit: '%', aliases: ['interactive briefing', 'interactive briefing (ib)', 'ib'] },
-];
+// Riwayat Upload Alternatif state
+const historyRows = ref([]);
+const loadingHistory = ref(false);
+const historySearch = ref('');
+const historySlotFilter = ref('all');
+const historyNotice = ref({ text: '', type: '' });
+const historyDetailModal = ref({ open: false, row: null });
+const deleteModal = ref({ open: false, row: null, loading: false, error: '' });
+
+const PASTE_SLOT_LABELS = {
+  paste_digilive: 'Digilive Chat',
+  paste_email: 'Email',
+  paste_inbound: 'Inbound',
+  paste_outbound: 'Outbound',
+  paste_back_office: 'Back Office',
+};
+
+function pasteSlotLabel(key) {
+  return PASTE_SLOT_LABELS[key] || String(key || '').replace(/^paste_/, '').toUpperCase();
+}
+
+function formatDateTime(iso) {
+  if (!iso) return '-';
+  try {
+    return new Date(iso).toLocaleString('id-ID', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return iso;
+  }
+}
+
+const filteredHistoryRows = computed(() => {
+  let list = historyRows.value || [];
+  if (historySlotFilter.value !== 'all') {
+    list = list.filter((row) => row.slot_key === historySlotFilter.value);
+  }
+  const q = historySearch.value.trim().toLowerCase();
+  if (q) {
+    list = list.filter((row) =>
+      String(row.original_filename || '').toLowerCase().includes(q)
+      || pasteSlotLabel(row.slot_key).toLowerCase().includes(q)
+      || String(row.uploaded_by || '').toLowerCase().includes(q)
+      || String(row.summary?.team_leader || '').toLowerCase().includes(q)
+    );
+  }
+  return list;
+});
+
+async function fetchHistory() {
+  loadingHistory.value = true;
+  try {
+    const res = await api.get('/report-pa/uploads', {
+      params: {
+        source: 'paste',
+        tahun: Number(selectedYear.value),
+        bulan: Number(selectedMonth.value),
+      },
+    });
+    historyRows.value = Array.isArray(res.data?.data) ? res.data.data : [];
+  } catch {
+    historyRows.value = [];
+  } finally {
+    loadingHistory.value = false;
+  }
+}
+
+function openHistoryDetail(row) {
+  historyDetailModal.value = { open: true, row };
+}
+
+function closeHistoryDetail() {
+  historyDetailModal.value = { open: false, row: null };
+}
+
+function historyDetailColumns(row) {
+  const users = row?.summary?.matched_users || [];
+  const labels = row?.summary?.indicator_labels || {};
+  const seen = new Set();
+  for (const u of users) {
+    for (const code of u.saved_codes || Object.keys(u.values || {})) {
+      seen.add(code);
+    }
+  }
+  return Array.from(seen).map((code) => ({
+    code,
+    label: labels[code] || code,
+  }));
+}
+
+function promptDeleteHistory(row) {
+  if (!row?.can_delete) return;
+  deleteModal.value = { open: true, row, loading: false, error: '' };
+}
+
+function closeDeleteModal() {
+  if (deleteModal.value.loading) return;
+  deleteModal.value = { open: false, row: null, loading: false, error: '' };
+}
+
+async function confirmDeleteHistory() {
+  const row = deleteModal.value.row;
+  if (!row?.id || deleteModal.value.loading) return;
+  deleteModal.value = { ...deleteModal.value, loading: true, error: '' };
+  try {
+    const res = await api.delete(`/report-pa/uploads/${row.id}`);
+    historyNotice.value = {
+      text: res.data?.message || `Riwayat upload "${row.original_filename}" berhasil dihapus.`,
+      type: 'success',
+    };
+    deleteModal.value = { open: false, row: null, loading: false, error: '' };
+    await fetchHistory();
+    await fetchExistingTeamValues();
+    parsePastedText();
+  } catch (err) {
+    deleteModal.value = {
+      ...deleteModal.value,
+      loading: false,
+      error: err?.response?.data?.message || 'Gagal menghapus riwayat upload.',
+    };
+  }
+}
+
+async function fetchExistingTeamValues() {
+  if (!selectedTl.value) {
+    existingValuesByUserId.value = {};
+    return;
+  }
+  try {
+    const params = {
+      tahun: Number(selectedYear.value),
+      bulan: Number(selectedMonth.value),
+      team_leader: selectedTl.value,
+    };
+    if (activeLayanan.value) {
+      params.layanan = activeLayanan.value;
+    }
+    const { data } = await api.get('/report-pa/team-values', { params });
+    const map = {};
+    for (const agent of data?.agents || []) {
+      const vals = {};
+      for (const [k, v] of Object.entries(agent.values || {})) {
+        if (v !== null && v !== undefined && v !== '') {
+          vals[k] = Number(v);
+        }
+      }
+      map[Number(agent.user_id)] = vals;
+    }
+    existingValuesByUserId.value = map;
+  } catch {
+    existingValuesByUserId.value = {};
+  }
+}
+
+const KEPATUHAN_COL = { key: 'kepatuhan', label: 'Kepatuhan', unit: 'Nilai', isCount: true, aliases: ['kepatuhan'] };
 
 const SERVICE_COLUMNS = {
   email: [
-    ...KEDISIPLINAN_PA_COLUMNS,
-    { key: 'total_handling_email', label: 'Total Handling Email', unit: 'Posting', aliases: ['total handling email', 'total handling', 'handling email', 'handling'] },
-    { key: 'read_time_email', label: 'Read-Time (detik)', unit: 'detik', aliases: ['read-time', 'read time', 'readtime'] },
-    { key: 'ca_individu', label: 'CA (%) Individu', unit: '%', aliases: ['ca (%) individu', 'ca % individu', 'ca individu', 'ca (%)', 'ca %', 'ca'] },
-    { key: 'fcr_individu', label: 'FCR (%) Individu', unit: '%', aliases: ['fcr (%) individu', 'fcr % individu', 'fcr individu', 'fcr (%)', 'fcr %', 'fcr'] },
+    KEPATUHAN_COL,
+    { key: 'auxiliary', label: 'Auxiliary', unit: '%', isPercent: true, aliases: ['auxiliary', 'aux'] },
+    { key: 'total_handling_email', label: 'Total Handling', unit: 'Posting', isCount: true, aliases: ['total handling email', 'total handling', 'handling email', 'handling'] },
+    { key: 'read_time_email', label: 'Read-Time', unit: 'detik', aliases: ['read-time', 'read time', 'readtime'] },
+    { key: 'ca_individu', label: 'CA (%) Individu', unit: '%', isPercent: true, aliases: ['ca (%) individu', 'ca % individu', 'ca individu', 'ca (%)', 'ca %', 'ca'] },
+    { key: 'fcr_individu', label: 'FCR (%) Individu', unit: '%', isPercent: true, aliases: ['fcr (%) individu', 'fcr % individu', 'fcr individu', 'fcr (%)', 'fcr %', 'fcr'] },
     { key: 'pencapaian_kuis', label: 'Pencapaian Kuis', unit: 'nilai', aliases: ['pencapaian kuis', 'kuis', 'quiz'] },
   ],
   digilive: [
-    ...KEDISIPLINAN_PA_COLUMNS,
-    { key: 'total_handling_chat', label: 'Total Handling Chat', unit: 'Posting', aliases: ['total handling digital live chat', 'total handling chat', 'total handling', 'total ticket', 'ticket', 'tiket', 'handling'] },
-    { key: 'art_chat', label: 'ART Chat (detik)', unit: 'detik', aliases: ['agent respon time chat', 'agent response time chat', 'agent respon time', 'art chat', 'art'] },
-    { key: 'ca_individu', label: 'CA (%) Individu', unit: '%', aliases: ['ca (%) individu', 'ca % individu', 'ca individu', 'ca (%)', 'ca %', 'ca'] },
-    { key: 'fcr_individu', label: 'FCR (%) Individu', unit: '%', aliases: ['fcr (%) individu', 'fcr % individu', 'fcr individu', 'fcr (%)', 'fcr %', 'fcr'] },
+    KEPATUHAN_COL,
+    { key: 'auxiliary', label: 'Auxiliary', unit: '%', isPercent: true, aliases: ['auxiliary', 'aux'] },
+    { key: 'total_handling_chat', label: 'Total Handling Digital Live Chat', unit: 'Posting', isCount: true, aliases: ['total handling digital live chat', 'total handling chat', 'total handling', 'total ticket', 'ticket', 'tiket', 'handling'] },
+    { key: 'art_chat', label: 'Agent Respon Time Chat', unit: 'detik', aliases: ['agent respon time chat', 'agent response time chat', 'agent respon time', 'art chat', 'art'] },
+    { key: 'ca_individu', label: 'CA (%) Individu', unit: '%', isPercent: true, aliases: ['ca (%) individu', 'ca % individu', 'ca individu', 'ca (%)', 'ca %', 'ca'] },
+    { key: 'fcr_individu', label: 'FCR (%) Individu', unit: '%', isPercent: true, aliases: ['fcr (%) individu', 'fcr % individu', 'fcr individu', 'fcr (%)', 'fcr %', 'fcr'] },
     { key: 'pencapaian_kuis', label: 'Pencapaian Kuis', unit: 'nilai', aliases: ['pencapaian kuis', 'kuis', 'quiz'] },
   ],
   inbound: [
-    ...KEDISIPLINAN_PA_COLUMNS,
-    { key: 'occupancy_rate', label: 'Occupancy Rate (%)', unit: '%', aliases: ['occupancy rate', 'occupancy', 'occ'] },
-    { key: 'total_call', label: 'Total Call', unit: 'Nilai', aliases: ['total call', 'call'] },
-    { key: 'frekuensi_hold', label: 'Frekuensi Hold', unit: 'Nilai', aliases: ['frekuensi hold', 'frek hold', 'hold count'] },
-    { key: 'durasi_hold', label: 'Durasi Hold (detik)', unit: 'detik', aliases: ['durasi hold', 'hold duration'] },
-    { key: 'ca_individu', label: 'CA (%) Individu', unit: '%', aliases: ['ca (%) individu', 'ca % individu', 'ca individu', 'ca (%)', 'ca %', 'ca'] },
-    { key: 'fcr_individu', label: 'FCR (%) Individu', unit: '%', aliases: ['fcr (%) individu', 'fcr % individu', 'fcr individu', 'fcr (%)', 'fcr %', 'fcr'] },
+    KEPATUHAN_COL,
+    { key: 'auxiliary', label: 'Auxiliary', unit: '%', isPercent: true, aliases: ['auxiliary', 'aux'] },
+    { key: 'occupancy_rate', label: 'Occupancy Rate', unit: '%', isPercent: true, aliases: ['occupancy rate', 'occupancy', 'occ'] },
+    { key: 'total_call', label: 'Total Call', unit: 'Nilai', isCount: true, aliases: ['total call', 'call'] },
+    { key: 'frekuensi_hold', label: 'Frekuensi Hold', unit: 'Nilai', isCount: true, aliases: ['frekuensi hold', 'frek hold', 'hold count'] },
+    { key: 'durasi_hold', label: 'Durasi Hold', unit: 'detik', isCount: true, aliases: ['durasi hold', 'hold duration'] },
+    { key: 'ca_individu', label: 'CA (%) Individu', unit: '%', isPercent: true, aliases: ['ca (%) individu', 'ca % individu', 'ca individu', 'ca (%)', 'ca %', 'ca'] },
+    { key: 'fcr_individu', label: 'FCR (%) Individu', unit: '%', isPercent: true, aliases: ['fcr (%) individu', 'fcr % individu', 'fcr individu', 'fcr (%)', 'fcr %', 'fcr'] },
     { key: 'pencapaian_kuis', label: 'Pencapaian Kuis', unit: 'nilai', aliases: ['pencapaian kuis', 'kuis', 'quiz'] },
   ],
   outbound: [
-    ...KEDISIPLINAN_PA_COLUMNS,
-    { key: 'success_outbound_ratio', label: 'Success Outbound Ratio (%)', unit: '%', aliases: ['success outbound call ratio', 'success outbound ratio', 'success ratio', 'outbound ratio'] },
-    { key: 'handling_ticket_outbound', label: 'Handling Ticket', unit: 'Aktivitas', aliases: ['handling ticket (call + email)', 'handling ticket', 'total ticket', 'ticket', 'tiket'] },
-    { key: 'monitoring_tiket_division_pct', label: 'Monitoring Tiket Division (%)', unit: '%', aliases: ['monitoring tiket division', 'monitoring tiket'] },
-    { key: 'avg_outbound_handling_time', label: 'Avg Outbound Handling Time (detik)', unit: 'detik', aliases: ['avg outbound handling time', 'avg. outbound handling time', 'avg handling time'] },
-    { key: 'ca_individu', label: 'CA (%) Individu', unit: '%', aliases: ['ca (%) individu', 'ca % individu', 'ca individu', 'ca (%)', 'ca %', 'ca'] },
+    KEPATUHAN_COL,
+    { key: 'auxiliary', label: 'Auxiliary', unit: '%', isPercent: true, aliases: ['auxiliary', 'aux'] },
+    { key: 'success_outbound_ratio', label: 'Success Outbound Call Ratio', unit: '%', isPercent: true, aliases: ['success outbound call ratio', 'succes outbound call ratio', 'success outbound ratio', 'succes outbound ratio', 'success ratio', 'outbound ratio'] },
+    { key: 'handling_ticket_outbound', label: 'Handling Ticket (Call + Email)', unit: 'Aktivitas', isCount: true, aliases: ['handling ticket (call + email)', 'handling ticket (call email)', 'handling ticket call email', 'handling ticket', 'total ticket', 'ticket', 'tiket'] },
+    { key: 'monitoring_tiket_division_pct', label: 'Monitoring Tiket Division', unit: '%', isPercent: true, aliases: ['monitoring tiket division', 'monitoring tiket'] },
+    { key: 'avg_outbound_handling_time', label: 'Avg Outbound Handling Time', unit: 'detik', aliases: ['avg outbound handling time', 'avg. outbound handling time', 'avg handling time'] },
+    { key: 'ca_individu', label: 'CA (%) Individu', unit: '%', isPercent: true, aliases: ['ca (%) individu', 'ca % individu', 'ca individu', 'ca (%)', 'ca %', 'ca'] },
     { key: 'pencapaian_kuis', label: 'Pencapaian Kuis', unit: 'nilai', aliases: ['pencapaian kuis', 'kuis', 'quiz'] },
   ],
   back_office: [
-    ...KEDISIPLINAN_PA_COLUMNS,
-    { key: 'monitoring_tiket_division', label: 'Monitoring Tiket Division', unit: 'Posting', aliases: ['monitoring tiket division', 'monitoring tiket'] },
-    { key: 'monitoring_eskalasi', label: 'Monitoring Eskalasi', unit: 'Satuan', aliases: ['monitoring eskalasi', 'eskalasi'] },
-    { key: 'avg_handling_tiket', label: 'Avg Handling Tiket (detik)', unit: 'detik', aliases: ['avg. handling tiket', 'avg handling tiket', 'avg handling'] },
-    { key: 'ketepatan_eskalasi', label: 'Ketepatan Eskalasi (%)', unit: '%', aliases: ['ketepatan eskalasi'] },
+    KEPATUHAN_COL,
+    { key: 'auxiliary', label: 'Auxiliary', unit: '%', isPercent: true, aliases: ['auxiliary', 'aux'] },
+    { key: 'monitoring_tiket_division', label: 'Monitoring Tiket Division', unit: 'Posting', isCount: true, aliases: ['monitoring tiket division', 'monitoring tiket'] },
+    { key: 'monitoring_eskalasi', label: 'Monitoring Eskalasi', unit: 'Satuan', isCount: true, aliases: ['monitoring eskalasi', 'eskalasi'] },
+    { key: 'avg_handling_tiket', label: 'Avg Handling Tiket', unit: 'detik', aliases: ['avg. handling tiket', 'avg handling tiket', 'avg handling'] },
+    { key: 'ketepatan_eskalasi', label: 'Ketepatan Eskalasi', unit: '%', isPercent: true, aliases: ['ketepatan eskalasi'] },
     { key: 'pencapaian_kuis', label: 'Pencapaian Kuis', unit: 'nilai', aliases: ['pencapaian kuis', 'kuis', 'quiz'] },
   ],
 };
@@ -256,6 +418,7 @@ function isIgnoredMetaHeader(token) {
     || token === 'total pencapaian nilai batas bawah'
     || token === 'avg produktivitass'
     || token === 'avg produktivitas'
+    || token.startsWith('template pa')
   );
 }
 
@@ -308,19 +471,61 @@ function isSummaryOrGarbageRow(name) {
   );
 }
 
-function sanitizeNumericCell(raw, allowNa = false) {
+function sanitizeNumericCell(raw, colDef = null) {
   if (raw === null || raw === undefined) return '';
-  const s = String(raw).trim();
+  let s = String(raw).trim();
   if (!s || s === '-') return '';
   const upper = s.toUpperCase();
-  if (upper === 'N/A' || upper === 'NA') {
-    return allowNa ? 'N/A' : '';
+  if (upper === 'N/A' || upper === 'NA' || upper.startsWith('#')) {
+    return '';
   }
-  // Tolak jika masih berupa teks error Excel atau teks judul kolom
-  if (upper.startsWith('#')) return '';
-  const cleaned = s.replace(/%/g, '').replace(/\s+/g, '').replace(',', '.');
-  if (!/^-?\d+(\.\d+)?$/.test(cleaned)) return '';
-  return cleaned;
+
+  const hasPercent = s.includes('%');
+  s = s.replace(/%/g, '').replace(/\s+/g, '');
+
+  const hasComma = s.includes(',');
+  const hasDot = s.includes('.');
+
+  if (hasComma && hasDot) {
+    // Pemisah yang muncul paling akhir adalah desimal, yang satunya ribuan (mis. 1,104.50 atau 1.104,50)
+    if (s.lastIndexOf(',') > s.lastIndexOf('.')) {
+      s = s.replace(/\./g, '').replace(',', '.');
+    } else {
+      s = s.replace(/,/g, '');
+    }
+  } else if (hasComma) {
+    // Jika format ribuan Inggris (mis. "1,104" / "12,345") pada kolom angka bulat, buang koma
+    if (/^-?\d{1,3}(,\d{3})+$/.test(s) && (colDef?.isCount || !colDef?.isPercent)) {
+      s = s.replace(/,/g, '');
+    } else {
+      // Koma desimal Indonesia (mis. "99,65" atau "6,56")
+      s = s.replace(',', '.');
+    }
+  } else if (hasDot) {
+    // Jika format ribuan Indonesia (mis. "1.104") pada kolom angka bulat, buang titik
+    if (/^-?\d{1,3}(\.\d{3})+$/.test(s) && colDef?.isCount) {
+      s = s.replace(/\./g, '');
+    }
+  }
+
+  if (!/^-?\d+(\.\d+)?$/.test(s)) return '';
+
+  const num = Number(s);
+  if (Number.isNaN(num)) return '';
+
+  if (colDef?.isPercent) {
+    // Jika nilai desimal rasio Excel (0 < num <= 1) tanpa simbol %, tetap ubah ke persen
+    const pct = (!hasPercent && num > 0 && num <= 1 && !s.includes('100'))
+      ? num * 100
+      : num;
+    return `${Number.isInteger(pct) ? pct : pct.toFixed(2)}%`;
+  }
+
+  if (colDef?.isCount) {
+    return String(Math.round(num));
+  }
+
+  return Number.isInteger(num) ? String(num) : num.toFixed(2);
 }
 
 function parsePastedText() {
@@ -443,8 +648,17 @@ function parsePastedText() {
     const matchedAnywhere = matchedInSelection || allAgentMap.get(norm) || null;
 
     let status = 'unmatched';
+    let hasExisting = false;
+    let existingCodes = [];
     if (matchedInSelection) {
-      status = 'matched';
+      const dbVals = existingValuesByUserId.value[Number(matchedInSelection.id)] || {};
+      existingCodes = Object.keys(dbVals);
+      if (existingCodes.length > 0) {
+        status = 'existing';
+        hasExisting = true;
+      } else {
+        status = 'matched';
+      }
     } else if (matchedAnywhere) {
       status = 'other_group';
     }
@@ -457,7 +671,7 @@ function parsePastedText() {
 
     for (const [idxStr, colDef] of Object.entries(colIdxToDef)) {
       const idx = Number(idxStr);
-      const cleanVal = sanitizeNumericCell(parts[idx], colDef.key === 'pembinaan');
+      const cleanVal = sanitizeNumericCell(parts[idx], colDef);
       values[colDef.key] = cleanVal;
       if (cleanVal !== '') hasAnyValue = true;
     }
@@ -470,11 +684,14 @@ function parsePastedText() {
 
     rows.push({
       id: `${norm}-${rows.length}`,
+      userId: matchedInSelection?.id || null,
       rawName,
       matchedName: matchedAnywhere?.name || null,
       matchedLayanan: matchedAnywhere?.layanan || null,
       matchedTl: matchedAnywhere?.team_leader || null,
       status,
+      hasExisting,
+      existingCodes,
       values,
     });
   }
@@ -497,6 +714,7 @@ const displayedColumns = computed(() => {
 });
 
 const matchedCount = computed(() => parsedRows.value.filter((r) => r.status === 'matched').length);
+const existingCount = computed(() => parsedRows.value.filter((r) => r.status === 'existing').length);
 const otherGroupCount = computed(() => parsedRows.value.filter((r) => r.status === 'other_group').length);
 const unmatchedCount = computed(() => parsedRows.value.filter((r) => r.status === 'unmatched').length);
 
@@ -506,21 +724,33 @@ function fillExamplePaste() {
     return;
   }
   const cols = activeColumns.value;
-  const headerLine = ['NAMA', ...cols.map((c) => c.label)].join('\t');
+  const headerLine = ['NAMA', 'LAYANAN', ...cols.map((c) => c.label)].join('\t');
   const sampleLines = agentsUnderSelection.value.slice(0, 3).map((agent, idx) => {
     const sampleVals = cols.map((c) => {
       if (c.key === 'kepatuhan') return '0';
-      if (c.key === 'auxiliary' || c.key === 'interactive_briefing') return '100';
-      if (c.key === 'pembinaan') return 'N/A';
-      if (c.key === 'total_handling_email') return String(1100 + idx * 45);
-      if (c.key === 'read_time_email') return (5.4 + idx * 0.2).toFixed(2);
-      if (c.key === 'total_handling_chat') return String(720 + idx * 25);
-      if (c.key === 'art_chat') return String(12 + idx * 2);
-      if (c.key === 'ca_individu' || c.key === 'fcr_individu') return String(95 + idx);
-      if (c.key === 'pencapaian_kuis') return String(90 + idx * 2);
+      if (c.key === 'auxiliary') return '100.00%';
+      if (c.key === 'total_handling_email') return idx === 0 ? '1,104' : String(1100 + idx * 45);
+      if (c.key === 'read_time_email') return (6.56 + idx * 0.2).toFixed(2);
+      if (c.key === 'total_handling_chat') return String(731 + idx * 25);
+      if (c.key === 'art_chat') return String(11 + idx * 2);
+      if (c.key === 'occupancy_rate') return '80.40%';
+      if (c.key === 'total_call') return String(729 + idx * 10);
+      if (c.key === 'frekuensi_hold') return String(219 + idx * 5);
+      if (c.key === 'durasi_hold') return String(119 + idx * 3);
+      if (c.key === 'success_outbound_ratio') return '80.40%';
+      if (c.key === 'handling_ticket_outbound') return '729';
+      if (c.key === 'monitoring_tiket_division_pct') return '100.00%';
+      if (c.key === 'avg_outbound_handling_time') return '119';
+      if (c.key === 'monitoring_tiket_division') return '900';
+      if (c.key === 'monitoring_eskalasi') return '729';
+      if (c.key === 'avg_handling_tiket') return '119';
+      if (c.key === 'ketepatan_eskalasi') return '99.00%';
+      if (c.key === 'ca_individu') return `${(99.65 - idx * 0.5).toFixed(2)}%`;
+      if (c.key === 'fcr_individu') return '100.00%';
+      if (c.key === 'pencapaian_kuis') return (92 + idx * 2).toFixed(2);
       return String(80 + idx * 5);
     });
-    return [agent.name, ...sampleVals].join('\t');
+    return [agent.name, activeLayanan.value || '-', ...sampleVals].join('\t');
   });
   rawPasteText.value = [headerLine, ...sampleLines].join('\n');
   parsePastedText();
@@ -543,8 +773,49 @@ function removeRow(index) {
   parsedRows.value.splice(index, 1);
 }
 
-function handleSavePreview() {
-  uiNotice.value = `Preview siap (${matchedCount.value} agent cocok dari ${parsedRows.value.length} baris untuk periode ${selectedPeriodLabel.value}). Fitur simpan ke backend akan dihubungkan pada tahap berikutnya.`;
+async function handleSavePreview() {
+  if (existingCount.value > 0) {
+    uiNotice.value = 'data agent sudah terdapat nilai, edit PA pada menu setting PA';
+    uiNoticeType.value = 'error';
+    return;
+  }
+
+  const matchedRows = parsedRows.value.filter((r) => r.status === 'matched' && r.userId);
+  if (!matchedRows.length) {
+    uiNotice.value = 'Tidak ada baris agent yang cocok dengan Team Leader & Layanan terpilih untuk disimpan.';
+    uiNoticeType.value = 'error';
+    return;
+  }
+
+  savingPaste.value = true;
+  uiNotice.value = '';
+  try {
+    const payload = {
+      tahun: Number(selectedYear.value),
+      bulan: Number(selectedMonth.value),
+      reject_existing: true,
+      record_history: true,
+      team_leader: selectedTl.value,
+      layanan: activeLayanan.value,
+      template_key: activeTemplateKey.value,
+      rows: matchedRows.map((r) => ({
+        user_id: Number(r.userId),
+        values: { ...r.values },
+      })),
+    };
+    const { data } = await api.post('/report-pa/paste-save', payload);
+    uiNotice.value = data?.message || `Berhasil menyimpan ${matchedRows.length} agent ke Report PA.`;
+    uiNoticeType.value = 'success';
+    await fetchExistingTeamValues();
+    await fetchHistory();
+  } catch (err) {
+    uiNotice.value = err?.response?.data?.message || 'Gagal menyimpan data copy-paste ke Report PA.';
+    uiNoticeType.value = 'error';
+    await fetchExistingTeamValues();
+    parsePastedText();
+  } finally {
+    savingPaste.value = false;
+  }
 }
 
 async function fetchUsers() {
@@ -565,25 +836,31 @@ async function fetchUsers() {
   }
 }
 
-watch(selectedTl, () => {
+watch(selectedTl, async () => {
   if (hasMultipleLayanans.value) {
     selectedLayanan.value = availableLayanansForTl.value[0] || '';
   } else {
     selectedLayanan.value = '';
   }
+  await fetchExistingTeamValues();
   parsePastedText();
 });
 
-watch(selectedLayanan, () => {
+watch(selectedLayanan, async () => {
+  await fetchExistingTeamValues();
   parsePastedText();
 });
 
-watch([selectedMonth, selectedYear], () => {
-  fetchUsers();
+watch([selectedMonth, selectedYear], async () => {
+  await fetchUsers();
+  await fetchExistingTeamValues();
+  await fetchHistory();
+  parsePastedText();
 });
 
 onMounted(() => {
   fetchUsers();
+  fetchHistory();
 });
 </script>
 
@@ -596,7 +873,6 @@ onMounted(() => {
           <span class="badge-pill badge-primary">REPORTING</span>
           <span class="badge-pill badge-neutral">Periode: {{ selectedPeriodLabel }}</span>
           <span class="badge-pill badge-role">{{ auth.displayRoleLabel }}</span>
-          <span class="badge-pill badge-ui">UI Draft</span>
         </div>
         <h2 class="page-title">Upload Alternatif (Copy-Paste)</h2>
         <p class="page-desc">
@@ -616,6 +892,28 @@ onMounted(() => {
 
     <div v-if="errorMsg" class="alert-banner is-error">{{ errorMsg }}</div>
 
+    <!-- Sub-tab Bar (Labul Style) -->
+    <div class="ulp-subtab-bar">
+      <button
+        type="button"
+        class="ulp-subtab-btn"
+        :class="{ active: activeTab === 'paste' }"
+        @click="activeTab = 'paste'"
+      >
+        📋 Upload Alternatif
+      </button>
+      <button
+        type="button"
+        class="ulp-subtab-btn"
+        :class="{ active: activeTab === 'history' }"
+        @click="activeTab = 'history'; fetchHistory();"
+      >
+        🕘 Riwayat Upload
+        <span class="ulp-subtab-count">{{ historyRows.length }}</span>
+      </button>
+    </div>
+
+    <template v-if="activeTab === 'paste'">
     <!-- Step 1: Pilih Team Leader & Layanan (Kondisional) -->
     <div class="content-card">
       <div class="card-head">
@@ -689,7 +987,7 @@ onMounted(() => {
         </span>
       </div>
       <div class="labul-auto-note">
-        <strong>Info:</strong> Anda boleh copy-paste langsung <strong>dengan judul tabel</strong> (otomatis terdeteksi &amp; disaring). Kolom <strong>Kehadiran</strong> dan <strong>Ketepatan Hadir</strong> otomatis dilewati karena ditarik dari <strong>Labul</strong>.
+        <strong>Info:</strong> Sesuai format <strong>TEMPLATE PA ALL LAYANAN.xlsx</strong>. Anda boleh copy-paste langsung <strong>dengan judul tabel</strong> — kolom <strong>Layanan</strong>, <strong>Kehadiran</strong>, dan <strong>Ketepatan Hadir</strong> otomatis disaring dari preview. Mendukung format persen (<code>99.65%</code> / <code>99,65%</code>) dan pemisah ribuan/desimal (<code>1,104</code>, <code>6.56</code>).
       </div>
 
       <textarea
@@ -713,12 +1011,23 @@ onMounted(() => {
         </div>
         <div v-if="parsedRows.length" class="summary-chips">
           <span class="chip-ok">{{ matchedCount }} cocok</span>
+          <span v-if="existingCount" class="chip-bad">{{ existingCount }} sudah ada nilai</span>
           <span v-if="otherGroupCount" class="chip-warn">{{ otherGroupCount }} beda TL/layanan</span>
           <span v-if="unmatchedCount" class="chip-bad">{{ unmatchedCount }} tidak ditemukan</span>
         </div>
       </div>
 
-      <div v-if="uiNotice" class="alert-banner is-info">{{ uiNotice }}</div>
+      <div v-if="existingCount > 0" class="alert-banner is-error">
+        data agent sudah terdapat nilai, edit PA pada menu setting PA
+      </div>
+
+      <div
+        v-if="uiNotice"
+        class="alert-banner"
+        :class="uiNoticeType === 'success' ? 'is-success' : uiNoticeType === 'error' ? 'is-error' : 'is-info'"
+      >
+        {{ uiNotice }}
+      </div>
 
       <div
         v-if="parseMeta.headerDetected || parseMeta.skippedHeaderRows > 0 || parseMeta.ignoredColumns.length > 0 || parseMeta.skippedSummaryRows > 0"
@@ -759,7 +1068,7 @@ onMounted(() => {
               :key="row.id"
               :class="{
                 'is-row-warn': row.status === 'other_group',
-                'is-row-bad': row.status === 'unmatched',
+                'is-row-bad': row.status === 'unmatched' || row.status === 'existing',
               }"
             >
               <td class="col-no">{{ idx + 1 }}</td>
@@ -773,6 +1082,7 @@ onMounted(() => {
               </td>
               <td>
                 <span v-if="row.status === 'matched'" class="status-badge is-ok">Cocok</span>
+                <span v-else-if="row.status === 'existing'" class="status-badge is-bad">Sudah Ada Nilai</span>
                 <span v-else-if="row.status === 'other_group'" class="status-badge is-warn">Beda TL/Layanan</span>
                 <span v-else class="status-badge is-bad">Tidak Ditemukan</span>
               </td>
@@ -795,14 +1105,235 @@ onMounted(() => {
       </div>
 
       <div class="card-foot">
-        <span class="foot-hint">Backend penyimpanan belum dihubungkan — tampilan ini siap untuk review UI.</span>
+        <span class="foot-hint">Data yang berstatus <strong>Cocok</strong> akan langsung disimpan ke Report PA periode <strong>{{ selectedPeriodLabel }}</strong>.</span>
         <div class="foot-actions">
-          <button type="button" class="btn-outline" :disabled="!parsedRows.length" @click="clearAll">
+          <button type="button" class="btn-outline" :disabled="savingPaste || !parsedRows.length" @click="clearAll">
             Batal
           </button>
-          <button type="button" class="btn-primary" :disabled="!parsedRows.length || !selectedTl" @click="handleSavePreview">
-            Simpan ke Report PA
+          <button
+            type="button"
+            class="btn-primary"
+            :disabled="savingPaste || !matchedCount || existingCount > 0 || !selectedTl"
+            @click="handleSavePreview"
+          >
+            {{ savingPaste ? 'Menyimpan...' : 'Simpan ke Report PA' }}
           </button>
+        </div>
+      </div>
+    </div>
+    </template>
+
+    <!-- TAB 2: Riwayat Upload Alternatif (Labul Style) -->
+    <div v-else class="content-card">
+      <div class="ulp-card-head">
+        <div>
+          <h4>🕘 Riwayat &amp; Log Upload Alternatif ({{ filteredHistoryRows.length }})</h4>
+          <p>Periode <strong>{{ selectedPeriodLabel }}</strong></p>
+        </div>
+      </div>
+
+      <div class="history-toolbar-grid">
+        <div class="history-field">
+          <label for="paste-hist-search" class="history-field-label">CARI TL / LAYANAN / PENGUNGGAH</label>
+          <input
+            id="paste-hist-search"
+            v-model="historySearch"
+            type="search"
+            placeholder="Ketik nama TL, layanan, atau pengunggah..."
+            class="history-field-control"
+          />
+        </div>
+
+        <div class="history-field">
+          <label for="paste-hist-slot" class="history-field-label">LAYANAN</label>
+          <select id="paste-hist-slot" v-model="historySlotFilter" class="history-field-control">
+            <option value="all">Semua Layanan</option>
+            <option v-for="(label, key) in PASTE_SLOT_LABELS" :key="key" :value="key">{{ label }}</option>
+          </select>
+        </div>
+
+        <div class="history-field">
+          <button type="button" class="btn-hist-search" :disabled="loadingHistory" @click="fetchHistory">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="23 4 23 10 17 10"></polyline>
+              <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+            </svg>
+            <span>{{ loadingHistory ? 'Memuat...' : 'Refresh' }}</span>
+          </button>
+        </div>
+      </div>
+
+      <div
+        v-if="historyNotice.text"
+        class="alert-banner"
+        :class="historyNotice.type === 'success' ? 'is-success' : 'is-error'"
+      >
+        {{ historyNotice.text }}
+      </div>
+
+      <div v-if="loadingHistory && historyRows.length === 0" class="empty-box">
+        Memuat riwayat upload alternatif...
+      </div>
+      <div v-else-if="filteredHistoryRows.length === 0" class="empty-box">
+        Belum ada riwayat upload alternatif untuk filter periode {{ selectedPeriodLabel }}.
+      </div>
+      <div v-else class="preview-table-scroll">
+        <table class="paste-table">
+          <thead>
+            <tr>
+              <th>Waktu Upload</th>
+              <th class="center">Periode</th>
+              <th>Sumber &amp; Layanan</th>
+              <th class="center">Hasil</th>
+              <th>Pengunggah</th>
+              <th class="col-act-wide">Aksi</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="row in filteredHistoryRows" :key="row.id">
+              <td>
+                <div class="ua-time">{{ formatDateTime(row.created_at) }}</div>
+              </td>
+              <td class="center">
+                <span class="ua-period-badge">{{ selectedPeriodLabel }}</span>
+                <div class="ua-sub-site">{{ pasteSlotLabel(row.slot_key) }}</div>
+              </td>
+              <td>
+                <div class="ua-top">
+                  <span class="ua-type-badge">PASTE</span>
+                  <strong>{{ row.original_filename }}</strong>
+                </div>
+                <div class="ua-meta" v-if="row.summary?.layanan">{{ row.summary.layanan }}</div>
+              </td>
+              <td class="center">
+                <strong class="text-ok">{{ row.matched_count }} Agent</strong>
+                <div class="ua-meta">{{ row.saved_values_count }} nilai tersimpan</div>
+              </td>
+              <td>{{ row.uploaded_by }}</td>
+              <td class="col-act-wide">
+                <div class="ua-actions">
+                  <button type="button" class="ulp-btn-sm is-primary" @click="openHistoryDetail(row)">
+                    👁️ Detail
+                  </button>
+                  <button
+                    v-if="row.can_delete"
+                    type="button"
+                    class="ulp-btn-sm is-danger"
+                    @click="promptDeleteHistory(row)"
+                  >
+                    🗑️ Hapus
+                  </button>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Popup Detail Riwayat Upload Alternatif -->
+    <div v-if="historyDetailModal.open" class="pa-modal-backdrop" @click.self="closeHistoryDetail">
+      <div class="pa-modal-card" role="dialog" aria-modal="true" aria-label="Detail Riwayat Upload Alternatif">
+        <div class="pa-modal-head">
+          <div>
+            <h4>{{ historyDetailModal.row?.original_filename }}</h4>
+            <p>
+              {{ pasteSlotLabel(historyDetailModal.row?.slot_key) }} &bull;
+              {{ selectedPeriodLabel }} &bull;
+              {{ historyDetailModal.row?.matched_count }} agent ({{ historyDetailModal.row?.saved_values_count }} nilai)
+            </p>
+          </div>
+          <button type="button" class="pa-modal-close" @click="closeHistoryDetail">&times;</button>
+        </div>
+        <div class="pa-modal-body">
+          <div
+            v-if="historyDetailModal.row?.summary?.matched_users?.length"
+            class="preview-table-scroll"
+          >
+            <table class="paste-table">
+              <thead>
+                <tr>
+                  <th class="col-no">No</th>
+                  <th>Agent (Akun)</th>
+                  <th v-for="col in historyDetailColumns(historyDetailModal.row)" :key="col.code" class="num">
+                    {{ col.label }}
+                  </th>
+                  <th class="num">Nilai Antara</th>
+                  <th class="num">Batas Bawah</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="(u, idx) in historyDetailModal.row.summary.matched_users" :key="u.user_id">
+                  <td class="col-no">{{ idx + 1 }}</td>
+                  <td><strong>{{ u.name }}</strong></td>
+                  <td v-for="col in historyDetailColumns(historyDetailModal.row)" :key="col.code" class="num">
+                    {{ u.values?.[col.code] !== undefined && u.values?.[col.code] !== null ? u.values[col.code] : '-' }}
+                  </td>
+                  <td class="num">
+                    <span v-if="u.nilai_antara !== null && u.nilai_antara !== undefined" class="score-pill score-antara">
+                      {{ Number(u.nilai_antara).toFixed(2) }}%
+                    </span>
+                    <span v-else>-</span>
+                  </td>
+                  <td class="num">
+                    <span
+                      v-if="u.nilai_batas_bawah !== null && u.nilai_batas_bawah !== undefined"
+                      class="score-pill"
+                      :class="Number(u.nilai_batas_bawah) >= 85 ? 'score-pass' : 'score-warn'"
+                    >
+                      {{ Number(u.nilai_batas_bawah).toFixed(2) }}%
+                    </span>
+                    <span v-else>-</span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div v-else class="empty-box">
+            Tidak ada rincian agent tersimpan pada log ini.
+          </div>
+        </div>
+        <div class="pa-modal-footer">
+          <div class="pa-modal-count">
+            Diupload oleh <strong>{{ historyDetailModal.row?.uploaded_by }}</strong>
+            &bull; {{ formatDateTime(historyDetailModal.row?.created_at) }}
+          </div>
+          <div class="pa-modal-actions">
+            <button type="button" class="btn-outline" @click="closeHistoryDetail">Tutup</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Popup Konfirmasi Hapus Riwayat Upload Alternatif -->
+    <div v-if="deleteModal.open" class="pa-modal-backdrop" @click.self="closeDeleteModal">
+      <div class="pa-modal-card pa-modal-confirm" role="dialog" aria-modal="true" aria-label="Konfirmasi Hapus Riwayat Upload">
+        <div class="pa-modal-head">
+          <div>
+            <h4>Konfirmasi Hapus Riwayat Upload</h4>
+            <p>Tindakan ini akan menghapus riwayat upload beserta data PA yang terkait di Report All PA.</p>
+          </div>
+          <button type="button" class="pa-modal-close" :disabled="deleteModal.loading" @click="closeDeleteModal">&times;</button>
+        </div>
+        <div class="pa-modal-body">
+          <div class="confirm-text">
+            Apakah Anda yakin ingin menghapus riwayat upload
+            <strong>{{ deleteModal.row?.original_filename }}</strong>
+            ({{ pasteSlotLabel(deleteModal.row?.slot_key) }} &bull; {{ selectedPeriodLabel }})?
+          </div>
+          <div v-if="deleteModal.error" class="alert-banner is-error">
+            {{ deleteModal.error }}
+          </div>
+        </div>
+        <div class="pa-modal-footer">
+          <div class="pa-modal-actions">
+            <button type="button" class="btn-outline" :disabled="deleteModal.loading" @click="closeDeleteModal">
+              Batal
+            </button>
+            <button type="button" class="btn-danger-solid" :disabled="deleteModal.loading" @click="confirmDeleteHistory">
+              {{ deleteModal.loading ? 'Menghapus...' : 'Ya, Hapus' }}
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -1136,6 +1667,7 @@ onMounted(() => {
 }
 
 .alert-banner.is-info { background: #eff6ff; border: 1px solid #bfdbfe; color: #1e40af; }
+.alert-banner.is-success { background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; }
 .alert-banner.is-error { background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; }
 
 .empty-box {
@@ -1294,8 +1826,271 @@ onMounted(() => {
 .btn-outline:disabled { opacity: 0.6; cursor: not-allowed; }
 
 @media (max-width: 780px) {
-  .picker-grid {
+  .picker-grid,
+  .history-toolbar-grid {
     grid-template-columns: 1fr;
   }
 }
+
+/* Labul-style Sub-tabs & Riwayat */
+.ulp-subtab-bar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  background: #f1f5f9;
+  padding: 4px;
+  border-radius: 10px;
+  gap: 4px;
+  width: fit-content;
+}
+
+.ulp-subtab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: #475569;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.ulp-subtab-btn.active {
+  background: #ffffff;
+  color: #1d4ed8;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+}
+
+.ulp-subtab-count {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  background: #dbeafe;
+  color: #1e40af;
+}
+
+.ulp-card-head h4 {
+  margin: 0;
+  font-size: 0.96rem;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.ulp-card-head p {
+  margin: 3px 0 0;
+  font-size: 0.78rem;
+  color: #64748b;
+}
+
+.history-toolbar-grid {
+  display: grid;
+  grid-template-columns: minmax(220px, 1.8fr) minmax(180px, 1fr) auto;
+  gap: 14px;
+  align-items: end;
+  padding: 14px 16px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+}
+
+.history-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.history-field-label {
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: #475569;
+}
+
+.history-field-control {
+  height: 40px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border: 1px solid #cbd5e1;
+  border-radius: 9px;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 0.85rem;
+  font-weight: 600;
+  outline: none;
+}
+
+.history-field-control:focus {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.btn-hist-search {
+  height: 40px;
+  padding: 0 18px;
+  border: none;
+  border-radius: 9px;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 0.84rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  width: auto !important;
+}
+
+.btn-hist-search:hover:not(:disabled) { background: #1d4ed8; }
+.btn-hist-search:disabled { opacity: 0.7; cursor: not-allowed; }
+
+.center { text-align: center !important; }
+.col-act-wide { text-align: right !important; white-space: nowrap; }
+
+.ua-time { font-size: 0.76rem; font-weight: 700; color: #334155; white-space: nowrap; }
+.ua-period-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #1d4ed8;
+  color: #ffffff;
+  font-size: 0.68rem;
+  font-weight: 800;
+}
+.ua-sub-site { font-size: 0.68rem; font-weight: 700; color: #6366f1; margin-top: 3px; }
+.ua-top { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 0.82rem; color: #0f172a; }
+.ua-type-badge {
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 0.66rem;
+  font-weight: 800;
+  background: #ede9fe;
+  color: #5b21b6;
+}
+.ua-meta { font-size: 0.73rem; color: #64748b; margin-top: 2px; }
+.ua-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.text-ok { color: #059669; }
+
+.ulp-btn-sm {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #1e293b;
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ulp-btn-sm.is-primary { border-color: #bfdbfe; background: #eff6ff; color: #1d4ed8; }
+.ulp-btn-sm.is-danger { border-color: #fecaca; background: #fef2f2; color: #b91c1c; }
+.ulp-btn-sm.is-danger:hover { background: #fee2e2; }
+
+.score-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 64px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.score-antara { background: #eff6ff; color: #1d4ed8; }
+.score-pass { background: #ecfdf5; color: #047857; }
+.score-warn { background: #fffbeb; color: #b45309; }
+
+.pa-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: rgba(15, 23, 42, 0.48);
+  backdrop-filter: blur(3px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.pa-modal-card {
+  width: min(1160px, 95vw);
+  max-height: 86vh;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 16px;
+  box-shadow: 0 28px 60px rgba(15, 23, 42, 0.24);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.pa-modal-confirm { max-width: 500px; }
+
+.pa-modal-head {
+  padding: 14px 20px;
+  border-bottom: 1px solid #e2e8f0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  background: #f8fafc;
+}
+.pa-modal-head h4 { margin: 0; font-size: 0.96rem; font-weight: 800; color: #0f172a; }
+.pa-modal-head p { margin: 3px 0 0; font-size: 0.78rem; color: #64748b; }
+.pa-modal-close {
+  border: none;
+  background: transparent;
+  color: #64748b;
+  font-size: 1.4rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 4px;
+}
+.pa-modal-close:hover { color: #0f172a; }
+
+.pa-modal-body {
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+}
+
+.pa-modal-footer {
+  padding: 14px 20px;
+  border-top: 1px solid #e2e8f0;
+  background: #f8fafc;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.pa-modal-count { font-size: 0.82rem; color: #475569; }
+.pa-modal-actions { display: inline-flex; align-items: center; gap: 10px; margin-left: auto; }
+.confirm-text { font-size: 0.9rem; color: #334155; line-height: 1.5; }
+
+.btn-danger-solid {
+  height: 38px;
+  padding: 0 16px;
+  border: none;
+  border-radius: 8px;
+  background: #dc2626;
+  color: #ffffff;
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  width: auto !important;
+}
+.btn-danger-solid:hover:not(:disabled) { background: #b91c1c; }
+.btn-danger-solid:disabled { opacity: 0.7; cursor: not-allowed; }
 </style>

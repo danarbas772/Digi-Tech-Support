@@ -74,6 +74,8 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/report-pa/uploads/preview', [\App\Http\Controllers\Api\ReportPaController::class, 'previewUpload']);
         Route::post('/report-pa/uploads', [\App\Http\Controllers\Api\ReportPaController::class, 'upload']);
         Route::delete('/report-pa/uploads/{upload}', [\App\Http\Controllers\Api\ReportPaController::class, 'deleteUpload']);
+        Route::get('/report-pa/team-values', [\App\Http\Controllers\Api\ReportPaController::class, 'teamValues']);
+        Route::post('/report-pa/paste-save', [\App\Http\Controllers\Api\ReportPaController::class, 'savePasteValues']);
         Route::get('/report-pa/users/{user}', [\App\Http\Controllers\Api\ReportPaController::class, 'show']);
         Route::put('/report-pa/users/{user}', [\App\Http\Controllers\Api\ReportPaController::class, 'updateValues']);
     });
